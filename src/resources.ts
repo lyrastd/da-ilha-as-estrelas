@@ -18,7 +18,7 @@ import {
   allocateConsumption, assignPartConditions, breakTool, disassemble,
   emptyInventory, evaluateConstruction, migrateCrafted, migrateLoose,
   CONSTRUCTION_FAIL_MESSAGE, drinkShell, fillShell, returnPart, toolComponentUnits, toolIntegrity,
-  toolPower, toolReachBonus, toolSwingCooldown, toolSwingFactor,
+  recipeLine, toolDisplayName, toolPower, toolReachBonus, toolSwingCooldown, toolSwingFactor,
   totalAvailable, weakestPartCondition, wearToolParts,
   type BookSpot, type ConstructionSelection, type CraftedItem, type Inventory,
   type ItemId, type LoosePart, type ToolKind,
@@ -491,7 +491,7 @@ export class ResourceSystem {
       const yielded = this.exploration.harvestWreck(component);
       if (!yielded) return;
       this.swingT = 0;
-      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : 0.04);
+      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : tool.kind === 'espada' ? 0.03 : 0.04);
       this.gainItem(yielded, 1);
       if (this.exploration.wreckGone) {
         this.showTextPopup('O naufrágio foi todo desmontado');
@@ -513,7 +513,7 @@ export class ResourceSystem {
       const yielded = this.exploration.harvestCabin(component);
       if (!yielded) return;
       this.swingT = 0;
-      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : 0.04);
+      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : tool.kind === 'espada' ? 0.03 : 0.04);
       this.gainItem(yielded, 1);
       if (this.exploration.cabinGone) {
         this.showTextPopup('A cabana foi toda desmontada');
@@ -1247,10 +1247,11 @@ export class ResourceSystem {
         kind: result.product.tool,
         parts: assignPartConditions(result.product.parts, units),
         quality: result.product.quality,
+        reinforcements: result.product.reinforcements,
       };
       this.crafted.push(tool);
       if (!this.equippedId) this.equippedId = tool.id;
-      this.showTextPopup(`${TOOL_META[tool.kind].icon} ${TOOL_META[tool.kind].label}!`);
+      this.showTextPopup(`${TOOL_META[tool.kind].icon} ${toolDisplayName(tool)}!`);
     }
     if (result.discovery) this.discoveries.add(result.discovery);
     // A ferramenta de auxílio trabalha junto e desgasta um pouco.
@@ -1286,7 +1287,7 @@ export class ResourceSystem {
       const cond = toolIntegrity(tool);
       info.innerHTML = '';
       const title = document.createElement('span');
-      title.textContent = `${TOOL_META[tool.kind].icon} ${TOOL_META[tool.kind].label}${qualityLabel} · integridade ${Math.round(cond * 100)}% (${toolComponentUnits(tool)} componentes · força ${toolPower(tool).toFixed(1)})`;
+      title.textContent = `${TOOL_META[tool.kind].icon} ${toolDisplayName(tool)}${qualityLabel} · integridade ${Math.round(cond * 100)}% (${toolComponentUnits(tool)} componentes · força ${toolPower(tool).toFixed(1)})`;
       const bar = document.createElement('span');
       bar.className = 'cond-bar';
       const fill = document.createElement('span');
@@ -1331,7 +1332,7 @@ export class ResourceSystem {
       const el = document.createElement('div');
       el.className = 'diary-entry';
       const discovered = this.discoveries.has(key);
-      el.textContent = `${RECIPE_TEXT[key].title}${discovered ? ' — descoberto por você' : ' — lido no livro/página'}`;
+      el.textContent = `${RECIPE_TEXT[key].title} — ${recipeLine(key)}${discovered ? ' · descoberto por você' : ' · lido no livro/página'}`;
       list.appendChild(el);
     }
   }
@@ -1564,7 +1565,7 @@ export class ResourceSystem {
       // ferramenta equipada e sem alvo, o prompt ensina o golpe.
       const tool = this.equipped();
       if (!label && tool && !touch) {
-        label = `usar ${TOOL_META[tool.kind].label.toLowerCase()}`;
+        label = `usar ${toolDisplayName(tool).toLowerCase()}`;
       }
       if (label) {
         const text = touch ? label : tool ? `Clique ou E — ${label}` : `E — ${label}`;
@@ -1726,7 +1727,12 @@ export class ResourceSystem {
     // de concha desgasta rápido e não rende extra.
     let gained = 1;
     const tool = this.equipped();
-    if (tool?.kind === 'adaga' && isSource(item.type)) {
+    if (tool?.kind === 'espada' && isSource(item.type)) {
+      // Espada corta melhor que a adaga: extra a cada 3 colheitas.
+      this.daggerCounter++;
+      if (this.daggerCounter % 3 === 0) gained = 2;
+      this.wearTool(tool, 0.018);
+    } else if (tool?.kind === 'adaga' && isSource(item.type)) {
       this.daggerCounter++;
       if (this.daggerCounter % 4 === 0) gained = 2;
       this.wearTool(tool, 0.02);
@@ -1796,7 +1802,7 @@ export class ResourceSystem {
       this.refreshHand();
       this.refreshPrompt();
     } else if (becameCritical) {
-      this.showTextPopup(`⚠️ ${TOOL_META[tool.kind].label} quase quebrando (componente a ${Math.round(weakestPartCondition(tool) * 100)}%)`);
+      this.showTextPopup(`⚠️ ${toolDisplayName(tool)} quase quebrando (componente a ${Math.round(weakestPartCondition(tool) * 100)}%)`);
     }
     this.refreshHotbar();
     this.save();
@@ -1811,7 +1817,7 @@ export class ResourceSystem {
       const slot = document.createElement('div');
       slot.className = `hot-slot${tool.id === this.equippedId ? ' equipped' : ''}`;
       const cond = toolIntegrity(tool);
-      slot.title = `${TOOL_META[tool.kind].label} · integridade ${Math.round(cond * 100)}%`;
+      slot.title = `${toolDisplayName(tool)} · integridade ${Math.round(cond * 100)}%`;
       slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>${TOOL_META[tool.kind].icon}`
         + `<span class="hot-cond"><span class="hot-cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}" style="width:${Math.round(cond * 100)}%"></span></span>`;
       slot.addEventListener('click', () => this.equip(tool.id));
@@ -1995,6 +2001,15 @@ export class ResourceSystem {
     dagger.add(buildHand(0.027));
     this.handModels.set('adaga', dagger);
 
+    // Espada: punho curto com guarda e lâmina longa de pedra.
+    const sword = new THREE.Group();
+    add(sword, new THREE.CylinderGeometry(0.023, 0.028, 0.26, 7), wood, 0, -0.01, 0);
+    add(sword, new THREE.TorusGeometry(0.037, 0.017, 6, 12), rope, 0, 0.11, 0, Math.PI / 2, 0, 0);
+    add(sword, new THREE.BoxGeometry(0.2, 0.035, 0.05), wood, 0, 0.15, 0, 0, 0, 0.06);
+    add(sword, new THREE.ConeGeometry(0.07, 0.72, 6), stone, -0.02, 0.52, -0.01, 0, 0, 0.07, 1, 1, 0.36);
+    sword.add(buildHand(0.026));
+    this.handModels.set('espada', sword);
+
     // Faca curta: cabo curto, lâmina de concha menor e mais larga.
     const knife = new THREE.Group();
     add(knife, new THREE.CylinderGeometry(0.022, 0.027, 0.22, 7), wood, 0, -0.02, 0);
@@ -2107,7 +2122,7 @@ export class ResourceSystem {
       this.aimedExtra.action();
     } else if (AXE_KINDS.includes(tool.kind) && this.aimedTree !== null) {
       this.chopTree(this.aimedTree, tool);
-    } else if ((tool.kind === 'adaga' || tool.kind === 'faca' || tool.kind === 'faca_pedra') && this.aimed && isSource(this.aimed.type)) {
+    } else if ((tool.kind === 'adaga' || tool.kind === 'espada' || tool.kind === 'faca' || tool.kind === 'faca_pedra') && this.aimed && isSource(this.aimed.type)) {
       this.collectAimed();
     } else {
       // Golpe no ar desgasta pouco; lança já preparada para o uso

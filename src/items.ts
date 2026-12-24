@@ -34,12 +34,24 @@
  * - ADAGA É SÓ DE PEDRA: concha é cortante de baixa resistência — com
  *   cabo e amarra vira faca curta (lâmina desgasta rápido); sozinha,
  *   serve de recipiente para beber água.
- * - QUANTIDADE POR COMPONENTE (pedido do Thiago): cada tipo entra com
- *   quantidade ajustável (teto MAX_QTY_PER_TYPE); mais unidades =
- *   componente maior — a faixa de quantidade muda o produto (1 pedra
- *   = ponta; 2–3 pedras = lâmina/cabeça maior), a integridade pondera
- *   pela quantidade e o desgaste por parte cai conforme as unidades.
- *   Variações emergem de material + quantidade, não de receita rígida.
+ * - RECEITA DEFINE, EXCEDENTE REFORÇA (decisão do Thiago, estilo
+ *   Minecraft): a combinação EXATA de quantidades por encaixe
+ *   (lâmina/cabeça, cabo, amarra, estrutura) define o item —
+ *   3 pedras + 2 galhos + 1 fibra = picareta; 2 pedras + 1 galho +
+ *   1 fibra = espada. Unidade acima da receita, no mesmo encaixe,
+ *   vira REFORÇO daquele componente (resistência e eficiência sobem
+ *   com retorno decrescente, teto MAX_REINFORCEMENT por componente).
+ *   Se o excedente completa outra receita exata, vale a receita
+ *   exata: 2 pedras + 2 galhos + 1 fibra é machado, não espada de
+ *   cabo reforçado. Tipo fora dos encaixes da receita não entra.
+ *   Mesmo encaixe, outro material = versão daquele material (metal
+ *   no lugar da pedra, concha fraca no fio, corda/corda grossa no
+ *   lugar da fibra). As variações grandes têm receita própria com
+ *   quantidades maiores (machado grande, picareta reforçada, lança
+ *   longa, martelo maciço) — um caminho só por item, sem duplicar
+ *   com o reforço. Item empilhável/colocável (corda, fogueira,
+ *   abrigo, mesa) não guarda componente, então não tem onde morar
+ *   reforço: quantidade exata ou a variação maior dele.
  */
 
 import { makeRng } from './noise';
@@ -130,7 +142,7 @@ const MATERIAL_QUALITY: Partial<Record<ItemId, number>> = {
 
 export type ToolKind =
   | 'machado' | 'machado_grande'
-  | 'adaga' | 'faca' | 'faca_pedra'
+  | 'adaga' | 'faca' | 'faca_pedra' | 'espada'
   | 'lanca' | 'lanca_longa'
   | 'picareta' | 'picareta_reforcada'
   | 'martelo' | 'martelo_pedra';
@@ -141,6 +153,7 @@ export const TOOL_META: Record<ToolKind, { label: string; icon: string }> = {
   adaga: { label: 'Adaga de pedra', icon: '🗡️' },
   faca: { label: 'Faca curta de concha', icon: '🔪' },
   faca_pedra: { label: 'Faca de pedra', icon: '🔪' },
+  espada: { label: 'Espada de pedra', icon: '⚔️' },
   lanca: { label: 'Lança', icon: '🔱' },
   lanca_longa: { label: 'Lança longa', icon: '🔱' },
   picareta: { label: 'Picareta de pedra', icon: '⛏️' },
@@ -151,6 +164,9 @@ export const TOOL_META: Record<ToolKind, { label: string; icon: string }> = {
 
 /** Teto de unidades por tipo no painel de construção. */
 export const MAX_QTY_PER_TYPE = 5;
+
+/** Teto de unidades excedentes reforçando um componente. */
+export const MAX_REINFORCEMENT = 3;
 
 /** Uma parte de um item criado: papel, material e de onde veio. */
 export type PartRole = 'lamina' | 'cabeca' | 'cabo' | 'amarra' | 'cunha' | 'reforco';
@@ -202,6 +218,12 @@ export interface CraftedItem {
   /** 0 = simples, 1 = boa, 2 = excelente (pelos materiais). */
   quality: number;
   /**
+   * Reforço por componente: unidades excedentes da receita que
+   * entraram naquele encaixe (0..MAX_REINFORCEMENT). As unidades já
+   * estão contadas em parts.qty — desmontar devolve tudo.
+   */
+  reinforcements?: Partial<Record<PartRole, number>>;
+  /**
    * Legado da primeira versão da Camada 3 (desgaste único da
    * ferramenta). Saves novos não gravam; na migração, vira condição
    * por parte (lâmina mais gasta, cabo menos). Ver migrateCrafted.
@@ -243,7 +265,14 @@ export interface ConstructionContext {
 export interface ConstructionResult {
   ok: boolean;
   /** O que sai: item empilhável ou ferramenta com partes. */
-  product?: { item: ItemId } | { tool: ToolKind; parts: ItemPart[]; quality: number };
+  product?:
+    | { item: ItemId }
+    | {
+        tool: ToolKind;
+        parts: ItemPart[];
+        quality: number;
+        reinforcements: Partial<Record<PartRole, number>>;
+      };
   /** O que é consumido de fato (só quando ok). */
   consumed: Partial<Record<ItemId, number>>;
   /** Mensagem ao jogador: descoberta, ou falha neutra sem dica. */
@@ -261,20 +290,8 @@ function qty(sel: FusionSelection, id: ItemId): number {
   return Math.max(0, Math.floor(sel[id] ?? 0));
 }
 
-function has(sel: FusionSelection, prop: Property): ItemId[] {
-  return ITEM_IDS.filter((id) => qty(sel, id) > 0 && ITEM_PROPERTIES[id].includes(prop));
-}
-
-/** Melhor material da seleção para um papel (qualidade maior primeiro). */
-function bestOf(candidates: ItemId[]): ItemId | null {
-  if (candidates.length === 0) return null;
-  return [...candidates].sort(
-    (a, b) => (MATERIAL_QUALITY[b] ?? 0) - (MATERIAL_QUALITY[a] ?? 0),
-  )[0];
-}
-
 /** Ferramentas que servem de auxílio de corte (talhar, entalhar). */
-const CUTTING_AID: ToolKind[] = ['faca', 'faca_pedra', 'adaga', 'machado', 'machado_grande'];
+const CUTTING_AID: ToolKind[] = ['faca', 'faca_pedra', 'adaga', 'espada', 'machado', 'machado_grande'];
 /** Ferramentas que servem de auxílio de impacto (moldar pedra). */
 const IMPACT_AID: ToolKind[] = [
   'machado', 'machado_grande', 'martelo', 'martelo_pedra', 'picareta', 'picareta_reforcada',
@@ -311,87 +328,387 @@ function traitFor(
   return {};
 }
 
-interface ToolSpec {
-  kind: ToolKind;
-  /** Componentes-base (antes dos reforços extras da seleção). */
-  parts: ItemPart[];
-  aidUsed?: ToolKind;
+/**
+ * Encaixe de uma receita: papel do componente, materiais que cabem
+ * nele (substituição de material) e quantidade EXATA que define o
+ * item. Unidade acima da quantidade, no mesmo encaixe, reforça.
+ */
+interface RecipeSlot {
+  role: PartRole;
+  materials: ItemId[];
+  qty: number;
+  /** Nome do encaixe na origem da parte ("ponta", "cabo longo"…). */
+  origin: string;
+  /**
+   * Qualidade mínima de TODA unidade do encaixe (amarra: fibra 0,
+   * tecido/corda 1, corda grossa 2). Martelo pede corda de verdade;
+   * machado grande e abrigo reforçado pedem corda grossa.
+   */
+  minTier?: number;
+}
+
+interface RecipeDef {
+  /** Chave da descoberta/diário/livro. */
+  key: string;
+  tool?: ToolKind;
+  item?: ItemId;
+  slots: RecipeSlot[];
+  /** Auxílio exigido (ou mesa de trabalho perto). Sem ele: falha. */
+  aid?: 'corte' | 'impacto';
+  /**
+   * Ferramenta guarda componentes: excedente reforça. Item
+   * empilhável/colocável não guarda: quantidade exata, sem excedente.
+   */
+  allowSurplus: boolean;
+  /** Receita legível com quantidades, para livro e diário. */
+  recipe: string;
+  message?: string;
+}
+
+/** Famílias de material por encaixe — substituição é trocar dentro dela. */
+const FIO_DURO: ItemId[] = ['pedra', 'metal'];
+const FIO: ItemId[] = ['pedra', 'metal', 'concha'];
+const CABO: ItemId[] = ['galho', 'madeira'];
+const AMARRA: ItemId[] = ['fibra', 'tecido', 'corda', 'corda_grossa'];
+const ESTRUTURA: ItemId[] = ['galho', 'madeira', 'tabua'];
+const TAMPO: ItemId[] = ['tabua', 'madeira'];
+
+/** Qualidade da amarra: fibra solta 0, tecido/corda 1, corda grossa 2. */
+const BINDING_TIER: Partial<Record<ItemId, number>> = {
+  fibra: 0, tecido: 1, corda: 1, corda_grossa: 2,
+};
+
+/**
+ * Tabela de receitas — a quantidade exata por encaixe DEFINE o item
+ * (decisão do Thiago, estilo Minecraft). Variações grandes têm
+ * receita própria com quantidades maiores; reforço é o excedente
+ * sobre qualquer receita, sem duplicar caminho para o mesmo item.
+ */
+export const RECIPES: RecipeDef[] = [
+  // --- Cordas (empilhável: quantidade exata) ---
+  {
+    key: 'corda', item: 'corda', allowSurplus: false,
+    recipe: '3× fibra',
+    slots: [{ role: 'amarra', materials: ['fibra'], qty: 3, origin: 'fibra trançada' }],
+    message: 'Você trançou uma corda!',
+  },
+  {
+    key: 'corda_grossa', item: 'corda_grossa', allowSurplus: false,
+    recipe: '5× fibra — ou 2× corda — ou 1× corda + 3× fibra',
+    slots: [{ role: 'amarra', materials: ['fibra'], qty: 5, origin: 'fibra trançada' }],
+    message: 'Você trançou uma corda grossa!',
+  },
+  {
+    key: 'corda_grossa', item: 'corda_grossa', allowSurplus: false,
+    recipe: '5× fibra — ou 2× corda — ou 1× corda + 3× fibra',
+    slots: [{ role: 'amarra', materials: ['corda'], qty: 2, origin: 'corda torcida' }],
+    message: 'Você trançou duas cordas numa corda grossa!',
+  },
+  {
+    key: 'corda_grossa', item: 'corda_grossa', allowSurplus: false,
+    recipe: '5× fibra — ou 2× corda — ou 1× corda + 3× fibra',
+    slots: [
+      { role: 'amarra', materials: ['corda'], qty: 1, origin: 'corda' },
+      { role: 'reforco', materials: ['fibra'], qty: 3, origin: 'fibra de reforço' },
+    ],
+    message: 'Você reforçou a corda com fibra: corda grossa!',
+  },
+  // --- Fogueiras (colocável: quantidade exata) ---
+  {
+    key: 'fogueira', item: 'fogueira', allowSurplus: false,
+    recipe: '3× pedra + 3× lenha (galho/madeira/tábua)',
+    slots: [
+      { role: 'reforco', materials: ['pedra'], qty: 3, origin: 'círculo de pedras' },
+      { role: 'cabo', materials: ESTRUTURA, qty: 3, origin: 'lenha' },
+    ],
+    message: 'Você construiu uma fogueira! Coloque no chão pela mochila.',
+  },
+  {
+    key: 'fogueira_grande', item: 'fogueira_grande', allowSurplus: false,
+    recipe: '5× pedra + 5× lenha (galho/madeira/tábua)',
+    slots: [
+      { role: 'reforco', materials: ['pedra'], qty: 5, origin: 'círculo de pedras' },
+      { role: 'cabo', materials: ESTRUTURA, qty: 5, origin: 'lenha' },
+    ],
+    message: 'Você construiu uma fogueira grande! Coloque no chão pela mochila.',
+  },
+  // --- Mesa e abrigos (colocável: quantidade exata) ---
+  {
+    key: 'mesa', item: 'mesa', allowSurplus: false,
+    recipe: '2× tábua/madeira (tampo) + 2× galho/madeira/tábua (pernas) + 1× amarra',
+    slots: [
+      { role: 'reforco', materials: TAMPO, qty: 2, origin: 'tampo' },
+      { role: 'cabo', materials: ESTRUTURA, qty: 2, origin: 'pernas' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+    message: 'Você construiu uma mesa de trabalho! Coloque no chão pela mochila.',
+  },
+  {
+    key: 'abrigo', item: 'abrigo', allowSurplus: false, aid: 'corte',
+    recipe: '6× estrutura (galho/madeira/tábua) + 1× corda',
+    slots: [
+      { role: 'cabo', materials: ESTRUTURA, qty: 6, origin: 'estrutura' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra', minTier: 1 },
+    ],
+    message: 'Você construiu um abrigo simples! Coloque no chão pela mochila.',
+  },
+  {
+    key: 'abrigo_reforcado', item: 'abrigo_reforcado', allowSurplus: false, aid: 'corte',
+    recipe: '10× estrutura (galho/madeira/tábua) + 1× corda grossa',
+    slots: [
+      { role: 'cabo', materials: ESTRUTURA, qty: 10, origin: 'estrutura' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra', minTier: 2 },
+    ],
+    message: 'Você construiu um abrigo reforçado! Coloque no chão pela mochila.',
+  },
+  // --- Ferramentas de corte curto (à mão) ---
+  {
+    key: 'faca_pedra', tool: 'faca_pedra', allowSurplus: true,
+    recipe: '1× pedra + 1× galho (sem amarra)',
+    slots: [
+      { role: 'lamina', materials: FIO_DURO, qty: 1, origin: 'lâmina encaixada' },
+      { role: 'cabo', materials: CABO, qty: 1, origin: 'cabo curto' },
+    ],
+  },
+  {
+    key: 'faca', tool: 'faca', allowSurplus: true,
+    recipe: '1× concha + 1× galho + 1× fibra',
+    slots: [
+      { role: 'lamina', materials: ['concha'], qty: 1, origin: 'lâmina de concha' },
+      { role: 'cabo', materials: CABO, qty: 1, origin: 'cabo curto' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+  },
+  {
+    // Adaga é SÓ de pedra (ou metal): concha não aguenta esse serviço.
+    key: 'adaga', tool: 'adaga', allowSurplus: true,
+    recipe: '1× pedra + 1× galho + 1× fibra',
+    slots: [
+      { role: 'lamina', materials: FIO_DURO, qty: 1, origin: 'lâmina' },
+      { role: 'cabo', materials: CABO, qty: 1, origin: 'cabo curto' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+  },
+  {
+    key: 'espada', tool: 'espada', allowSurplus: true, aid: 'corte',
+    recipe: '2× pedra + 1× galho + 1× fibra',
+    slots: [
+      { role: 'lamina', materials: FIO, qty: 2, origin: 'lâmina longa' },
+      { role: 'cabo', materials: CABO, qty: 1, origin: 'punho' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+  },
+  // --- Machado e variação grande ---
+  {
+    key: 'machado', tool: 'machado', allowSurplus: true, aid: 'corte',
+    recipe: '2× pedra + 2× galho + 1× fibra',
+    slots: [
+      { role: 'lamina', materials: FIO_DURO, qty: 2, origin: 'lâmina' },
+      { role: 'cabo', materials: CABO, qty: 2, origin: 'cabo' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+  },
+  {
+    key: 'machado_grande', tool: 'machado_grande', allowSurplus: true, aid: 'corte',
+    recipe: '2× pedra + 3× galho + 1× corda grossa',
+    slots: [
+      { role: 'lamina', materials: FIO_DURO, qty: 2, origin: 'lâmina grande' },
+      { role: 'cabo', materials: CABO, qty: 3, origin: 'cabo grosso' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra muito firme', minTier: 2 },
+    ],
+  },
+  // --- Lança e variação longa ---
+  {
+    key: 'lanca', tool: 'lanca', allowSurplus: true, aid: 'corte',
+    recipe: '1× pedra + 3× galho + 1× fibra',
+    slots: [
+      { role: 'lamina', materials: FIO, qty: 1, origin: 'ponta' },
+      { role: 'cabo', materials: CABO, qty: 3, origin: 'haste' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+  },
+  {
+    key: 'lanca_longa', tool: 'lanca_longa', allowSurplus: true, aid: 'corte',
+    recipe: '1× pedra + 4× galho + 1× fibra',
+    slots: [
+      { role: 'lamina', materials: FIO, qty: 1, origin: 'ponta' },
+      { role: 'cabo', materials: CABO, qty: 4, origin: 'haste longa' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+  },
+  // --- Picareta e variação reforçada ---
+  {
+    key: 'picareta', tool: 'picareta', allowSurplus: true, aid: 'impacto',
+    recipe: '3× pedra + 2× galho + 1× fibra',
+    slots: [
+      { role: 'lamina', materials: FIO_DURO, qty: 3, origin: 'ponta' },
+      { role: 'cabo', materials: CABO, qty: 2, origin: 'cabo longo' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra' },
+    ],
+  },
+  {
+    key: 'picareta_reforcada', tool: 'picareta_reforcada', allowSurplus: true, aid: 'impacto',
+    recipe: '4× pedra + 2× galho + 1× corda grossa',
+    slots: [
+      { role: 'lamina', materials: FIO_DURO, qty: 4, origin: 'ponta reforçada' },
+      { role: 'cabo', materials: CABO, qty: 2, origin: 'cabo longo' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra muito firme', minTier: 2 },
+    ],
+  },
+  // --- Martelo e variação maciça (amarra de corda, 2 unidades) ---
+  {
+    key: 'martelo', tool: 'martelo', allowSurplus: true,
+    recipe: '2× pedra + 1× galho + 2× corda',
+    slots: [
+      { role: 'cabeca', materials: FIO_DURO, qty: 2, origin: 'cabeça' },
+      { role: 'cabo', materials: CABO, qty: 1, origin: 'cabo' },
+      { role: 'amarra', materials: AMARRA, qty: 2, origin: 'amarra', minTier: 1 },
+    ],
+  },
+  {
+    key: 'martelo_pedra', tool: 'martelo_pedra', allowSurplus: true, aid: 'impacto',
+    recipe: '3× pedra + 1× galho + 2× corda',
+    slots: [
+      { role: 'cabeca', materials: FIO_DURO, qty: 3, origin: 'cabeça maciça' },
+      { role: 'cabo', materials: CABO, qty: 1, origin: 'cabo' },
+      { role: 'amarra', materials: AMARRA, qty: 2, origin: 'amarra', minTier: 1 },
+    ],
+  },
+];
+
+/** Receita legível de uma construção (livro/diário), com quantidades. */
+export function recipeLine(key: string): string {
+  return RECIPES.find((r) => r.key === key)?.recipe ?? '';
+}
+
+/** Nome do componente reforçado, conforme a ferramenta. */
+function reinforcementLabel(kind: ToolKind, role: PartRole): string {
+  if (role === 'lamina') {
+    return kind === 'picareta' || kind === 'picareta_reforcada'
+      || kind === 'lanca' || kind === 'lanca_longa'
+      ? 'ponta reforçada'
+      : 'lâmina reforçada';
+  }
+  if (role === 'cabeca') return 'cabeça reforçada';
+  if (role === 'cabo') return 'cabo reforçado';
+  if (role === 'amarra') return 'amarra reforçada';
+  return 'reforço extra';
 }
 
 /**
- * Monta o resultado de uma ferramenta e incorpora componentes extras
- * da seleção (cunha, reforço, amarra extra) até o limite de 6
- * componentes registrados. Extra selecionado além do limite não é
- * consumido. Auxílio/recurso específico marca resistência.
+ * Nome exibido da ferramenta: material do fio/cabeça manda na versão
+ * (metal no lugar da pedra, concha fraca) e o reforço aparece —
+ * "Picareta de metal · ponta reforçada +2".
  */
-function toolResult(sel: ConstructionSelection, spec: ToolSpec): ConstructionResult {
-  const parts: ItemPart[] = spec.parts.map((part) => {
-    const trait = traitFor(part.role, part.item, spec.aidUsed ?? null);
-    return {
-      ...part,
-      ...trait,
-      // Desgaste próprio da parte (ex.: lâmina de concha da faca curta
-      // desgasta rápido) não é apagado pela marca de resistência.
-      wearFactor: part.wearFactor !== undefined
-        ? Math.max(part.wearFactor, trait.wearFactor ?? 0)
-        : trait.wearFactor,
-    };
-  });
-  const consumed: Partial<Record<ItemId, number>> = {};
-  for (const part of parts) consumed[part.item] = (consumed[part.item] ?? 0) + part.qty;
-
-  // Componentes extras: o que sobrou da seleção vira reforço de
-  // verdade (não some, não é ignorado) até completar 6 componentes.
-  let componentUnits = parts.reduce((sum, part) => sum + part.qty, 0);
-  const extraRole = (id: ItemId): { role: PartRole; origin: string } => {
-    if (id === 'pedra' || id === 'metal' || id === 'concha') {
-      return { role: 'cunha', origin: `cunha de ${ITEM_META[id].label.toLowerCase()}` };
-    }
-    if (id === 'fibra' || id === 'corda' || id === 'corda_grossa') {
-      return { role: 'amarra', origin: `amarra extra de ${ITEM_META[id].label.toLowerCase()}` };
-    }
-    return { role: 'reforco', origin: `reforço de ${ITEM_META[id].label.toLowerCase()}` };
-  };
-  for (const id of ITEM_IDS) {
-    let leftover = qty(sel, id) - (consumed[id] ?? 0);
-    while (leftover > 0 && componentUnits < MAX_COMPONENTS) {
-      const { role, origin } = extraRole(id);
-      parts.push({
-        role, item: id, qty: 1, origin, condition: 1,
-        ...traitFor(role, id, spec.aidUsed ?? null),
-      });
-      consumed[id] = (consumed[id] ?? 0) + 1;
-      componentUnits++;
-      leftover--;
-    }
+export function toolDisplayName(tool: CraftedItem): string {
+  let label = TOOL_META[tool.kind].label;
+  const head = tool.parts
+    .filter((p) => p.role === 'lamina' || p.role === 'cabeca')
+    .sort((a, b) => (MATERIAL_QUALITY[b.item] ?? 0) - (MATERIAL_QUALITY[a.item] ?? 0))[0];
+  if (head?.item === 'metal' && !label.includes('metal')) {
+    label = label.includes('de pedra')
+      ? label.replace('de pedra maciça', 'de metal').replace('de pedra', 'de metal')
+      : `${label} de metal`;
+  } else if (head?.item === 'concha' && tool.kind !== 'faca') {
+    label = label.includes('de pedra')
+      ? label.replace('de pedra', 'de concha')
+      : `${label} de concha`;
   }
-
-  const qualityBase = parts.reduce(
-    (sum, part) => sum + (MATERIAL_QUALITY[part.item] ?? 0),
-    0,
-  ) / Math.max(1, parts.length);
-  const quality = Math.min(2, Math.round(qualityBase + (spec.aidUsed ? 0.5 : 0)));
-  const traits = [...new Set(parts.map((part) => part.trait).filter(Boolean))];
-  return {
-    ok: true,
-    product: { tool: spec.kind, parts, quality },
-    consumed,
-    message:
-      `Você construiu: ${TOOL_META[spec.kind].label}` +
-      `${quality >= 2 ? ' (excelente)' : quality === 1 ? ' (boa)' : ''}` +
-      `${traits.length > 0 ? ` — ${traits.join(', ')}` : ''}!`,
-    discovery: spec.kind,
-    aidUsed: spec.aidUsed,
-  };
+  const suffix = (Object.entries(tool.reinforcements ?? {}) as Array<[PartRole, number]>)
+    .filter(([, level]) => level > 0)
+    .map(([role, level]) => `${reinforcementLabel(tool.kind, role)} +${level}`);
+  return suffix.length > 0 ? `${label} · ${suffix.join(' · ')}` : label;
 }
 
-function stackResult(
-  item: ItemId,
-  consumed: Partial<Record<ItemId, number>>,
-  message: string,
-  aidUsed?: ToolKind,
-): ConstructionResult {
-  return { ok: true, product: { item }, consumed, message, discovery: item, aidUsed };
+interface RecipeMatch {
+  def: RecipeDef;
+  order: number;
+  /** Unidades por encaixe e material. */
+  allocation: Array<Map<ItemId, number>>;
+  /** Excedente total sobre a receita (0 = receita exata). */
+  surplus: number;
+  reinforcements: Partial<Record<PartRole, number>>;
+}
+
+/**
+ * Tenta encaixar a seleção numa receita: cada tipo selecionado tem
+ * que caber num encaixe, cada encaixe recebe pelo menos a quantidade
+ * da receita e no máximo receita + teto de reforço. Tipo fora dos
+ * encaixes não entra — sem encaixe, sem construção.
+ */
+function matchRecipe(
+  sel: ConstructionSelection,
+  def: RecipeDef,
+  order: number,
+): RecipeMatch | null {
+  const types = ITEM_IDS.filter((id) => qty(sel, id) > 0);
+  const cap = def.allowSurplus ? MAX_REINFORCEMENT : 0;
+  const eligible = types.map((id) =>
+    def.slots
+      .map((slot, i) => ({ slot, i }))
+      .filter(({ slot }) =>
+        slot.materials.includes(id)
+        && (slot.minTier === undefined || (BINDING_TIER[id] ?? 0) >= slot.minTier))
+      .map(({ i }) => i),
+  );
+  if (eligible.some((slots) => slots.length === 0)) return null;
+
+  const totals = def.slots.map(() => 0);
+  const allocation: Array<Map<ItemId, number>> = def.slots.map(() => new Map());
+  let best: RecipeMatch | null = null;
+
+  const consider = (): void => {
+    if (def.slots.some((slot, i) => totals[i] < slot.qty)) return;
+    const surplus = def.slots.reduce((sum, slot, i) => sum + (totals[i] - slot.qty), 0);
+    if (best && surplus >= best.surplus) return;
+    const reinforcements: Partial<Record<PartRole, number>> = {};
+    def.slots.forEach((slot, i) => {
+      const extra = totals[i] - slot.qty;
+      if (extra > 0) {
+        reinforcements[slot.role] = (reinforcements[slot.role] ?? 0) + extra;
+      }
+    });
+    best = {
+      def,
+      order,
+      allocation: allocation.map((m) => new Map(m)),
+      surplus,
+      reinforcements,
+    };
+  };
+
+  const assignType = (typeIndex: number): void => {
+    if (typeIndex >= types.length) {
+      consider();
+      return;
+    }
+    const id = types[typeIndex];
+    const units = qty(sel, id);
+    const slots = eligible[typeIndex];
+    const distribute = (slotPos: number, left: number): void => {
+      if (slotPos >= slots.length) {
+        if (left === 0) assignType(typeIndex + 1);
+        return;
+      }
+      const i = slots[slotPos];
+      const room = def.slots[i].qty + cap - totals[i];
+      const maxTake = Math.min(left, room);
+      for (let take = 0; take <= maxTake; take++) {
+        if (take > 0) {
+          totals[i] += take;
+          allocation[i].set(id, take);
+        }
+        distribute(slotPos + 1, left - take);
+        if (take > 0) {
+          totals[i] -= take;
+          allocation[i].delete(id);
+        }
+      }
+    };
+    distribute(0, units);
+  };
+  assignType(0);
+  return best;
 }
 
 /** Falha de construção: neutra, sem dica do que falta (regra do Thiago). */
@@ -401,21 +718,20 @@ function fail(): ConstructionResult {
   return { ok: false, consumed: {}, message: CONSTRUCTION_FAIL_MESSAGE };
 }
 
-function basePart(role: PartRole, item: ItemId, qtyPart: number, origin: string): ItemPart {
-  return { role, item, qty: qtyPart, origin, condition: 1 };
-}
-
 /**
- * Avalia uma combinação pelas propriedades físicas. Nunca consome em
- * caso de falha: `consumed` só vem preenchido quando `ok`.
+ * Avalia uma combinação pelas receitas: a quantidade exata por
+ * encaixe define o item, excedente no mesmo encaixe reforça (teto
+ * por componente), material substituído muda a versão. Receita
+ * exata tem prioridade sobre qualquer leitura com excedente — e se
+ * a receita exata pede auxílio/mesa e não há, falha sem reinterpretar
+ * a combinação como outra coisa. Nunca consome em caso de falha e
+ * nunca dá dica: só "Não deu certo.".
  *
- * Construção à mão é LIMITADA (regra do Thiago): à mão só corda, faca
- * curta de concha, adaga de pedra, fogueira simples, martelo (este
- * pede corda) e a mesa de trabalho. Machado e lança pedem auxílio de
- * corte (faca/adaga/machado) OU mesa de trabalho perto; picareta pede
- * auxílio de impacto (machado/martelo) ou mesa, e corda; abrigo pede
- * corda e auxílio de corte ou mesa. Sem o requisito: recusa sem
- * consumir e sem dica — só "Não deu certo.".
+ * Construção à mão é LIMITADA (regra do Thiago): à mão só o simples
+ * (cordas, faca de pedra, faca curta de concha, adaga, fogueiras,
+ * martelo e a mesa). O resto pede auxílio de corte/impacto presente
+ * ou mesa de trabalho perto; auxílio marca resistência nos
+ * componentes (cabo talhado etc.) e desgasta um pouco ao ajudar.
  */
 export function evaluateConstruction(
   sel: ConstructionSelection,
@@ -425,391 +741,80 @@ export function evaluateConstruction(
   if (types.length === 0) return fail();
   if (types.length > MAX_COMPONENTS) return fail();
 
-  const fibra = qty(sel, 'fibra');
-  const corda = qty(sel, 'corda');
-  const cordaGrossa = qty(sel, 'corda_grossa');
-  const galho = qty(sel, 'galho');
-  const madeira = qty(sel, 'madeira');
-  const pedra = qty(sel, 'pedra');
-  const metal = qty(sel, 'metal');
-  const tabua = qty(sel, 'tabua');
-  const tecido = qty(sel, 'tecido');
+  const matches = RECIPES
+    .map((def, order) => matchRecipe(sel, def, order))
+    .filter((m): m is RecipeMatch => m !== null)
+    .sort((a, b) => a.surplus - b.surplus || a.order - b.order);
+  const match = matches[0];
+  if (!match) return fail();
+  const { def } = match;
+
   const nearWorkbench = ctx.nearWorkbench === true;
-  const cuttingAid = aidAvailable(ctx, CUTTING_AID);
-  const impactAid = aidAvailable(ctx, IMPACT_AID);
-  const hasFio = has(sel, 'fio').length > 0;
+  const aid = def.aid === 'corte'
+    ? aidAvailable(ctx, CUTTING_AID)
+    : def.aid === 'impacto'
+      ? aidAvailable(ctx, IMPACT_AID)
+      : null;
+  if (def.aid && !aid && !nearWorkbench) return fail();
+  // Auxílio presente ajuda mesmo quando a mesa dispensaria: marca
+  // resistência. Sem requisito, auxílio de corte talha o cabo.
+  const helpAid = aid ?? aidAvailable(ctx, CUTTING_AID);
 
-  // Fruta é comida: não entra em construção (sem consumir, sem dica).
-  if (qty(sel, 'fruta') > 0) return fail();
-  // Produto pronto não vira ingrediente (corda/corda grossa entram).
-  if (
-    qty(sel, 'fogueira') > 0 || qty(sel, 'fogueira_grande') > 0
-    || qty(sel, 'abrigo') > 0 || qty(sel, 'abrigo_reforcado') > 0
-    || qty(sel, 'mesa') > 0 || qty(sel, 'concha_agua') > 0
-  ) return fail();
+  const consumed: Partial<Record<ItemId, number>> = {};
+  for (const id of types) consumed[id] = qty(sel, id);
 
-  // Cordas: quantidade muda o produto. 3 fibras = corda; 5 fibras,
-  // 2 cordas trançadas ou corda + 3 fibras = corda grossa (amarra
-  // das construções grandes, desgaste bem menor).
-  if (types.every((id) => id === 'fibra' || id === 'corda')) {
-    if (fibra >= 5) {
-      return stackResult('corda_grossa', { fibra: 5 }, 'Você trançou uma corda grossa!');
-    }
-    if (corda >= 2) {
-      return stackResult('corda_grossa', { corda: 2 }, 'Você trançou duas cordas numa corda grossa!');
-    }
-    if (corda >= 1 && fibra >= 3) {
-      return stackResult('corda_grossa', { corda: 1, fibra: 3 }, 'Você reforçou a corda com fibra: corda grossa!');
-    }
-    if (types.length === 1 && types[0] === 'fibra' && fibra >= 3) {
-      return stackResult('corda', { fibra: 3 }, 'Você trançou uma corda!');
-    }
-    return fail();
-  }
-
-  // Fogueira: 3 pedras + 3 lenhas = simples; 5 + 5 = grande (mais
-  // luz, dura bem mais). Quantidade é o que separa as duas.
-  const fuel = galho + madeira + tabua;
-  if (pedra >= 3 && fuel >= 3 && has(sel, 'fio').every((id) => id === 'pedra')) {
-    const grande = pedra >= 5 && fuel >= 5;
-    const need = grande ? 5 : 3;
-    const consumed: Partial<Record<ItemId, number>> = { pedra: need };
-    let left = need;
-    for (const id of ['galho', 'madeira', 'tabua'] as ItemId[]) {
-      const take = Math.min(qty(sel, id), left);
-      if (take > 0) consumed[id] = take;
-      left -= take;
-      if (left === 0) break;
-    }
-    return grande
-      ? stackResult('fogueira_grande', consumed, 'Você construiu uma fogueira grande! Coloque no chão pela mochila.')
-      : stackResult('fogueira', consumed, 'Você construiu uma fogueira! Coloque no chão pela mochila.');
-  }
-
-  // Abrigo: estrutura + amarra. Simples: 6 de estrutura e amarra 4
-  // com corda de verdade. Reforçado: 10 de estrutura, amarra 8 e
-  // corda grossa (ou 2 cordas) — integridade bem maior. Ambos pedem
-  // auxílio de corte ou mesa; fibra solta não segura estrutura.
-  const structure = galho + madeira + tabua;
-  const bindingScore = fibra + tecido * 2 + corda * 2 + cordaGrossa * 4;
-  const consumeStructure = (need: number, strongFirst: boolean): Partial<Record<ItemId, number>> => {
-    const consumed: Partial<Record<ItemId, number>> = {};
-    let left = need;
-    const order: ItemId[] = strongFirst ? ['madeira', 'tabua', 'galho'] : ['galho', 'madeira', 'tabua'];
-    for (const id of order) {
-      const take = Math.min(qty(sel, id), left);
-      if (take > 0) consumed[id] = take;
-      left -= take;
-      if (left === 0) break;
-    }
-    return consumed;
-  };
-  const consumeBinding = (
-    consumed: Partial<Record<ItemId, number>>,
-    needScore: number,
-    grossaFirst: boolean,
-  ): void => {
-    let left = needScore;
-    const take = (id: ItemId, score: number, maxUnits: number): void => {
-      if (left <= 0 || maxUnits <= 0) return;
-      const units = Math.min(qty(sel, id), maxUnits, Math.ceil(left / score));
-      if (units > 0) {
-        consumed[id] = (consumed[id] ?? 0) + units;
-        left -= units * score;
-      }
+  if (def.item) {
+    return {
+      ok: true,
+      product: { item: def.item },
+      consumed,
+      message: def.message ?? `Você construiu: ${ITEM_META[def.item].label}!`,
+      discovery: def.key,
+      aidUsed: def.aid ? (aid ?? undefined) : undefined,
     };
-    if (grossaFirst) take('corda_grossa', 4, 1);
-    take('corda', 2, grossaFirst ? 5 : 5);
-    take('tecido', 2, 5);
-    take('fibra', 1, 5);
-    if (!grossaFirst) take('corda_grossa', 4, 1);
+  }
+
+  const kind = def.tool!;
+  const parts: ItemPart[] = [];
+  def.slots.forEach((slot, i) => {
+    for (const [item, units] of match.allocation[i]) {
+      const trait = traitFor(slot.role, item, helpAid);
+      // Lâmina de concha desgasta rápido, mesmo reforçada/amarrada.
+      const fragile = slot.role === 'lamina' && item === 'concha' ? 1.45 : undefined;
+      parts.push({
+        role: slot.role,
+        item,
+        qty: units,
+        origin: `${slot.origin} de ${ITEM_META[item].label.toLowerCase()}`,
+        condition: 1,
+        trait: trait.trait,
+        wearFactor: fragile !== undefined
+          ? Math.max(fragile, trait.wearFactor ?? 0)
+          : trait.wearFactor,
+      });
+    }
+  });
+
+  const qualityBase = parts.reduce(
+    (sum, part) => sum + (MATERIAL_QUALITY[part.item] ?? 0) * part.qty,
+    0,
+  ) / Math.max(1, parts.reduce((sum, part) => sum + part.qty, 0));
+  const quality = Math.min(2, Math.round(qualityBase + (helpAid ? 0.5 : 0)));
+  const display = toolDisplayName({
+    id: '', kind, parts, quality, reinforcements: match.reinforcements,
+  });
+  const traits = [...new Set(parts.map((part) => part.trait).filter(Boolean))];
+  return {
+    ok: true,
+    product: { tool: kind, parts, quality, reinforcements: match.reinforcements },
+    consumed,
+    message:
+      `Você construiu: ${display}` +
+      `${quality >= 2 ? ' (excelente)' : quality === 1 ? ' (boa)' : ''}` +
+      `${traits.length > 0 ? ` — ${traits.join(', ')}` : ''}!`,
+    discovery: def.key,
+    aidUsed: def.aid ? (aid ?? undefined) : undefined,
   };
-  if (!hasFio && structure >= 10 && bindingScore >= 8) {
-    if (cordaGrossa < 1 && corda < 2) return fail();
-    if (!cuttingAid && !nearWorkbench) return fail();
-    const consumed = consumeStructure(10, true);
-    consumeBinding(consumed, 8, true);
-    return stackResult(
-      'abrigo_reforcado', consumed,
-      'Você construiu um abrigo reforçado! Coloque no chão pela mochila.',
-      cuttingAid ?? undefined,
-    );
-  }
-  if (!hasFio && structure >= 6 && bindingScore >= 4) {
-    if (corda < 1 && cordaGrossa < 1) return fail();
-    if (!cuttingAid && !nearWorkbench) return fail();
-    const consumed = consumeStructure(6, false);
-    consumeBinding(consumed, 4, false);
-    return stackResult(
-      'abrigo', consumed,
-      'Você construiu um abrigo simples! Coloque no chão pela mochila.',
-      cuttingAid ?? undefined,
-    );
-  }
-
-  // Mesa de trabalho: tampo e pernas de tábua/madeira com estrutura e
-  // amarra. Sai à mão (é ela que libera o resto); colocável no chão.
-  const mesaStructure = tabua + madeira + galho;
-  if (
-    !hasFio
-    && mesaStructure >= 4
-    && (tabua >= 1 || madeira >= 3)
-    && (fibra + corda + cordaGrossa + tecido) >= 1
-    && !(structure >= 6 && bindingScore >= 4)
-  ) {
-    const consumed: Partial<Record<ItemId, number>> = {};
-    let left = 4;
-    for (const id of ['tabua', 'madeira', 'galho'] as ItemId[]) {
-      const take = Math.min(qty(sel, id), left);
-      if (take > 0) consumed[id] = take;
-      left -= take;
-      if (left === 0) break;
-    }
-    // Amarra preferindo a mais simples, guardando corda grossa.
-    if (fibra >= 1) consumed.fibra = 1;
-    else if (tecido >= 1) consumed.tecido = 1;
-    else if (corda >= 1) consumed.corda = 1;
-    else consumed.corda_grossa = 1;
-    return stackResult(
-      'mesa', consumed,
-      'Você construiu uma mesa de trabalho! Coloque no chão pela mochila.',
-      cuttingAid ?? undefined,
-    );
-  }
-
-  // Ferramentas: fio/impacto + cabo + amarra, e a QUANTIDADE de cada
-  // componente decide a variação — experimento livre, não receita
-  // decorada:
-  // - faca de pedra: pedra encaixada em cabo curto, sem amarra;
-  // - adaga: pedra + cabo curto + amarra leve (à mão);
-  // - faca curta: concha + cabo curto + amarra leve (à mão);
-  // - machado: 1 fio pesado + cabo + amarra firme (auxílio de corte);
-  // - machado grande: 2 pedras + cabo duplo + amarra muito firme
-  //   (corda grossa, 2 cordas ou 2 tecidos) — corta mais rápido,
-  //   golpe mais lento;
-  // - lança: ponta + cabo duplo + amarra leve; lança longa: cabo
-  //   triplo — alcance maior;
-  // - picareta: ponta + cabo duplo + corda; reforçada: ponta dupla
-  //   com metal (ou 3 pedras com corda grossa) — quebra mais rápido;
-  // - martelo: cabeça dupla + cabo + corda (à mão); de pedra maciça:
-  //   cabeça tripla — impacto maior, pede auxílio/mesa para moldar.
-  const fioCandidates = has(sel, 'fio');
-  const caboCandidates = has(sel, 'cabo');
-  const lamina = bestOf(fioCandidates);
-  const cabo = bestOf(caboCandidates);
-  const caboQty = cabo ? qty(sel, cabo) : 0;
-  const impactQty = pedra + metal;
-  type Binding = { item: ItemId; qty: number };
-  const veryFirmBinding: Binding | null =
-    cordaGrossa >= 1 ? { item: 'corda_grossa', qty: 1 }
-      : corda >= 2 ? { item: 'corda', qty: 2 }
-        : tecido >= 2 ? { item: 'tecido', qty: 2 } : null;
-  const firmBinding: Binding | null =
-    cordaGrossa >= 1 ? { item: 'corda_grossa', qty: 1 }
-      : corda >= 1 ? { item: 'corda', qty: 1 }
-        : tecido >= 1 ? { item: 'tecido', qty: 1 }
-          : fibra >= 2 ? { item: 'fibra', qty: 2 } : null;
-  const lightBinding: Binding | null =
-    fibra >= 1 ? { item: 'fibra', qty: 1 }
-      : tecido >= 1 ? { item: 'tecido', qty: 1 }
-        : corda >= 1 ? { item: 'corda', qty: 1 }
-          : cordaGrossa >= 1 ? { item: 'corda_grossa', qty: 1 } : null;
-  const ropeBinding: Binding | null =
-    corda >= 1 ? { item: 'corda', qty: 1 }
-      : cordaGrossa >= 1 ? { item: 'corda_grossa', qty: 1 } : null;
-  const bindingPart = (binding: Binding): ItemPart => basePart(
-    'amarra', binding.item, binding.qty,
-    `amarra de ${ITEM_META[binding.item].label.toLowerCase()}`,
-  );
-  const caboPart = (units: number, label: string): ItemPart => basePart(
-    'cabo', cabo!, units, `${label} de ${ITEM_META[cabo!].label.toLowerCase()}`,
-  );
-
-  if (cabo && caboQty === 1 && impactQty >= 3 && ropeBinding) {
-    // Cabeça tripla: martelo de pedra maciça. Moldar pede auxílio de
-    // impacto ou mesa; impacto bem maior que o martelo comum.
-    if (!impactAid && !nearWorkbench) return fail();
-    const headParts: ItemPart[] = [];
-    let leftHead = 3;
-    for (const id of ['metal', 'pedra'] as ItemId[]) {
-      const take = Math.min(qty(sel, id), leftHead);
-      if (take > 0) {
-        headParts.push(basePart(
-          'cabeca', id, take,
-          `cabeça maciça de ${ITEM_META[id].label.toLowerCase()} ×${take}`,
-        ));
-        leftHead -= take;
-      }
-      if (leftHead === 0) break;
-    }
-    return toolResult(sel, {
-      kind: 'martelo_pedra',
-      aidUsed: impactAid ?? undefined,
-      parts: [...headParts, caboPart(1, 'cabo'), bindingPart(ropeBinding)],
-    });
-  }
-
-  // Faixa exata: 2 pedras = machado grande; 3 pedras com corda
-  // grossa já é ponta de picareta reforçada (abaixo).
-  if (cabo && caboQty >= 2 && pedra === 2 && metal === 0 && veryFirmBinding) {
-    // Lâmina dupla de pedra, cabo duplo e amarra muito firme:
-    // machado grande. Talhar o cabo grosso pede auxílio de corte.
-    if (!cuttingAid && !nearWorkbench) return fail();
-    return toolResult(sel, {
-      kind: 'machado_grande',
-      aidUsed: cuttingAid ?? undefined,
-      parts: [
-        basePart('lamina', 'pedra', 2, 'lâmina grande de 2 pedras'),
-        caboPart(2, 'cabo grosso'),
-        bindingPart(veryFirmBinding),
-      ],
-    });
-  }
-
-  if (
-    cabo && caboQty >= 2 && ropeBinding
-    && ((metal >= 1 && pedra >= 1) || metal >= 2 || (pedra >= 3 && cordaGrossa >= 1))
-  ) {
-    // Ponta dupla com metal (ou pedra tripla com corda grossa):
-    // picareta reforçada — quebra pedra grande bem mais rápido.
-    if (!impactAid && !nearWorkbench) return fail();
-    const tipParts: ItemPart[] = [];
-    let leftTip = 2;
-    for (const id of ['metal', 'pedra'] as ItemId[]) {
-      const take = Math.min(qty(sel, id), leftTip);
-      if (take > 0) {
-        tipParts.push(basePart(
-          'lamina', id, take,
-          `ponta reforçada de ${ITEM_META[id].label.toLowerCase()} ×${take}`,
-        ));
-        leftTip -= take;
-      }
-      if (leftTip === 0) break;
-    }
-    return toolResult(sel, {
-      kind: 'picareta_reforcada',
-      aidUsed: impactAid ?? undefined,
-      parts: [...tipParts, caboPart(2, 'cabo longo'), bindingPart(ropeBinding)],
-    });
-  }
-
-  if (lamina && cabo && caboQty >= 3 && (fibra >= 1 || tecido >= 1)) {
-    // Cabo triplo com ponta e amarra leve: lança longa, alcance
-    // maior. Emendar três hastes pede auxílio de corte ou mesa.
-    if (!cuttingAid && !nearWorkbench) return fail();
-    const binding: Binding = fibra >= 1 ? { item: 'fibra', qty: 1 } : { item: 'tecido', qty: 1 };
-    return toolResult(sel, {
-      kind: 'lanca_longa',
-      aidUsed: cuttingAid ?? undefined,
-      parts: [
-        basePart('lamina', lamina, 1, `ponta de ${ITEM_META[lamina].label.toLowerCase()}`),
-        caboPart(3, 'haste longa'),
-        bindingPart(binding),
-      ],
-    });
-  }
-
-  if (cabo && impactQty >= 2 && caboQty === 1) {
-    // Cabeça pesada de impacto: martelo. Pede corda (fibra solta
-    // arrebenta no impacto) — recurso específico, mas sai à mão.
-    if (!ropeBinding) return fail();
-    const head: ItemId = metal >= 1 && pedra >= 1 ? 'metal' : pedra >= 2 ? 'pedra' : 'metal';
-    const secondHead: ItemId = head === 'metal' && pedra >= 1 ? 'pedra' : head;
-    return toolResult(sel, {
-      kind: 'martelo',
-      parts: [
-        basePart('cabeca', head, 1, `cabeça de ${ITEM_META[head].label.toLowerCase()}`),
-        basePart('cabeca', secondHead, 1, `contrapeso de ${ITEM_META[secondHead].label.toLowerCase()}`),
-        caboPart(1, 'cabo'),
-        bindingPart(ropeBinding),
-      ],
-    });
-  }
-
-  if (lamina && cabo && caboQty >= 2 && (lamina === 'pedra' || lamina === 'metal') && ropeBinding) {
-    // Ponta dura, cabo longo e corda firme: picareta. Moldar a ponta
-    // pede auxílio de impacto (machado ou martelo presente/equipado).
-    if (!impactAid && !nearWorkbench) return fail();
-    return toolResult(sel, {
-      kind: 'picareta',
-      aidUsed: impactAid ?? undefined,
-      parts: [
-        basePart('lamina', lamina, 1, `ponta de ${ITEM_META[lamina].label.toLowerCase()}`),
-        caboPart(2, 'cabo longo'),
-        bindingPart(ropeBinding),
-      ],
-    });
-  }
-
-  if (lamina && cabo && caboQty >= 2 && lightBinding) {
-    // Cabo longo com ponta e amarra leve: lança. Emendar e afiar o
-    // cabo longo pede auxílio de corte.
-    if (!cuttingAid && !nearWorkbench) return fail();
-    return toolResult(sel, {
-      kind: 'lanca',
-      aidUsed: cuttingAid ?? undefined,
-      parts: [
-        basePart('lamina', lamina, 1, `ponta de ${ITEM_META[lamina].label.toLowerCase()}`),
-        caboPart(2, 'haste'),
-        bindingPart(lightBinding),
-      ],
-    });
-  }
-
-  if (lamina && cabo && (lamina === 'pedra' || lamina === 'metal') && firmBinding) {
-    // Fio pesado bem amarrado: machado. Talhar o cabo para o fio
-    // assentar pede auxílio de corte (adaga primeiro, à mão).
-    if (!cuttingAid && !nearWorkbench) return fail();
-    return toolResult(sel, {
-      kind: 'machado',
-      aidUsed: cuttingAid ?? undefined,
-      parts: [
-        basePart('lamina', lamina, 1, `lâmina de ${ITEM_META[lamina].label.toLowerCase()}`),
-        caboPart(1, 'cabo'),
-        bindingPart(firmBinding),
-      ],
-    });
-  }
-
-  if (lamina === 'concha' && cabo && caboQty === 1 && lightBinding) {
-    // Concha NÃO faz adaga: cortante de baixa resistência num cabo
-    // curto vira faca curta — simples, sai à mão, lâmina gasta rápido.
-    return toolResult(sel, {
-      kind: 'faca',
-      parts: [
-        { ...basePart('lamina', 'concha', 1, 'lâmina de concha'), wearFactor: 1.45 },
-        caboPart(1, 'cabo'),
-        bindingPart(lightBinding),
-      ],
-    });
-  }
-
-  if (lamina === 'pedra' && cabo && caboQty === 1 && lightBinding) {
-    // Adaga é SÓ de pedra: fio leve num cabo curto — simples, à mão.
-    return toolResult(sel, {
-      kind: 'adaga',
-      parts: [
-        basePart('lamina', lamina, 1, `lâmina de ${ITEM_META[lamina].label.toLowerCase()}`),
-        caboPart(1, 'cabo'),
-        bindingPart(lightBinding),
-      ],
-    });
-  }
-
-  if (pedra >= 1 && cabo && caboQty === 1 && !lightBinding && metal === 0 && qty(sel, 'concha') === 0) {
-    // Pedra encaixada em cabo curto, SEM amarra: faca de pedra —
-    // corta melhor que a de concha, pior que a adaga amarrada.
-    return toolResult(sel, {
-      kind: 'faca_pedra',
-      parts: [
-        basePart('lamina', 'pedra', 1, 'lâmina de pedra encaixada'),
-        caboPart(1, 'cabo curto'),
-      ],
-    });
-  }
-
-  // Sem encaixe: falha neutra, sem dica do que falta.
-  return fail();
 }
 
 /** Nome antigo, mantido para compatibilidade interna. */
@@ -889,24 +894,41 @@ export function toolComponentUnits(tool: CraftedItem): number {
 }
 
 const TOOL_BASE_POWER: Record<ToolKind, number> = {
-  faca: 0.7, faca_pedra: 1.0, adaga: 1.25,
+  faca: 0.7, faca_pedra: 1.0, adaga: 1.25, espada: 1.55,
   machado: 1.4, machado_grande: 2.1,
   lanca: 1.1, lanca_longa: 1.35,
   picareta: 1.4, picareta_reforcada: 2.1,
   martelo: 1.3, martelo_pedra: 2.0,
 };
 
+/** Peso de cada componente no bônus de eficiência do reforço. */
+const REINFORCEMENT_WEIGHT: Record<PartRole, number> = {
+  lamina: 1, cabeca: 1, cabo: 0.7, amarra: 0.5, cunha: 0.5, reforco: 0.5,
+};
+
 /**
- * Força efetiva da ferramenta: base da variação × qualidade ×
- * tamanho dos componentes (quantidade) × integridade atual. É o que
- * faz machado grande/picareta reforçada renderem mais por golpe e
- * ferramenta gasta render menos.
+ * Bônus de eficiência do reforço (excedente da receita): retorno
+ * decrescente por componente — +1 rende mais que o segundo e o
+ * terceiro (raiz quadrada do nível, teto MAX_REINFORCEMENT).
+ */
+export function reinforcementBonus(tool: CraftedItem): number {
+  let bonus = 0;
+  for (const [role, level] of Object.entries(tool.reinforcements ?? {}) as Array<[PartRole, number]>) {
+    if (level > 0) bonus += 0.16 * (REINFORCEMENT_WEIGHT[role] ?? 0.5) * Math.sqrt(level);
+  }
+  return bonus;
+}
+
+/**
+ * Força efetiva da ferramenta: base da receita × qualidade ×
+ * reforço (excedente) × integridade atual. É o que faz a variação
+ * grande e a ferramenta reforçada renderem mais por golpe, e a
+ * gasta render menos.
  */
 export function toolPower(tool: CraftedItem): number {
-  const size = 1 + 0.07 * Math.max(0, toolComponentUnits(tool) - 3);
   const quality = 1 + tool.quality * 0.12;
   const condition = 0.55 + 0.45 * toolIntegrity(tool);
-  return TOOL_BASE_POWER[tool.kind] * size * quality * condition;
+  return TOOL_BASE_POWER[tool.kind] * (1 + reinforcementBonus(tool)) * quality * condition;
 }
 
 /** Fator de velocidade do golpe (< 1 = golpe mais lento/pesado). */
@@ -936,6 +958,7 @@ export function toolSwingCooldown(kind: ToolKind): number {
 export function toolReachBonus(kind: ToolKind | null | undefined): number {
   if (kind === 'lanca_longa') return 1.4;
   if (kind === 'lanca') return 0.5;
+  if (kind === 'espada') return 0.3;
   return 0;
 }
 
@@ -944,7 +967,7 @@ export const PICK_KINDS: ToolKind[] = ['picareta', 'picareta_reforcada'];
 export const IMPACT_KINDS: ToolKind[] = [
   'machado', 'machado_grande', 'martelo', 'martelo_pedra', 'picareta', 'picareta_reforcada',
 ];
-export const CUT_KINDS: ToolKind[] = ['faca', 'faca_pedra', 'adaga', 'machado', 'machado_grande'];
+export const CUT_KINDS: ToolKind[] = ['faca', 'faca_pedra', 'adaga', 'espada', 'machado', 'machado_grande'];
 
 export function clampWearFactor(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.min(2, Math.max(0.3, v)) : 1;
@@ -989,11 +1012,15 @@ export function wearToolParts(tool: CraftedItem, amount: number): WearOutcome {
   for (const part of tool.parts) {
     const before = clampCondition(part.condition);
     if (before <= 0) continue;
-    // Componente com mais unidades é maior e reparte o esforço:
-    // 2 unidades desgastam ~26% menos, 3 unidades ~41% menos.
+    // Componente com mais unidades reparte o esforço: 2 unidades
+    // desgastam ~26% menos, 3 unidades ~41% menos. Reforço
+    // (excedente da receita) resiste ainda mais, com retorno
+    // decrescente por nível.
     const qtyFactor = 1 / (1 + 0.35 * (Math.max(1, part.qty) - 1));
+    const reinfLevel = Math.max(0, tool.reinforcements?.[part.role] ?? 0);
+    const reinfFactor = 1 / (1 + 0.15 * Math.sqrt(reinfLevel));
     const loss = amount * ROLE_WEAR[part.role] * materialWearFactor(part.item)
-      * clampWearFactor(part.wearFactor) * qtyFactor;
+      * clampWearFactor(part.wearFactor) * qtyFactor * reinfFactor;
     part.condition = Math.max(0, before - loss);
     if (part.condition <= 0) broken.push(part);
     else if (before >= 0.25 && part.condition < 0.25) becameCritical = true;
@@ -1200,7 +1227,8 @@ export function migrateCrafted(raw: CraftedItem): CraftedItem {
   const roleShare: Record<PartRole, number> = { lamina: 1, cabeca: 0.85, amarra: 0.62, cunha: 0.5, reforco: 0.45, cabo: 0.34 };
   const parts = (raw.parts ?? [])
     .filter((p) => p && ITEM_IDS.includes(p.item) && p.qty > 0)
-    .slice(0, MAX_COMPONENTS)
+    // Sem corte de componentes na migração: parte registrada nunca
+    // some do save (reforço e material misto somam entradas).
     .map((p) => ({
       role: (['lamina', 'cabeca', 'cabo', 'amarra', 'cunha', 'reforco'] as PartRole[]).includes(p.role)
         ? p.role
@@ -1227,11 +1255,21 @@ export function migrateCrafted(raw: CraftedItem): CraftedItem {
       }
     }
   }
+  // Reforço do save novo é preservado (limitado ao teto); item
+  // antigo sem reforço continua existindo e usável como estava.
+  const reinforcements: Partial<Record<PartRole, number>> = {};
+  for (const role of ['lamina', 'cabeca', 'cabo', 'amarra', 'cunha', 'reforco'] as PartRole[]) {
+    const level = raw.reinforcements?.[role];
+    if (typeof level === 'number' && Number.isFinite(level) && level > 0) {
+      reinforcements[role] = Math.min(MAX_REINFORCEMENT, Math.floor(level));
+    }
+  }
   return {
     id: raw.id,
     kind: shellDagger ? 'faca' : raw.kind,
     parts,
     quality: raw.quality ?? 0,
+    reinforcements: Object.keys(reinforcements).length > 0 ? reinforcements : undefined,
   };
 }
 
@@ -1284,7 +1322,7 @@ export const BOOK_RECIPES = [
  */
 export const PAGE_RECIPES: Record<BookSpot, string[]> = {
   naufragio: ['abrigo', 'martelo_pedra'],
-  cabana: ['adaga', 'faca_pedra'],
+  cabana: ['adaga', 'espada'],
   caverna: ['lanca', 'corda_grossa'],
 };
 
@@ -1295,7 +1333,7 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   machado: {
     title: '🪓 Machado de pedra',
-    body: 'Uma pedra com fio, um galho firme de cabo e amarra bem apertada — corda, ou fibra dobrada. À mão não sai: talhe o cabo com uma faca ou adaga, ou trabalhe numa mesa. Amarra frouxa, machado voando.',
+    body: 'Duas pedras de lâmina, dois galhos de cabo e uma fibra amarrando. A proporção manda: uma pedra a mais e vira picareta. À mão não sai: talhe o cabo com faca, adaga ou espada, ou trabalhe numa mesa. Pedra a mais reforça a lâmina; galho a mais, o cabo.',
   },
   fogueira: {
     title: '🔥 Fogueira',
@@ -1303,7 +1341,11 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   adaga: {
     title: '🗡️ Adaga de pedra',
-    body: 'Pedra com fio num cabo curto, amarrada com fibra. Adaga é só de pedra: concha não aguenta esse serviço. Colhe fruta e fibra num instante.',
+    body: 'Uma pedra, um galho, uma fibra. Adaga é só de pedra: concha não aguenta esse serviço. Colhe fruta e fibra num instante. Duas pedras no mesmo cabo já é espada.',
+  },
+  espada: {
+    title: '⚔️ Espada de pedra',
+    body: 'Duas pedras de lâmina longa num galho só, amarradas com fibra. Corta melhor que a adaga e colhe mais rápido. Talhe com faca ou adaga, ou numa mesa. Concha no lugar da pedra faz espada fraca; metal faz espada de verdade.',
   },
   faca: {
     title: '🔪 Faca curta de concha',
@@ -1311,27 +1353,27 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   mesa: {
     title: '🪑 Mesa de trabalho',
-    body: 'Tampo de tábuas ou madeira sobre pernas firmes, amarrada. Perto dela dá para construir o que à mão não sai. Coloque no chão e trabalhe ao lado dela.',
+    body: 'Duas tábuas ou madeiras de tampo, dois galhos de perna e uma amarra. Perto dela dá para construir o que à mão não sai. Coloque no chão e trabalhe ao lado dela.',
   },
   lanca: {
     title: '🔱 Lança',
-    body: 'Cabo bem longo — dois galhos emendados — com ponta de pedra amarrada com fibra. Talhe a haste com faca, adaga ou machado, ou numa mesa; à mão ela entorta.',
+    body: 'Uma ponta de pedra e três galhos emendados de haste, amarrados com fibra. Talhe a haste com faca, adaga ou machado, ou numa mesa; à mão ela entorta. Quatro galhos e a lança fica longa.',
   },
   picareta: {
     title: '⛏️ Picareta de pedra',
-    body: 'Ponta de pedra, cabo longo e corda firme. Molde a ponta batendo com machado ou martelo, ou numa mesa de trabalho. É ela que quebra os matacões grandes.',
+    body: 'Três pedras de ponta, dois galhos de cabo e uma fibra. Molde a ponta batendo com machado ou martelo, ou numa mesa de trabalho. É ela que quebra os matacões grandes. Metal no lugar da pedra dura bem mais.',
   },
   martelo: {
     title: '🔨 Martelo de pedra',
-    body: 'Cabeça pesada — duas pedras — num cabo curto, amarrada com corda. Fibra solta arrebenta no impacto. Quebra pedra média.',
+    body: 'Cabeça de duas pedras num galho, amarrada com duas cordas. Fibra solta arrebenta no impacto. Quebra pedra média. Três pedras na cabeça e vira martelo maciço.',
   },
   abrigo: {
     title: '⛺ Abrigo simples',
-    body: 'Seis galhos em estrutura, amarrados com corda de verdade, cobertura por cima. Talhe os troncos com faca, adaga ou machado, ou trabalhe numa mesa. Não é casa, mas a chuva respeita.',
+    body: 'Seis peças de estrutura — galho, madeira ou tábua — amarradas com uma corda de verdade. Talhe os troncos com faca, adaga ou machado, ou trabalhe numa mesa. Não é casa, mas a chuva respeita.',
   },
   faca_pedra: {
     title: '🔪 Faca de pedra',
-    body: 'Pedra com fio encaixada num cabo curto, sem amarra nenhuma. Corta melhor que a de concha e dura mais; pior que a adaga, que vai amarrada. Quantidade importa: o que você põe a mais entra como reforço.',
+    body: 'Uma pedra encaixada num galho, sem amarra nenhuma. Corta melhor que a de concha e dura mais; pior que a adaga, que vai amarrada. O que você põe a mais reforça: pedra a mais, lâmina mais forte.',
   },
   corda_grossa: {
     title: '🧶 Corda grossa',
@@ -1343,22 +1385,22 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   martelo_pedra: {
     title: '🔨 Martelo de pedra maciça',
-    body: 'Cabeça de três pedras num cabo curto, amarrada com corda. Molde batendo com outro martelo ou numa mesa. Impacto de outro nível: pedra média racha de uma vez.',
+    body: 'Cabeça de três pedras num galho, amarrada com duas cordas. Molde batendo com outro martelo ou numa mesa. Impacto de outro nível: pedra média racha de uma vez.',
   },
   machado_grande: {
     title: '🪓 Machado grande',
-    body: 'Descoberto por experimento: lâmina de duas pedras, cabo duplo e amarra muito firme. Derruba árvore bem mais rápido — mas o golpe é lento, pelo peso.',
+    body: 'Descoberto por experimento: duas pedras de lâmina, três galhos de cabo grosso e corda grossa amarrando. Derruba árvore bem mais rápido — mas o golpe é lento, pelo peso.',
   },
   picareta_reforcada: {
     title: '⛏️ Picareta reforçada',
-    body: 'Descoberta por experimento: ponta dupla com metal do naufrágio ou da cabana, cabo longo e corda. Matacão grande quebra em metade dos golpes.',
+    body: 'Descoberta por experimento: quatro pedras de ponta, dois galhos de cabo e corda grossa. Matacão grande quebra em metade dos golpes. Com metal na ponta, dura ainda mais.',
   },
   lanca_longa: {
     title: '🔱 Lança longa',
-    body: 'Descoberta por experimento: haste de três galhos emendados com ponta amarrada. Alcança bem mais longe que a lança comum.',
+    body: 'Descoberta por experimento: haste de quatro galhos emendados com ponta amarrada. Alcança bem mais longe que a lança comum, de três.',
   },
   abrigo_reforcado: {
     title: '⛺ Abrigo reforçado',
-    body: 'Descoberto por experimento: estrutura dobrada, amarrada com corda grossa. Integridade de casa de verdade, não de acampamento.',
+    body: 'Descoberto por experimento: dez peças de estrutura amarradas com corda grossa. Integridade de casa de verdade, não de acampamento.',
   },
 };

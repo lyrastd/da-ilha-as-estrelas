@@ -70,22 +70,33 @@ npm run preview
   restaurada ao sair — resistência, nunca parede. Vale andando e
   correndo, PC e celular.
 - Mochila e construção: M/Tab ou toque no inventário. Selecione até 6
-  tipos de item com quantidades e CONSTRUIR — a compatibilidade é por
-  propriedades físicas (fio, impacto, cabo, amarra, combustível,
-  estrutura). Construção que falha NÃO dá dica do que falta: só
-  "Não deu certo.", sem consumir nada. Descoberta é por experimento
-  livre e pelo livro; descobertas vão para o diário.
-- Construção à mão é LIMITADA: à mão só o simples — corda, faca curta
-  de concha, adaga de pedra, fogueira simples, martelo (este pede
-  corda, recurso específico) e a própria mesa de trabalho (tábuas/
-  madeira + estrutura + amarra, colocável no chão). Machado e lança
-  pedem auxílio de corte (faca/adaga/machado presente ou equipada) OU
-  mesa de trabalho perto; picareta pede auxílio de impacto
-  (machado/martelo) ou mesa, e corda; abrigo pede corda e auxílio de
-  corte ou mesa. A mesa SUBSTITUI o requisito de auxílio (perto dela,
-  até 3,2 m, o complexo sai sem ferramenta de auxílio), mas o auxílio
-  continua dando resistência (cabo talhado etc.) e desgasta um pouco
-  ao ajudar. Sem requisito: recusa sem consumir e sem dica.
+  tipos de item com quantidades (+/− por tipo) e CONSTRUIR — RECEITA
+  DEFINE, EXCEDENTE REFORÇA (decisão do Thiago, estilo Minecraft): a
+  combinação exata de quantidades por encaixe define o item
+  (3 pedras + 2 galhos + 1 fibra = picareta; 2 + 1 + 1 = espada) e
+  unidade acima da receita, no mesmo encaixe, reforça aquele
+  componente (teto +3, retorno decrescente; o nome mostra, ex.:
+  "Picareta · ponta reforçada +2"). Se o excedente completa outra
+  receita exata, vale a receita exata. Tipo fora dos encaixes não
+  entra. Mesmo encaixe, outro material = versão daquele material
+  (metal no lugar da pedra, concha fraca no fio, corda/corda grossa
+  no lugar da fibra, madeira no lugar do galho). O painel mostra só
+  o que o jogador montou, sem revelar receita. Construção que falha
+  NÃO dá dica do que falta: só "Não deu certo.", sem consumir nada.
+  Descoberta é por experimento livre e pelo livro; descobertas vão
+  para o diário com a receita.
+- Construção à mão é LIMITADA: à mão só o simples — cordas, faca de
+  pedra, faca curta de concha, adaga de pedra, fogueiras, martelo
+  (este pede 2 cordas, recurso específico) e a própria mesa de
+  trabalho (2 de tampo + 2 de pernas + 1 amarra, colocável no chão).
+  Espada, machado, machado grande, lança, lança longa e abrigo pedem
+  auxílio de corte (faca/adaga/espada/machado presente ou equipada)
+  OU mesa de trabalho perto; picareta, picareta reforçada e martelo
+  maciço pedem auxílio de impacto (machado/martelo/picareta) ou mesa.
+  A mesa SUBSTITUI o requisito de auxílio (perto dela, até 3,2 m, o
+  complexo sai sem ferramenta de auxílio), mas o auxílio continua
+  dando resistência (cabo talhado etc.) e desgasta um pouco ao
+  ajudar. Sem requisito: recusa sem consumir e sem dica.
 - Resistência por auxílio/recurso específico: componente construído
   com auxílio ou material específico nasce marcado — "cabo talhado",
   "amarra de corda", "ponta de metal", "reforço de tábua" — e desgasta
@@ -188,31 +199,33 @@ npm run preview
   Recuperada, ela volta colada no livro com fita. Páginas rasgadas
   faltam de verdade.
 
-- Quantidade por componente e variações (pedido do Thiago): no painel,
-  cada tipo selecionado tem quantidade com +/−, teto de 5 unidades por
-  tipo e até 6 tipos; a faixa de quantidade muda o produto e mais
-  unidades = componente maior (integridade pondera pela quantidade,
-  desgaste por parte cai ~26% com 2 unidades e ~41% com 3; desmontar
-  devolve as unidades com o desgaste). Variações por material +
-  quantidade: faca de pedra (pedra encaixada em cabo curto, sem
-  amarra; melhor que a de concha, pior que a adaga), corda grossa
-  (5 fibras, 2 cordas ou corda + 3 fibras; amarra das grandes),
-  fogueira grande (5 pedras + 5 lenhas; luz/alcance maiores, dura
-  35 min contra 12 da simples, que agora apaga), machado grande
-  (2 pedras + cabo duplo + amarra muito firme; corta ~2× mais rápido
-  e rende +2 madeiras ao derrubar, golpe lento com intervalo),
-  picareta reforçada (ponta dupla com metal, ou 3 pedras com corda
-  grossa; rende 2 pedras por golpe no matacão), lança longa (haste
-  tripla; alcance de interação +1,4 m), martelo de pedra maciça
-  (cabeça tripla; rende 2 pedras por golpe na pedra média) e abrigo
-  reforçado (10 de estrutura + amarra 8 com corda grossa; maior,
-  integridade 2). Livro ganha faca de pedra, corda grossa e fogueira
-  grande; cada página solta traz uma variação (martelo maciço no
-  naufrágio, faca de pedra na cabana, corda grossa na caverna); as
-  grandes (machado grande, picareta reforçada, lança longa, abrigo
-  reforçado) ficam só por experimento. Barra de ferramentas rolável,
-  teclas 1–9. Save migra sem apagar nada (itens/kinds novos somam;
-  fogueira antiga colocada não tem prazo e não apaga).
+- Receita define, excedente reforça (reformulação pedida pelo Thiago
+  sobre a v11): tabela completa — corda 3× fibra; corda grossa
+  5× fibra, 2× corda ou 1× corda + 3× fibra; fogueira 3× pedra +
+  3× lenha; fogueira grande 5 + 5; mesa 2× tábua/madeira (tampo) +
+  2× estrutura (pernas) + 1× amarra; abrigo 6× estrutura + 1× corda;
+  abrigo reforçado 10× estrutura + 1× corda grossa; faca de pedra
+  1× pedra + 1× galho (sem amarra); faca curta 1× concha + 1× galho
+  + 1× fibra; adaga 1× pedra + 1× galho + 1× fibra; ESPADA (nova)
+  2× pedra + 1× galho + 1× fibra (corte/colheita melhor que a adaga,
+  modelo na mão, corta corda/vela/amarras); machado 2× pedra +
+  2× galho + 1× fibra; machado grande 2× pedra + 3× galho +
+  1× corda grossa; lança 1× pedra + 3× galho + 1× fibra; lança
+  longa 1 + 4 + 1; picareta 3× pedra + 2× galho + 1× fibra;
+  picareta reforçada 4× pedra + 2× galho + 1× corda grossa; martelo
+  2× pedra + 1× galho + 2× corda; martelo maciço 3× pedra +
+  1× galho + 2× corda. As variações grandes têm receita própria com
+  quantidades maiores — um caminho só por item, sem duplicar com o
+  reforço. Excedente reforça o componente (força sobe com retorno
+  decrescente, desgaste cai, teto +3 por componente) e desmontar
+  devolve receita + excedente com o desgaste. Item empilhável/
+  colocável não guarda componente, então não tem reforço: quantidade
+  exata ou a variação maior. Livro mostra as básicas com quantidades
+  desenhadas (ícone com número); cada página solta traz uma variação
+  (martelo maciço no naufrágio, espada na cabana, corda grossa na
+  caverna); grandes só por experimento. Save migra sem apagar nada:
+  itens antigos continuam existindo e usáveis, reforço novo persiste.
+  Testes em Node: `npm test` (tests/construction.test.mjs).
 
 Nuvens volumétricas de lóbulos low poly derivam com o vento, nascem e
 reciclam só além da névoa, fundem-se ao se encostar e dispersam com o

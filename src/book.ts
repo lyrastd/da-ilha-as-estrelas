@@ -285,133 +285,141 @@ interface SketchItem {
 
 const DIAGRAMS: Record<string, { ingredients: SketchItem[]; result: SketchItem }> = {
   corda: {
-    ingredients: [{ icon: 'fibra', label: '3 fibras' }],
+    ingredients: [{ icon: 'fibra', label: '3× fibra' }],
     result: { icon: 'corda', label: 'corda' },
   },
   machado: {
     ingredients: [
-      { icon: 'pedra', label: 'pedra com fio' },
-      { icon: 'galho', label: 'galho firme' },
-      { icon: 'corda', label: 'corda ou 2 fibras' },
+      { icon: 'pedra', label: '2× pedra' },
+      { icon: 'galho', label: '2× galho' },
+      { icon: 'fibra', label: '1× fibra' },
     ],
     result: { icon: 'machado', label: 'machado' },
   },
   fogueira: {
     ingredients: [
-      { icon: 'pedra', label: '3 pedras' },
-      { icon: 'galho', label: '3 galhos' },
+      { icon: 'pedra', label: '3× pedra' },
+      { icon: 'galho', label: '3× lenha' },
     ],
     result: { icon: 'fogueira', label: 'fogueira' },
   },
   adaga: {
     ingredients: [
-      { icon: 'pedra', label: 'pedra com fio' },
-      { icon: 'galho', label: 'cabo curto' },
-      { icon: 'fibra', label: 'fibra' },
+      { icon: 'pedra', label: '1× pedra' },
+      { icon: 'galho', label: '1× galho' },
+      { icon: 'fibra', label: '1× fibra' },
     ],
     result: { icon: 'adaga', label: 'adaga de pedra' },
   },
+  espada: {
+    ingredients: [
+      { icon: 'pedra', label: '2× pedra' },
+      { icon: 'galho', label: '1× galho' },
+      { icon: 'fibra', label: '1× fibra' },
+    ],
+    result: { icon: 'espada', label: 'espada de pedra' },
+  },
   faca: {
     ingredients: [
-      { icon: 'concha', label: 'concha afiada' },
-      { icon: 'galho', label: 'cabo curto' },
-      { icon: 'fibra', label: 'fibra' },
+      { icon: 'concha', label: '1× concha' },
+      { icon: 'galho', label: '1× galho' },
+      { icon: 'fibra', label: '1× fibra' },
     ],
     result: { icon: 'faca', label: 'faca curta' },
   },
   mesa: {
     ingredients: [
-      { icon: 'galho', label: 'tábuas/madeira' },
-      { icon: 'galho', label: 'pernas' },
-      { icon: 'fibra', label: 'amarra' },
+      { icon: 'galho', label: '2× tábua/madeira' },
+      { icon: 'galho', label: '2× galho' },
+      { icon: 'fibra', label: '1× amarra' },
     ],
     result: { icon: 'mesa', label: 'mesa de trabalho' },
   },
   lanca: {
     ingredients: [
-      { icon: 'galho', label: '2 galhos' },
-      { icon: 'pedra', label: 'ponta' },
-      { icon: 'fibra', label: 'fibra' },
+      { icon: 'pedra', label: '1× pedra' },
+      { icon: 'galho', label: '3× galho' },
+      { icon: 'fibra', label: '1× fibra' },
     ],
     result: { icon: 'lanca', label: 'lança' },
   },
   picareta: {
     ingredients: [
-      { icon: 'pedra', label: 'ponta de pedra' },
-      { icon: 'galho', label: 'cabo longo' },
-      { icon: 'corda', label: 'corda' },
+      { icon: 'pedra', label: '3× pedra' },
+      { icon: 'galho', label: '2× galho' },
+      { icon: 'fibra', label: '1× fibra' },
     ],
     result: { icon: 'picareta', label: 'picareta' },
   },
   martelo: {
     ingredients: [
-      { icon: 'pedra', label: '2 pedras' },
-      { icon: 'galho', label: 'cabo curto' },
-      { icon: 'corda', label: 'corda' },
+      { icon: 'pedra', label: '2× pedra' },
+      { icon: 'galho', label: '1× galho' },
+      { icon: 'corda', label: '2× corda' },
     ],
     result: { icon: 'martelo', label: 'martelo' },
   },
   abrigo: {
     ingredients: [
-      { icon: 'galho', label: '6 galhos' },
-      { icon: 'corda', label: 'corda' },
+      { icon: 'galho', label: '6× estrutura' },
+      { icon: 'corda', label: '1× corda' },
     ],
     result: { icon: 'abrigo', label: 'abrigo' },
   },
   faca_pedra: {
     ingredients: [
-      { icon: 'pedra', label: 'pedra com fio' },
-      { icon: 'galho', label: 'cabo curto' },
+      { icon: 'pedra', label: '1× pedra' },
+      { icon: 'galho', label: '1× galho' },
     ],
     result: { icon: 'faca', label: 'faca de pedra' },
   },
   corda_grossa: {
-    ingredients: [{ icon: 'fibra', label: '5 fibras' }],
+    ingredients: [{ icon: 'fibra', label: '5× fibra' }],
     result: { icon: 'corda', label: 'corda grossa' },
   },
   fogueira_grande: {
     ingredients: [
-      { icon: 'pedra', label: '5 pedras' },
-      { icon: 'galho', label: '5 lenhas' },
+      { icon: 'pedra', label: '5× pedra' },
+      { icon: 'galho', label: '5× lenha' },
     ],
     result: { icon: 'fogueira', label: 'fogueira grande' },
   },
   martelo_pedra: {
     ingredients: [
-      { icon: 'pedra', label: '3 pedras' },
-      { icon: 'galho', label: 'cabo curto' },
-      { icon: 'corda', label: 'corda' },
+      { icon: 'pedra', label: '3× pedra' },
+      { icon: 'galho', label: '1× galho' },
+      { icon: 'corda', label: '2× corda' },
     ],
     result: { icon: 'martelo', label: 'martelo maciço' },
   },
   machado_grande: {
     ingredients: [
-      { icon: 'pedra', label: '2 pedras' },
-      { icon: 'galho', label: 'cabo duplo' },
-      { icon: 'corda', label: 'corda grossa' },
+      { icon: 'pedra', label: '2× pedra' },
+      { icon: 'galho', label: '3× galho' },
+      { icon: 'corda', label: '1× corda grossa' },
     ],
     result: { icon: 'machado', label: 'machado grande' },
   },
   picareta_reforcada: {
     ingredients: [
-      { icon: 'pedra', label: 'ponta dupla c/ metal' },
-      { icon: 'galho', label: 'cabo longo' },
-      { icon: 'corda', label: 'corda' },
+      { icon: 'pedra', label: '4× pedra' },
+      { icon: 'galho', label: '2× galho' },
+      { icon: 'corda', label: '1× corda grossa' },
     ],
     result: { icon: 'picareta', label: 'picareta reforçada' },
   },
   lanca_longa: {
     ingredients: [
-      { icon: 'galho', label: '3 galhos' },
-      { icon: 'pedra', label: 'ponta' },
-      { icon: 'fibra', label: 'fibra' },
+      { icon: 'pedra', label: '1× pedra' },
+      { icon: 'galho', label: '4× galho' },
+      { icon: 'fibra', label: '1× fibra' },
     ],
     result: { icon: 'lanca', label: 'lança longa' },
   },
   abrigo_reforcado: {
     ingredients: [
-      { icon: 'galho', label: '10 de estrutura' },
-      { icon: 'corda', label: 'corda grossa' },
+      { icon: 'galho', label: '10× estrutura' },
+      { icon: 'corda', label: '1× corda grossa' },
     ],
     result: { icon: 'abrigo', label: 'abrigo reforçado' },
   },
@@ -433,6 +441,8 @@ const SKETCH_PATHS: Record<string, string> = {
     '<path d="M24 58 L40 16" fill="none" stroke-width="5"/><path d="M34 8 L56 14 L52 30 L36 26 Z" fill="rgba(120,120,125,.45)"/>',
   adaga:
     '<path d="M18 50 L34 34" fill="none" stroke-width="6"/><path d="M34 34 L54 10 L50 34 L38 40 Z" fill="rgba(120,120,125,.5)"/>',
+  espada:
+    '<path d="M14 54 L28 40" fill="none" stroke-width="6"/><path d="M24 44 L40 28" fill="none" stroke-width="4"/><path d="M32 36 L56 8 L52 34 L38 42 Z" fill="rgba(120,120,125,.5)"/>',
   faca:
     '<path d="M16 52 L32 36" fill="none" stroke-width="6"/><path d="M32 36 L50 16 L48 36 L36 42 Z" fill="rgba(242,167,184,.5)"/>',
   mesa:
@@ -1139,8 +1149,9 @@ export class BookView {
           `${tape}<h3>Para quem achou isto</h3>` +
           `<p>Se você está lendo, eu já fui embora — ou não consegui ir.</p>` +
           `<p>Anotei o que aprendi com as mãos. O resto, descubra você: ` +
-          `junte o que a ilha dá e veja o que acontece. Pedra com fio, ` +
-          `galho de cabo, fibra amarrando… a ilha ensina quem tenta.</p>` +
+          `junte o que a ilha dá e veja o que acontece. A proporção manda: ` +
+          `quantas pedras, quantos galhos, quanta fibra — e o que puser ` +
+          `a mais reforça aquele pedaço. A ilha ensina quem tenta.</p>` +
           `<p class="hand-note">não confie no mar à noite.</p>${num}`;
         break;
       case 'recipe':
