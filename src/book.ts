@@ -1167,14 +1167,11 @@ export class BookView {
       case 'loose': {
         const recipe = page.recipe ? RECIPE_TEXT[page.recipe] : undefined;
         const title = recipe ? recipe.title.replace(/^\S+\s/, '') : 'Anotação';
-        const head = page.kind === 'loose'
-          ? ''
-          : page.recovered
-            ? '<p class="loose-head">página recuperada, colada de volta</p>'
-            : '';
-        const foot = page.kind === 'loose'
-          ? '<p class="torn-note">…o resto se perdeu. O livro inteiro está em algum lugar da ilha.</p>'
-          : '';
+        // Folha solta e página colada de volta: só as inscrições do
+        // náufrago na folha, nenhum rótulo de interface (regra do
+        // Thiago) — a fita já diz que ela foi recuperada.
+        const head = '';
+        const foot = '';
         const extra = page.extraRecipe ? RECIPE_TEXT[page.extraRecipe] : undefined;
         const extraHtml = extra
           ? `<h3 class="loose-extra-title">${extra.title.replace(/^\S+\s/, '')}</h3>` +
@@ -1192,8 +1189,7 @@ export class BookView {
           `<h3>…</h3>` +
           `<p class="torn-fragment">…e foi assim que eu fiz a jangada. ` +
           `Primeiro amarre os troncos com</p>` +
-          `<p class="torn-note">as páginas seguintes foram arrancadas. ` +
-          `Quem sabe estão espalhadas pela ilha?</p>${num}`;
+          `<p class="torn-note">…o resto o mar levou.</p>${num}`;
         break;
       case 'note':
         el.innerHTML =

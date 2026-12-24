@@ -141,6 +141,8 @@ interface SaveData {
   looseParts?: LoosePart[];
   discoveries?: string[];
   equippedId?: string | null;
+  /** Concha-recipiente na mão (save antigo sem o campo = guardada). */
+  shellEquipped?: boolean;
   bookTaken?: boolean;
   pagesTaken?: BookSpot[];
   /** Página do livro onde o jogador parou de ler. */
@@ -445,6 +447,7 @@ export class ResourceSystem {
   private discoveries = new Set<string>();
   private equippedId: string | null = null;
   private fusionSelection: ConstructionSelection = {};
+  private backpackTab: 'recursos' | 'ferramentas' | 'construir' | 'diario' = 'recursos';
   private fusionMsg = '';
   private placed: PlacedStructure[] = [];
   /** Próximo golpe permitido (ferramenta grande é pesada/lenta). */
@@ -466,6 +469,12 @@ export class ResourceSystem {
   private daggerCounter = 0;
   /** Ação de água contextual: encher/beber com a concha. */
   private waterAction: 'encher' | 'beber' | null = null;
+  /** Concha-recipiente equipada na mão (barra, como ferramenta). */
+  private shellEquipped = false;
+  private shellModel: THREE.Group | null = null;
+  private shellWaterMesh: THREE.Mesh | null = null;
+  /** Animação de encher/beber: mão leva a concha à água/à boca. */
+  private shellAnim: { kind: 'encher' | 'beber'; t: number } | null = null;
   private lastPlayerPos = new THREE.Vector3();
   private lastCamDir = new THREE.Vector3(0, 0, -1);
   private craftSeq = 0;
@@ -1105,6 +1114,9 @@ export class ResourceSystem {
         typeof data.equippedId === 'string' && this.crafted.some((c) => c.id === data.equippedId)
           ? data.equippedId
           : (this.crafted[0]?.id ?? null);
+      this.shellEquipped = data.shellEquipped === true
+        && (this.inventory.concha > 0 || this.inventory.concha_agua > 0);
+      if (this.shellEquipped) this.equippedId = null;
       this.exploration.state.bookTaken = data.bookTaken === true;
       this.bookPage = typeof data.bookPage === 'number' && Number.isFinite(data.bookPage)
         ? Math.max(0, Math.floor(data.bookPage))
@@ -1206,6 +1218,7 @@ export class ResourceSystem {
         looseParts: this.looseParts,
         discoveries: [...this.discoveries],
         equippedId: this.equippedId,
+        shellEquipped: this.shellEquipped,
         bookTaken: this.exploration.state.bookTaken,
         pagesTaken: [...this.exploration.state.pagesTaken],
         bookPage: this.bookPage,
@@ -1280,44 +1293,83 @@ export class ResourceSystem {
     this.save();
   }
 
+  /** Troca a aba da mochila (Recursos/Ferramentas/Construir/Diário). */
+  private setBackpackTab(tab: typeof this.backpackTab): void {
+    this.backpackTab = tab;
+    document.querySelectorAll('.backpack-tab').forEach((el) => {
+      el.classList.toggle('active', (el as HTMLElement).dataset.tab === tab);
+    });
+    document.querySelectorAll('.backpack-pane').forEach((el) => {
+      el.classList.toggle('hidden', (el as HTMLElement).dataset.pane !== tab);
+    });
+  }
+
   private refreshPanel(): void {
+    this.setBackpackTab(this.backpackTab);
     if (this.panelListEl) {
+      // Grade de células: cada recurso ocupa um espaço com ícone,
+      // nome curto e quantidade; espaços vazios completam a grade.
       this.panelListEl.innerHTML = '';
+      let cells = 0;
       for (const id of ITEM_IDS) {
         const isBase = (BASE_TYPES as string[]).includes(id);
-        if (!isBase && this.total(id) === 0 && !(PLACED_KINDS as string[]).includes(id)) continue;
-        const row = document.createElement('div');
-        row.className = 'backpack-row';
-        const name = document.createElement('span');
+        if (!isBase && this.total(id) === 0) continue;
+        cells++;
+        const cell = document.createElement('div');
+        cell.className = 'cell';
         const worn = this.looseParts.filter((l) => l.item === id);
         const wornNote = worn.length > 0
-          ? ` (${worn.map((l) => `${l.qty}× ${l.trait ?? 'gasto'} · ${Math.round(l.condition * 100)}%`).join(', ')})`
+          ? worn.map((l) => `${l.qty}× ${l.trait ?? 'gasto'} ${Math.round(l.condition * 100)}%`).join(' · ')
           : '';
-        name.textContent = `${ITEM_META[id].icon} ${ITEM_META[id].plural}${wornNote}`;
-        const right = document.createElement('span');
-        const count = document.createElement('strong');
-        count.textContent = String(this.total(id));
-        right.appendChild(count);
+        cell.title = `${ITEM_META[id].plural}${wornNote ? ` (${wornNote})` : ''}`;
+        const icon = document.createElement('span');
+        icon.className = 'cell-icon';
+        icon.textContent = ITEM_META[id].icon;
+        const name = document.createElement('span');
+        name.className = 'cell-name';
+        name.textContent = ITEM_META[id].label;
+        const qty = document.createElement('span');
+        qty.className = 'cell-qty';
+        qty.textContent = String(this.total(id));
+        cell.append(icon, name, qty);
+        if (wornNote) {
+          const note = document.createElement('span');
+          note.className = 'cell-note';
+          note.textContent = wornNote;
+          cell.appendChild(note);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'cell-actions';
         if ((PLACED_KINDS as string[]).includes(id) && this.inventory[id] > 0) {
           const placeBtn = document.createElement('button');
           placeBtn.type = 'button';
-          placeBtn.className = 'place-btn';
           placeBtn.textContent = 'Colocar aqui';
-          placeBtn.style.marginLeft = '10px';
           placeBtn.addEventListener('click', () => this.placeStructure(id as PlacedKind));
-          right.appendChild(placeBtn);
+          actions.appendChild(placeBtn);
         }
         if (id === 'concha_agua' && this.inventory[id] > 0) {
           const drinkBtn = document.createElement('button');
           drinkBtn.type = 'button';
-          drinkBtn.className = 'place-btn';
           drinkBtn.textContent = 'Beber';
-          drinkBtn.style.marginLeft = '10px';
-          drinkBtn.addEventListener('click', () => this.drinkShellWater());
-          right.appendChild(drinkBtn);
+          drinkBtn.addEventListener('click', () => { this.togglePanel(false); this.drinkShellWater(); });
+          actions.appendChild(drinkBtn);
         }
-        row.append(name, right);
-        this.panelListEl.appendChild(row);
+        if (id === 'concha' && this.inventory[id] > 0) {
+          const holdBtn = document.createElement('button');
+          holdBtn.type = 'button';
+          holdBtn.textContent = this.shellEquipped ? 'Na mão' : 'Segurar';
+          holdBtn.addEventListener('click', () => this.equipShell());
+          actions.appendChild(holdBtn);
+        }
+        if (actions.children.length > 0) cell.appendChild(actions);
+        this.panelListEl.appendChild(cell);
+      }
+      // Espaços vazios: a grade lê como mochila com lugares, não lista.
+      const padded = Math.max(12, Math.ceil(cells / 4) * 4);
+      for (let i = cells; i < padded; i++) {
+        const empty = document.createElement('div');
+        empty.className = 'cell empty';
+        this.panelListEl.appendChild(empty);
       }
     }
     this.refreshFusionUi();
@@ -1348,7 +1400,23 @@ export class ResourceSystem {
       const wornLabel = wornHere.length > 0
         ? ` · ${wornHere.reduce((sum, l) => sum + l.qty, 0)} gasto (${Math.round(Math.min(...wornHere.map((l) => l.condition)) * 100)}%)`
         : '';
-      btn.textContent = `${ITEM_META[id].icon} ${ITEM_META[id].label} ×${have}${wornLabel}`;
+      btn.title = `${ITEM_META[id].label} ×${have}${wornLabel}`;
+      const icon = document.createElement('span');
+      icon.className = 'cell-icon';
+      icon.textContent = ITEM_META[id].icon;
+      const name = document.createElement('span');
+      name.className = 'cell-name';
+      name.textContent = ITEM_META[id].label;
+      const qty = document.createElement('span');
+      qty.className = 'cell-qty';
+      qty.textContent = String(have);
+      btn.append(icon, name, qty);
+      if (wornLabel) {
+        const note = document.createElement('span');
+        note.className = 'cell-note';
+        note.textContent = wornLabel.replace(/^ · /, '');
+        btn.appendChild(note);
+      }
       btn.disabled = have === 0;
       btn.addEventListener('click', () => {
         if (selected) delete this.fusionSelection[id];
@@ -1465,28 +1533,35 @@ export class ResourceSystem {
       list.innerHTML = '<div class="empty-note">Nada construído ainda.</div>';
       return;
     }
+    // Cada item construído ocupa a própria célula, com integridade,
+    // reforço (no nome) e partes no detalhe.
     for (const tool of this.crafted) {
-      const row = document.createElement('div');
-      row.className = 'crafted-row';
-      const info = document.createElement('span');
-      info.className = 'grow';
+      const cell = document.createElement('div');
+      cell.className = `cell${this.equippedId === tool.id ? ' equipped' : ''}`;
       const qualityLabel = tool.quality >= 2 ? ' · excelente' : tool.quality === 1 ? ' · boa' : '';
       const cond = toolIntegrity(tool);
-      info.innerHTML = '';
-      const title = document.createElement('span');
-      title.textContent = `${TOOL_META[tool.kind].icon} ${toolDisplayName(tool)}${qualityLabel} · integridade ${Math.round(cond * 100)}% (${toolComponentUnits(tool)} componentes · força ${toolPower(tool).toFixed(1)})`;
+      const partsText = tool.parts
+        .map((part) => `${part.trait ?? part.origin} ×${part.qty} (${Math.round(part.condition * 100)}%)`)
+        .join(' · ');
+      cell.title = `${toolDisplayName(tool)}${qualityLabel} · integridade ${Math.round(cond * 100)}%`
+        + ` (${toolComponentUnits(tool)} componentes · força ${toolPower(tool).toFixed(1)}) — ${partsText}`;
+      const icon = document.createElement('span');
+      icon.className = 'cell-icon';
+      icon.textContent = TOOL_META[tool.kind].icon;
+      const name = document.createElement('span');
+      name.className = 'cell-name';
+      name.textContent = toolDisplayName(tool);
+      const note = document.createElement('span');
+      note.className = 'cell-note';
+      note.textContent = `${Math.round(cond * 100)}%${qualityLabel}`;
       const bar = document.createElement('span');
       bar.className = 'cond-bar';
       const fill = document.createElement('span');
       fill.className = `cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}`;
       fill.style.width = `${Math.round(cond * 100)}%`;
       bar.appendChild(fill);
-      const parts = document.createElement('span');
-      parts.className = 'parts';
-      parts.textContent = tool.parts
-        .map((p) => `${p.trait ?? p.origin} ×${p.qty} (${Math.round(p.condition * 100)}%)`)
-        .join(' · ');
-      info.append(title, bar, parts);
+      const actions = document.createElement('div');
+      actions.className = 'cell-actions';
       const equipBtn = document.createElement('button');
       equipBtn.type = 'button';
       equipBtn.textContent = this.equippedId === tool.id ? 'Na mão' : 'Equipar';
@@ -1496,8 +1571,15 @@ export class ResourceSystem {
       dismantleBtn.textContent = 'Desmontar';
       dismantleBtn.title = 'Devolve todas as partes, com o desgaste atual';
       dismantleBtn.addEventListener('click', () => this.dismantle(tool.id));
-      row.append(info, equipBtn, dismantleBtn);
-      list.appendChild(row);
+      actions.append(equipBtn, dismantleBtn);
+      cell.append(icon, name, bar, note, actions);
+      list.appendChild(cell);
+    }
+    const padded = Math.max(8, Math.ceil(this.crafted.length / 4) * 4);
+    for (let i = this.crafted.length; i < padded; i++) {
+      const empty = document.createElement('div');
+      empty.className = 'cell empty';
+      list.appendChild(empty);
     }
   }
 
@@ -1616,6 +1698,7 @@ export class ResourceSystem {
         const index = Number(e.code.slice(-1)) - 1;
         const tool = this.crafted[index];
         if (tool) this.equip(tool.id);
+        else if (index === this.crafted.length) this.equipShell();
       }
     });
     // Clique com ferramenta na mão = golpe/usar (desktop, pointer
@@ -1623,7 +1706,7 @@ export class ResourceSystem {
     window.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || this.bookView.isOpen) return;
       if (this.panelEl && !this.panelEl.classList.contains('hidden')) return;
-      if (document.pointerLockElement && this.equipped()) this.useTool();
+      if (document.pointerLockElement && (this.equipped() || this.shellEquipped)) this.useTool();
     });
     if (this.collectBtn) {
       const collect = (e: Event) => {
@@ -1642,6 +1725,11 @@ export class ResourceSystem {
       this.useBtn.addEventListener('pointerdown', use);
     }
     document.getElementById('btn-fuse')?.addEventListener('click', () => this.tryFuse());
+    document.querySelectorAll('.backpack-tab').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.setBackpackTab((el as HTMLElement).dataset.tab as typeof this.backpackTab);
+      });
+    });
     document.getElementById('btn-book')?.addEventListener('click', () => this.openBook());
     if (this.resetBtn) {
       this.resetBtn.addEventListener('click', () => {
@@ -1663,6 +1751,8 @@ export class ResourceSystem {
     this.looseParts = [];
     this.discoveries.clear();
     this.equippedId = null;
+    this.shellEquipped = false;
+    this.shellAnim = null;
     this.fusionSelection = {};
     this.fusionMsg = '';
     this.placed = [];
@@ -1775,7 +1865,7 @@ export class ResourceSystem {
             ? (this.waterAction === 'encher' ? 'ENCHER' : 'BEBER')
             : 'COLETAR';
     }
-    this.useBtn?.classList.toggle('visible', this.equipped() !== null);
+    this.useBtn?.classList.toggle('visible', this.equipped() !== null || (this.shellEquipped && this.waterAction !== null));
   }
 
   private setAimed(item: ResourceItem | null): void {
@@ -1863,7 +1953,10 @@ export class ResourceSystem {
   /** Concha como recipiente: encher na água (sem sede ainda, só a ação). */
   private fillShellWater(): void {
     if (!fillShell(this.inventory)) return;
+    this.shellAnim = { kind: 'encher', t: 0 };
+    this.refreshHand();
     this.showTextPopup('💧 Concha com água');
+    this.refreshHotbar();
     this.refreshCounts('concha_agua');
     this.refreshPanel();
     this.refreshPrompt();
@@ -1873,7 +1966,10 @@ export class ResourceSystem {
   /** Beber esvazia a concha, que volta a ser concha comum. */
   private drinkShellWater(): void {
     if (!drinkShell(this.inventory)) return;
+    this.shellAnim = { kind: 'beber', t: 0 };
+    this.refreshHand();
     this.showTextPopup('Você bebeu a água da concha');
+    this.refreshHotbar();
     this.refreshCounts('concha');
     this.refreshPanel();
     this.refreshPrompt();
@@ -1943,10 +2039,25 @@ export class ResourceSystem {
   }
 
   private equip(id: string): void {
+    this.shellEquipped = false;
     this.equippedId = this.equippedId === id ? null : id;
     this.refreshHotbar();
     this.refreshHand();
     this.refreshCraftedUi();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Segura/guarda a concha-recipiente (barra ou célula da mochila). */
+  private equipShell(): void {
+    if (this.inventory.concha <= 0 && this.inventory.concha_agua <= 0) return;
+    this.shellEquipped = !this.shellEquipped;
+    if (this.shellEquipped) this.equippedId = null;
+    // Segurar pela mochila fecha o painel: a mão com a concha aparece.
+    if (this.shellEquipped) this.togglePanel(false);
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshPanel();
     this.refreshPrompt();
     this.save();
   }
@@ -1999,7 +2110,8 @@ export class ResourceSystem {
     const bar = document.getElementById('hotbar');
     if (!bar) return;
     bar.innerHTML = '';
-    bar.classList.toggle('visible', this.crafted.length > 0);
+    const hasShell = this.inventory.concha > 0 || this.inventory.concha_agua > 0;
+    bar.classList.toggle('visible', this.crafted.length > 0 || hasShell);
     this.crafted.forEach((tool, i) => {
       const slot = document.createElement('div');
       slot.className = `hot-slot${tool.id === this.equippedId ? ' equipped' : ''}`;
@@ -2010,6 +2122,19 @@ export class ResourceSystem {
       slot.addEventListener('click', () => this.equip(tool.id));
       bar.appendChild(slot);
     });
+    // Concha-recipiente na barra, depois das ferramentas: segurar
+    // para encher/beber vendo a mão com a concha. Não mexe na faca
+    // curta de concha, que continua ferramenta construída à parte.
+    if (hasShell) {
+      const i = this.crafted.length;
+      const slot = document.createElement('div');
+      slot.className = `hot-slot${this.shellEquipped ? ' equipped' : ''}`;
+      slot.title = this.inventory.concha_agua > 0 ? 'Concha com água' : 'Concha (recipiente)';
+      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>🐚`
+        + (this.inventory.concha_agua > 0 ? '<span class="hot-key" style="left:auto;right:5px">💧</span>' : '');
+      slot.addEventListener('click', () => this.equipShell());
+      bar.appendChild(slot);
+    }
   }
 
   /**
@@ -2049,8 +2174,11 @@ export class ResourceSystem {
     const shell = new THREE.MeshStandardMaterial({ color: 0xf6e3d3, flatShading: true, roughness: 0.65, emissive: 0x2a1a14 });
     const rope = new THREE.MeshStandardMaterial({ color: 0xc2a878, flatShading: true, roughness: 1, emissive: 0x1a1206 });
     const metal = new THREE.MeshStandardMaterial({ color: 0xaab4bc, flatShading: true, roughness: 0.45, metalness: 0.6, emissive: 0x10151a });
-    const skin = new THREE.MeshStandardMaterial({ color: 0xb97a52, flatShading: true, roughness: 0.9, emissive: 0x2a1408 });
-    const skinDark = new THREE.MeshStandardMaterial({ color: 0xa06844, flatShading: true, roughness: 0.9, emissive: 0x221006 });
+    // Pele com sombreamento SUAVE e um tom só: flat shading +
+    // tons alternados por dedo caía no vale da estranheza
+    // (observação do Thiago). Forma limpa e legível > detalhe.
+    const skin = new THREE.MeshStandardMaterial({ color: 0xc0835c, flatShading: false, roughness: 0.85, emissive: 0x2a1408 });
+    const skinDark = skin;
     const sleeve = new THREE.MeshStandardMaterial({ color: 0x2e6f6a, flatShading: true, roughness: 1, emissive: 0x061414 });
     const allMats = [wood, stone, shell, rope, metal, skin, skinDark, sleeve];
     for (const mat of allMats) {
@@ -2092,7 +2220,7 @@ export class ResourceSystem {
       const length = dir.length();
       const mesh = add(
         g,
-        new THREE.CylinderGeometry(radiusTo, radiusFrom, length, 7),
+        new THREE.CylinderGeometry(radiusTo, radiusFrom, length, 12),
         mat,
         (from.x + to.x) / 2,
         (from.y + to.y) / 2,
@@ -2106,6 +2234,30 @@ export class ResourceSystem {
       return mesh;
     };
 
+    /** Cápsula entre dois pontos: dedo/polegar sem articulação marcada. */
+    const capsule = (
+      g: THREE.Group,
+      from: THREE.Vector3,
+      to: THREE.Vector3,
+      radius: number,
+      mat: THREE.Material,
+      order: number,
+    ): THREE.Mesh => {
+      const dir = to.clone().sub(from);
+      const length = Math.max(0.001, dir.length());
+      const mesh = add(
+        g,
+        new THREE.CapsuleGeometry(radius, length, 3, 10),
+        mat,
+        (from.x + to.x) / 2,
+        (from.y + to.y) / 2,
+        (from.z + to.z) / 2,
+        0, 0, 0, 1, 1, 1, order,
+      );
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+      return mesh;
+    };
+
     /**
      * Mão segurando um cabo vertical (eixo Y) com empunhadura na
      * origem: antebraço vindo do canto inferior direito, palma atrás
@@ -2114,63 +2266,126 @@ export class ResourceSystem {
      */
     const buildHand = (gripRadius: number): THREE.Group => {
       const hand = new THREE.Group();
-      // Antebraço ALINHADO: segmento do cotovelo (canto inferior
-      // direito) até o pulso encostado na palma/cabo. Antes era um
-      // cilindro solto girado no chute: em repouso disfarçava, no
-      // golpe o braço ficava ortogonal, sem encostar na mão
-      // (defeito visto pelo Thiago). Mão, braço e ferramenta são um
-      // conjunto rígido só — o golpe gira o grupo inteiro.
-      const wrist = new THREE.Vector3(gripRadius + 0.03, -0.085, 0.045);
+      // Antebraço ALINHADO (aprovado): cotovelo no canto inferior
+      // direito até o pulso encostado na palma. Conjunto rígido só.
+      const wrist = new THREE.Vector3(gripRadius + 0.035, -0.09, 0.04);
       const elbow = new THREE.Vector3(0.37, -0.55, 0.21);
-      limb(hand, elbow, wrist, 0.075, 0.05, skin, 990);
-      // Manga no trecho do cotovelo, no mesmo eixo do antebraço.
+      limb(hand, elbow, wrist, 0.072, 0.047, skin, 990);
       const sleeveFrom = elbow.clone();
       const sleeveTo = elbow.clone().lerp(wrist, 0.3);
-      limb(hand, sleeveFrom, sleeveTo, 0.09, 0.082, sleeve, 990);
-      // Palma atrás do cabo (lado da câmera/direita), ligada ao pulso.
-      add(hand, new THREE.DodecahedronGeometry(0.085, 0), skin,
-        gripRadius + 0.045, -0.02, 0.035, 0.2, 0.3, -0.25, 0.85, 1.25, 0.75, 996);
-      // Quatro dedos enrolados ao redor do cabo, falange a falange.
-      // Ângulo no plano XZ medido de +X (lado da palma) para +Z (lado
-      // da câmera): cada dedo sai da palma, cruza a FRENTE do cabo
-      // (visível para a câmera), passa pelo lado esquerdo e termina
-      // atrás, com a ponta apontando de volta para a palma. Antes
-      // eram arcos de toro com o vão virado para a câmera e a esfera
-      // da ponta com o sinal de Z invertido — dedos girados errados
-      // e pontas descoladas do arco (defeito visto pelo Thiago).
-      const fingerY = [0.055, 0.018, -0.019, -0.056];
-      // Comprimento de cada dedo (indicador, médio, anelar, mínimo).
-      const fingerSweep = [4.15, 4.45, 4.3, 3.75];
+      limb(hand, sleeveFrom, sleeveTo, 0.088, 0.08, sleeve, 990);
+      // Palma como forma única arredondada (esfera achatada), dorso
+      // para a câmera e eminência do polegar fundida — nada de
+      // poliedro facetado solto, que lia como pedra, não como mão.
+      add(hand, new THREE.SphereGeometry(0.082, 18, 14), skin,
+        gripRadius + 0.042, -0.012, 0.032, 0.15, 0.25, -0.2, 0.72, 1.18, 0.62, 996);
+      add(hand, new THREE.SphereGeometry(0.055, 16, 12), skin,
+        gripRadius + 0.038, 0.045, 0.045, 0.3, 0.2, -0.5, 0.8, 1.25, 0.7, 996);
+      // Quatro dedos enrolando o cabo, grossos e próximos, em
+      // cápsulas contínuas (sem bolinha de articulação): saem da
+      // palma, cruzam a FRENTE do cabo e as pontas fecham atrás,
+      // apontando de volta para a palma.
+      const fingerY = [0.052, 0.017, -0.018, -0.053];
+      const fingerSweep = [4.05, 4.35, 4.2, 3.65];
+      const fingerR = [0.0195, 0.0205, 0.0195, 0.0175];
       fingerY.forEach((fy, i) => {
-        const r = gripRadius + 0.016 - i * 0.0012;
-        const start = -0.3; // base encostada na palma (+X)
-        const end = start + fingerSweep[i]; // ponta atrás, rumo à palma
-        const phalanges = 3;
-        const mat = i % 2 === 0 ? skin : skinDark;
+        const r = gripRadius + 0.014;
+        const start = -0.35;
+        const end = start + fingerSweep[i];
+        const segments = 4;
         let prev = new THREE.Vector3(Math.cos(start) * r, fy, Math.sin(start) * r);
-        for (let s = 1; s <= phalanges; s++) {
-          const a = start + ((end - start) * s) / phalanges;
+        for (let seg = 1; seg <= segments; seg++) {
+          const a = start + ((end - start) * seg) / segments;
           const point = new THREE.Vector3(Math.cos(a) * r, fy, Math.sin(a) * r);
-          // Falange afina em direção à ponta.
-          limb(hand, prev, point, 0.017 - s * 0.0016, 0.0154 - s * 0.0016, mat, 997);
-          // Articulação entre falanges.
-          add(hand, new THREE.SphereGeometry(0.0155 - s * 0.0016, 6, 5), mat,
-            point.x, point.y, point.z, 0, 0, 0, 1, 1, 1, 997);
+          const taper = 1 - (seg / segments) * 0.22;
+          capsule(hand, prev, point, fingerR[i] * taper, skin, 997);
           prev = point;
         }
       });
-      // Polegar do outro lado da empunhadura: sai da palma por cima,
-      // cruza a frente dos dedos/cabo na diagonal e a ponta fecha
-      // sobre o indicador, do lado esquerdo.
-      const thumbBase = new THREE.Vector3(gripRadius + 0.045, 0.085, 0.03);
-      const thumbMid = new THREE.Vector3(0.012, 0.06, gripRadius + 0.045);
-      const thumbTip = new THREE.Vector3(-gripRadius - 0.028, 0.028, gripRadius + 0.022);
-      limb(hand, thumbBase, thumbMid, 0.019, 0.017, skin, 998);
-      limb(hand, thumbMid, thumbTip, 0.017, 0.0145, skin, 998);
-      add(hand, new THREE.SphereGeometry(0.0145, 6, 5), skin,
-        thumbTip.x, thumbTip.y, thumbTip.z, 0, 0, 0, 1, 1, 1, 998);
+      // Polegar grosso do outro lado: base na eminência, cruza a
+      // frente dos dedos na diagonal e fecha sobre o indicador.
+      const thumbBase = new THREE.Vector3(gripRadius + 0.04, 0.08, 0.035);
+      const thumbMid = new THREE.Vector3(0.014, 0.062, gripRadius + 0.042);
+      const thumbTip = new THREE.Vector3(-gripRadius - 0.024, 0.03, gripRadius + 0.02);
+      capsule(hand, thumbBase, thumbMid, 0.021, skin, 998);
+      capsule(hand, thumbMid, thumbTip, 0.018, skin, 998);
       return hand;
     };
+
+    /**
+     * Mão em concha segurando a concha-recipiente por baixo: palma
+     * aberta para cima, dedos curvados na borda da frente e polegar
+     * na lateral — a mesma mão limpa, outra pose.
+     */
+    const buildCupHand = (): THREE.Group => {
+      const hand = new THREE.Group();
+      const wrist = new THREE.Vector3(0.1, -0.1, 0.05);
+      const elbow = new THREE.Vector3(0.4, -0.55, 0.22);
+      limb(hand, elbow, wrist, 0.072, 0.047, skin, 990);
+      limb(hand, elbow.clone(), elbow.clone().lerp(wrist, 0.3), 0.088, 0.08, sleeve, 990);
+      // Palma aberta sob a concha, dorso para baixo/câmera.
+      add(hand, new THREE.SphereGeometry(0.085, 18, 14), skin,
+        0.01, -0.045, 0.01, 0.5, 0.15, -0.35, 1.05, 0.55, 0.95, 996);
+      add(hand, new THREE.SphereGeometry(0.052, 16, 12), skin,
+        0.075, -0.02, 0.03, 0.4, 0.2, -0.6, 0.8, 1.2, 0.7, 996);
+      // Dedos curvados para cima na borda da frente da concha.
+      const fingerX = [-0.055, -0.02, 0.015, 0.05];
+      fingerX.forEach((fx, i) => {
+        const base = new THREE.Vector3(fx, -0.045, 0.075);
+        const mid = new THREE.Vector3(fx * 1.05, -0.005, 0.105);
+        const tip = new THREE.Vector3(fx * 1.02, 0.035 - Math.abs(i - 1.5) * 0.008, 0.085);
+        capsule(hand, base, mid, 0.0185, skin, 997);
+        capsule(hand, mid, tip, 0.016, skin, 997);
+      });
+      // Polegar na lateral direita da concha.
+      capsule(hand, new THREE.Vector3(0.085, -0.03, 0.02),
+        new THREE.Vector3(0.1, 0.015, 0.055), 0.02, skin, 998);
+      capsule(hand, new THREE.Vector3(0.1, 0.015, 0.055),
+        new THREE.Vector3(0.088, 0.05, 0.075), 0.017, skin, 998);
+      return hand;
+    };
+
+    // Concha-recipiente na mão: leque/vieira aberta para cima, com
+    // sulcos, interior claro e disco de água quando cheia.
+    const shellCup = new THREE.Group();
+    const shellInner = new THREE.MeshStandardMaterial({
+      color: 0xf9e8d8, flatShading: false, roughness: 0.5,
+      emissive: 0x2a1a14, side: THREE.DoubleSide,
+    });
+    const shellOuter = new THREE.MeshStandardMaterial({
+      color: 0xe8b48f, flatShading: false, roughness: 0.65, emissive: 0x241208,
+    });
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: 0x3f9fd8, flatShading: false, roughness: 0.15,
+      emissive: 0x0a2438,
+    });
+    for (const mat of [shellInner, shellOuter, waterMat]) {
+      mat.depthTest = false;
+      mat.depthWrite = false;
+      mat.transparent = true;
+      mat.fog = false;
+    }
+    // Tigela da concha: esfera parcial achatada e alongada.
+    add(shellCup, new THREE.SphereGeometry(0.105, 24, 12, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
+      shellOuter, 0, 0.045, 0, 0, 0, 0, 1.05, 0.72, 0.92, 994);
+    add(shellCup, new THREE.SphereGeometry(0.098, 24, 12, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
+      shellInner, 0, 0.048, 0, 0, 0, 0, 1.05, 0.72, 0.92, 995);
+    // Sulcos radiais do leque, da charneira para a borda.
+    for (let i = 0; i < 7; i++) {
+      const a = -0.9 + i * 0.3;
+      const from = new THREE.Vector3(Math.sin(a) * 0.02, -0.005, -0.055);
+      const to = new THREE.Vector3(Math.sin(a) * 0.1, 0.038, Math.cos(a) * 0.082 - 0.01);
+      capsule(shellCup, from, to, 0.0045, shellOuter, 996);
+    }
+    // Charneira atrás e água dentro (visível só com concha cheia).
+    add(shellCup, new THREE.SphereGeometry(0.028, 12, 10), shellOuter,
+      0, -0.01, -0.07, 0, 0, 0, 1.3, 0.7, 0.8, 995);
+    this.shellWaterMesh = add(shellCup, new THREE.CircleGeometry(0.082, 24), waterMat,
+      0, 0.032, 0.002, -Math.PI / 2, 0, 0, 1.08, 0.9, 1, 996);
+    shellCup.add(buildCupHand());
+    shellCup.visible = false;
+    this.shellModel = shellCup;
+    this.handGroup.add(shellCup);
 
     // Machado: cabo grosso, cabeça de pedra no topo.
     const axe = new THREE.Group();
@@ -2287,15 +2502,26 @@ export class ResourceSystem {
 
   private refreshHand(): void {
     const tool = this.equipped();
+    const showShell = this.shellEquipped || this.shellAnim !== null;
     for (const [kind, model] of this.handModels) {
-      model.visible = tool?.kind === kind;
+      model.visible = !showShell && tool?.kind === kind;
+    }
+    if (this.shellModel) this.shellModel.visible = showShell;
+    if (this.shellWaterMesh) {
+      // Beber: a água some no meio do gesto, não no clique.
+      const drinking = this.shellAnim?.kind === 'beber' && this.shellAnim.t < 0.55;
+      this.shellWaterMesh.visible = this.inventory.concha_agua > 0 || drinking;
     }
   }
 
   /** Golpe com a ferramenta equipada (clique / USAR / E na árvore). */
   private useTool(): void {
     const tool = this.equipped();
-    if (!tool) return;
+    if (!tool) {
+      // Concha na mão: usar é encher na água ou beber.
+      if (this.shellEquipped && this.waterAction) this.interact();
+      return;
+    }
     // Ferramenta grande é pesada: golpe mais lento, com intervalo
     // mínimo entre golpes (machado grande/martelo maciço/lança longa).
     const nowMs = performance.now();
@@ -2625,15 +2851,32 @@ export class ResourceSystem {
       this.swingT = Math.min(1, this.swingT + dt * swingSpeed);
       swing = Math.sin(this.swingT * Math.PI);
     }
+    // Encher/beber com a concha: a mão mergulha a concha na água
+    // ou a leva à boca (centro, perto, inclinando), e volta.
+    let shellDip = 0;
+    let shellSip = 0;
+    if (this.shellAnim) {
+      this.shellAnim.t = Math.min(1, this.shellAnim.t + dt / 0.95);
+      const wave = Math.sin(this.shellAnim.t * Math.PI);
+      if (this.shellAnim.kind === 'encher') shellDip = wave;
+      else shellSip = wave;
+      this.refreshHand();
+      if (this.shellAnim.t >= 1) {
+        this.shellAnim = null;
+        this.refreshHand();
+      }
+    }
     this.handGroup.position.set(
-      this.handBase.x + bobX - swing * 0.05,
-      this.handBase.y + bobY + swing * 0.07,
-      this.handBase.z - swing * 0.16,
+      this.handBase.x + bobX - swing * 0.05 - shellSip * this.handBase.x * 0.72,
+      this.handBase.y + bobY + swing * 0.07 - shellDip * 0.16 + shellSip * 0.24,
+      this.handBase.z - swing * 0.16 - shellDip * 0.1 + shellSip * 0.3,
     );
     this.handGroup.rotation.set(
-      0.18 - swing * 0.85 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount,
-      -0.22 - swing * 0.25,
-      this.handTiltZ - swing * 0.4 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount,
+      0.18 - swing * 0.85 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
+        + shellDip * 0.55 - shellSip * 0.85,
+      -0.22 - swing * 0.25 + shellSip * 0.18,
+      this.handTiltZ - swing * 0.4 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
+        - shellSip * this.handTiltZ * 0.7,
     );
 
     // Fogo tremulando; fogueira com prazo apaga quando ele vence

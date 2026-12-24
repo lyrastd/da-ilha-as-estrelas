@@ -249,6 +249,22 @@ npm run preview
   itens antigos continuam existindo e usáveis, reforço novo persiste.
   Testes em Node: `npm test` (tests/construction.test.mjs).
 
+- Lote v14 (observações do Thiago na v13): folha solta e livro sem
+  nenhum texto meta na folha (só inscrições do náufrago; indicador
+  de gesto fora da folha); mochila reorganizada em abas
+  (Recursos/Ferramentas/Construir/Diário) com grade de células —
+  cada item ocupa um espaço com ícone, nome curto e quantidade,
+  item construído em célula própria com integridade/reforço,
+  espaços vazios completando a grade, 4 colunas no celular em pé;
+  concha-recipiente equipável na barra (e pela célula da mochila),
+  mão em concha segurando, animação de mergulhar ao encher e de
+  levar à boca ao beber (água some no meio do gesto), sem mexer na
+  faca curta de concha; mão remodelada fora do vale da estranheza —
+  pele com sombreamento suave e um tom só, palma arredondada com
+  eminência do polegar, dedos grossos em cápsulas contínuas sem
+  bolinha de articulação, polegar por cima, braço alinhado como
+  aprovado. Save intacto (campo novo shellEquipped opcional).
+
 Nuvens volumétricas de lóbulos low poly derivam com o vento, nascem e
 reciclam só além da névoa, fundem-se ao se encostar e dispersam com o
 cisalhamento/rajadas.
