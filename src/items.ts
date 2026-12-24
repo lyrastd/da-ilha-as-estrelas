@@ -63,6 +63,10 @@ export type ItemId =
   | 'fibra'
   | 'fruta'
   | 'concha'
+  | 'fruta_dourada'
+  | 'erva'
+  | 'bambu'
+  | 'flor'
   | 'madeira'
   | 'tabua'
   | 'metal'
@@ -78,6 +82,7 @@ export type ItemId =
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
+  'fruta_dourada', 'erva', 'bambu', 'flor',
   'madeira', 'tabua', 'metal', 'corda', 'corda_grossa',
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado',
   'tecido', 'mesa', 'concha_agua',
@@ -89,6 +94,10 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string; icon: st
   fibra: { label: 'Fibra', plural: 'Fibras', icon: '🌿' },
   fruta: { label: 'Fruta', plural: 'Frutas', icon: '🍎' },
   concha: { label: 'Concha', plural: 'Conchas', icon: '🐚' },
+  fruta_dourada: { label: 'Fruta dourada', plural: 'Frutas douradas', icon: '🍊' },
+  erva: { label: 'Erva', plural: 'Ervas', icon: '🌱' },
+  bambu: { label: 'Bambu', plural: 'Bambus', icon: '🎋' },
+  flor: { label: 'Flor', plural: 'Flores', icon: '🌸' },
   madeira: { label: 'Madeira', plural: 'Madeiras', icon: '🪓' },
   tabua: { label: 'Tábua', plural: 'Tábuas', icon: '🟫' },
   metal: { label: 'Metal', plural: 'Metais', icon: '🔩' },
@@ -112,6 +121,13 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   fibra: ['amarra', 'combustivel'],
   fruta: ['comida'],
   concha: ['fio'],
+  fruta_dourada: ['comida'],
+  // Erva: amarra leve/fraca (tier 0, como a fibra) — uso medicinal é futuro.
+  erva: ['amarra'],
+  // Bambu: cabo leve e resistente; também estrutura e lenha.
+  bambu: ['cabo', 'estrutura', 'combustivel'],
+  // Flor coletável: comida leve por ora, sem receita (não ambígua).
+  flor: ['comida'],
   madeira: ['cabo', 'combustivel', 'estrutura'],
   tabua: ['estrutura', 'combustivel'],
   metal: ['fio', 'impacto', 'estrutura'],
@@ -132,8 +148,12 @@ const MATERIAL_QUALITY: Partial<Record<ItemId, number>> = {
   pedra: 1,
   metal: 2,
   galho: 0,
+  bambu: 1,
   madeira: 1,
   fibra: 0,
+  erva: 0,
+  flor: 0,
+  fruta_dourada: 0,
   corda: 1,
   corda_grossa: 2,
   tabua: 1,
@@ -236,6 +256,7 @@ export type Inventory = Record<ItemId, number>;
 export function emptyInventory(): Inventory {
   return {
     galho: 0, pedra: 0, fibra: 0, fruta: 0, concha: 0,
+    fruta_dourada: 0, erva: 0, bambu: 0, flor: 0,
     madeira: 0, tabua: 0, metal: 0, corda: 0, corda_grossa: 0,
     fogueira: 0, fogueira_grande: 0, abrigo: 0, abrigo_reforcado: 0,
     tecido: 0, mesa: 0, concha_agua: 0,
@@ -318,6 +339,7 @@ function traitFor(
 ): { trait?: string; wearFactor?: number } {
   if (role === 'cabo' && aid) return { trait: 'cabo talhado', wearFactor: 0.62 };
   if (role === 'cabo' && item === 'madeira') return { trait: 'cabo de madeira maciça', wearFactor: 0.82 };
+  if (role === 'cabo' && item === 'bambu') return { trait: 'cabo de bambu', wearFactor: 0.8 };
   if (role === 'amarra' && item === 'corda_grossa') return { trait: 'amarra de corda grossa', wearFactor: 0.55 };
   if (role === 'amarra' && item === 'corda') return { trait: 'amarra de corda', wearFactor: 0.78 };
   if ((role === 'lamina' || role === 'cabeca' || role === 'cunha') && item === 'metal') {
@@ -368,14 +390,14 @@ interface RecipeDef {
 /** Famílias de material por encaixe — substituição é trocar dentro dela. */
 const FIO_DURO: ItemId[] = ['pedra', 'metal'];
 const FIO: ItemId[] = ['pedra', 'metal', 'concha'];
-const CABO: ItemId[] = ['galho', 'madeira'];
-const AMARRA: ItemId[] = ['fibra', 'tecido', 'corda', 'corda_grossa'];
-const ESTRUTURA: ItemId[] = ['galho', 'madeira', 'tabua'];
+const CABO: ItemId[] = ['galho', 'madeira', 'bambu'];
+const AMARRA: ItemId[] = ['fibra', 'erva', 'tecido', 'corda', 'corda_grossa'];
+const ESTRUTURA: ItemId[] = ['galho', 'madeira', 'tabua', 'bambu'];
 const TAMPO: ItemId[] = ['tabua', 'madeira'];
 
 /** Qualidade da amarra: fibra solta 0, tecido/corda 1, corda grossa 2. */
 const BINDING_TIER: Partial<Record<ItemId, number>> = {
-  fibra: 0, tecido: 1, corda: 1, corda_grossa: 2,
+  fibra: 0, erva: 0, tecido: 1, corda: 1, corda_grossa: 2,
 };
 
 /**

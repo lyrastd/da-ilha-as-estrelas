@@ -14,9 +14,12 @@ export const CONFIG = {
     terrainSegments: 190,
     trees: 260,
     rocks: 140,
-    grassTufts: 2600,
-    /** Mato baixo rasteiro cobrindo o chão (instanciado; reduzido a pedido do Thiago). */
-    groundCover: 3000,
+    /** Tufos de grama (reduzidos de 2.600: flora nova entra sem pesar). */
+    grassTufts: 1500,
+    /** Mato baixo rasteiro (reduzido de 3.000 a pedido do Thiago). */
+    groundCover: 1700,
+    /** Flores decorativas não coletáveis (caule + cabeça, instanciadas). */
+    decorativeFlowers: 240,
   },
   player: {
     eyeHeight: 1.7,
@@ -41,7 +44,10 @@ export const CONFIG = {
   },
   resources: {
     /** Quantidade por tipo espalhada pela ilha. */
-    counts: { galho: 36, pedra: 34, fibra: 38, fruta: 30, concha: 32 },
+    counts: {
+      galho: 36, pedra: 34, fibra: 38, fruta: 30, concha: 32,
+      fruta_dourada: 14, erva: 22, bambu: 12, flor: 18,
+    },
     /** Alcance da coleta (m). Diminuído de 3,4 para 2,7 (mira precisa). */
     interactRadius: 2.7,
     /** Respawn lento: entre 3 e 5 minutos, só longe do jogador. */

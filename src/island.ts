@@ -190,11 +190,19 @@ export function rockColliderRadius(scale: number, fraction = 1): number {
   return 0.68 * rockVisualScale(scale, f);
 }
 
+/**
+ * Fator visual da pedra MÉDIA: ela lia grande demais para coletar
+ * direto (parecia matacão) — encolhe o visual, o colisor e o topo
+ * da plataforma juntos. Grande continua grande; pequena não muda.
+ */
+export const MEDIUM_ROCK_VISUAL_FACTOR = 0.72;
+
 /** Escala visual atual da pedra conforme o que resta dela. */
 export function rockVisualScale(scale: number, fraction = 1): number {
   const f = Math.max(0, Math.min(1, fraction));
   if (f <= 0) return 0;
-  return scale * (0.32 + 0.68 * Math.pow(f, 0.6));
+  const factor = rockClass(scale) === 'media' ? MEDIUM_ROCK_VISUAL_FACTOR : 1;
+  return scale * factor * (0.32 + 0.68 * Math.pow(f, 0.6));
 }
 
 /**
@@ -238,7 +246,7 @@ export function pushOutOfRocks(
   let px = x;
   let pz = z;
   for (const rock of rocks) {
-    const footprint = 0.8 * rock.scale + clearance;
+    const footprint = 0.8 * rockVisualScale(rock.scale) + clearance;
     const dx = px - rock.x;
     const dz = pz - rock.z;
     const dist = Math.hypot(dx, dz);
@@ -430,7 +438,10 @@ export function buildVegetation(): Vegetation {
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 2.6, 6);
   trunkGeo.translate(0, 1.3, 0);
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeSpots.length);
+  // Troncos com cor por instância: madeiras diferentes (marrom,
+  // avermelhada, clara, escura) sem instância nova.
+  const trunkInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkInstMat, treeSpots.length);
   const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
   canopyGeo.scale(1, 1.05, 1);
   canopyGeo.translate(0, 2.75, 0);
@@ -444,10 +455,21 @@ export function buildVegetation(): Vegetation {
     dummy.rotation.set(0, p.rotation, 0);
     dummy.scale.setScalar(p.scale);
   };
-  fillInstances(trunks, treeSpots, composeTree);
-  fillInstances(canopies, treeSpots, composeTree, (p) =>
-    tmpColor.setHSL(0.29 + p.tint * 0.05, 0.52, 0.3 + p.tint * 0.14).clone(),
-  );
+  fillInstances(trunks, treeSpots, composeTree, (p) => {
+    // Espécie pelo tint: madeira clara, comum, avermelhada ou escura.
+    if (p.tint < 0.18) return tmpColor.setHSL(0.09, 0.42, 0.42).clone();
+    if (p.tint < 0.72) return tmpColor.setHSL(0.07, 0.48, 0.3 + p.tint * 0.08).clone();
+    if (p.tint < 0.9) return tmpColor.setHSL(0.045, 0.55, 0.3).clone();
+    return tmpColor.setHSL(0.06, 0.35, 0.2).clone();
+  });
+  fillInstances(canopies, treeSpots, composeTree, (p) => {
+    // Copas variadas: verde comum, verde-azulado, amarelado e
+    // avermelhado de outono — maioria verde, cor sem carnaval.
+    if (p.tint < 0.62) return tmpColor.setHSL(0.29 + p.tint * 0.05, 0.52, 0.3 + p.tint * 0.14).clone();
+    if (p.tint < 0.78) return tmpColor.setHSL(0.38, 0.45, 0.3).clone();
+    if (p.tint < 0.92) return tmpColor.setHSL(0.16, 0.55, 0.36).clone();
+    return tmpColor.setHSL(0.05, 0.6, 0.36).clone();
+  });
   trunks.castShadow = true;
   canopies.castShadow = true;
   group.add(trunks, canopies);
@@ -562,9 +584,10 @@ export function buildVegetation(): Vegetation {
     rockMesh,
     rockSpots,
     (p) => {
-      dummy.position.set(p.x, p.y + p.scale * 0.18, p.z);
+      const visual = rockVisualScale(p.scale);
+      dummy.position.set(p.x, p.y + visual * 0.18, p.z);
       dummy.rotation.set(p.tint * 0.8, p.rotation, p.tint * 0.5);
-      dummy.scale.set(p.scale, p.scale * (0.65 + p.tint * 0.4), p.scale);
+      dummy.scale.set(visual, visual * (0.65 + p.tint * 0.4), visual);
     },
     (p) => tmpColor.setHSL(0.09, 0.08 + p.tint * 0.06, 0.42 + p.tint * 0.16).clone(),
   );
@@ -579,7 +602,7 @@ export function buildVegetation(): Vegetation {
     if (!p) return;
     const f = Math.max(0, Math.min(1, fraction));
     // Mesmo esgotando, mantém um resto visível até o último pedaço.
-    const visual = f <= 0 ? 0.0001 : p.scale * (0.32 + 0.68 * Math.pow(f, 0.6));
+    const visual = f <= 0 ? 0.0001 : rockVisualScale(p.scale, f);
     dummy.position.set(p.x, p.y + visual * 0.18, p.z);
     dummy.rotation.set(p.tint * 0.8, p.rotation, p.tint * 0.5);
     dummy.scale.set(visual, visual * (0.65 + p.tint * 0.4), visual);
@@ -730,6 +753,63 @@ export function buildVegetation(): Vegetation {
     (p) => grassColor(p.y, p.tint).multiplyScalar(0.92),
   );
   group.add(coverMesh);
+
+  // Flores decorativas (não coletáveis): caule verde + cabeça
+  // colorida, dois InstancedMesh. Cores variadas por instância —
+  // branco, amarelo, rosa, roxo e laranja — espalhadas por bioma
+  // baixo/médio, fora das pedras. A grama reduzida compensa.
+  const flowerRng = makeRng(CONFIG.seed ^ 0xf10a);
+  const flowerSpots = scatter(
+    CONFIG.island.decorativeFlowers,
+    flowerRng,
+    (h, s) => h > 0.9 && h < 13 && s < 0.6,
+    [0.8, 1.25],
+  ).map((p) => {
+    const out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
+    return out.x === p.x && out.z === p.z
+      ? p
+      : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
+  });
+  const stemGeo = new THREE.CylinderGeometry(0.016, 0.024, 0.34, 4);
+  stemGeo.translate(0, 0.17, 0);
+  const stems = new THREE.InstancedMesh(
+    stemGeo,
+    new THREE.MeshStandardMaterial({ color: 0x4c7a38, flatShading: true, roughness: 1 }),
+    flowerSpots.length,
+  );
+  stems.name = 'flores-caules';
+  fillInstances(stems, flowerSpots, (p) => {
+    dummy.position.set(p.x, p.y - 0.02, p.z);
+    dummy.rotation.set((p.tint - 0.5) * 0.3, p.rotation, (p.tint - 0.5) * 0.3);
+    dummy.scale.setScalar(p.scale);
+  });
+  const headGeo = new THREE.IcosahedronGeometry(0.085, 0);
+  headGeo.scale(1, 0.72, 1);
+  headGeo.translate(0, 0.37, 0);
+  const heads = new THREE.InstancedMesh(
+    headGeo,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 0.8 }),
+    flowerSpots.length,
+  );
+  heads.name = 'flores-decorativas';
+  const FLOWER_HUES = [0.13, 0.92, 0.78, 0.05, 0.0];
+  fillInstances(
+    heads,
+    flowerSpots,
+    (p) => {
+      dummy.position.set(p.x, p.y - 0.02, p.z);
+      dummy.rotation.set((p.tint - 0.5) * 0.3, p.rotation, (p.tint - 0.5) * 0.3);
+      dummy.scale.setScalar(p.scale);
+    },
+    (p) => {
+      const hue = FLOWER_HUES[Math.floor(p.tint * FLOWER_HUES.length) % FLOWER_HUES.length];
+      // Branco entra como saturação baixa no matiz amarelo.
+      return p.tint > 0.94
+        ? tmpColor.setHSL(0.13, 0.18, 0.92).clone()
+        : tmpColor.setHSL(hue, 0.72, 0.62).clone();
+    },
+  );
+  group.add(stems, heads);
 
   return {
     group,

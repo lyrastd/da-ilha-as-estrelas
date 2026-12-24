@@ -46,9 +46,16 @@ import { lerp, makeRng } from './noise';
  * HUD e persistência — tudo num save só, migrando o da Camada 2.
  */
 
-export type ResourceType = 'galho' | 'pedra' | 'fibra' | 'fruta' | 'concha';
+export type ResourceType =
+  | 'galho' | 'pedra' | 'fibra' | 'fruta' | 'concha'
+  | 'fruta_dourada' | 'erva' | 'bambu' | 'flor';
 
-const TYPES: ResourceType[] = ['galho', 'pedra', 'fibra', 'fruta', 'concha'];
+// Ordem importa: tipos antigos primeiro (posições/índices do save
+// não mudam), flora nova entra depois no mesmo sorteio.
+const TYPES: ResourceType[] = [
+  'galho', 'pedra', 'fibra', 'fruta', 'concha',
+  'fruta_dourada', 'erva', 'bambu', 'flor',
+];
 
 const META: Record<ResourceType, { label: string; plural: string; icon: string }> = {
   galho: { label: 'Galho', plural: 'Galhos', icon: '🪵' },
@@ -56,6 +63,10 @@ const META: Record<ResourceType, { label: string; plural: string; icon: string }
   fibra: { label: 'Fibra', plural: 'Fibras', icon: '🌿' },
   fruta: { label: 'Fruta', plural: 'Frutas', icon: '🍎' },
   concha: { label: 'Concha', plural: 'Conchas', icon: '🐚' },
+  fruta_dourada: { label: 'Fruta dourada', plural: 'Frutas douradas', icon: '🍊' },
+  erva: { label: 'Erva', plural: 'Ervas', icon: '🌱' },
+  bambu: { label: 'Bambu', plural: 'Bambus', icon: '🎋' },
+  flor: { label: 'Flor', plural: 'Flores', icon: '🌸' },
 };
 
 const SAVE_KEY = 'da-ilha-as-estrelas-camada3-v1';
@@ -64,7 +75,9 @@ const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
 /** Porções por fonte: quantidade limitada, colhe uma a uma. */
-const PORTIONS: Partial<Record<ResourceType, number>> = { fruta: 9, fibra: 6 };
+const PORTIONS: Partial<Record<ResourceType, number>> = {
+  fruta: 9, fibra: 6, fruta_dourada: 7, erva: 5, bambu: 5, flor: 4,
+};
 
 /** Fonte permanente (arbusto/tufo) em vez de item solto que some. */
 function isSource(type: ResourceType): boolean {
@@ -147,7 +160,8 @@ const tmpColor = new THREE.Color();
 const tmpVec = new THREE.Vector3();
 const tmpDir = new THREE.Vector3();
 
-const BASE_TYPES: ResourceType[] = TYPES;
+// HUD mostra sempre os cinco clássicos; flora nova aparece ao coletar.
+const BASE_TYPES: ResourceType[] = ['galho', 'pedra', 'fibra', 'fruta', 'concha'];
 
 /** Aplica rotação/escala/posição a uma geometria e devolve a mesma. */
 function place(
@@ -298,6 +312,55 @@ function buildGeometry(type: ResourceType): THREE.BufferGeometry {
       bush.translate(0, 0.52, 0);
       return bush;
     }
+    case 'fruta_dourada': {
+      // Arbusto mais alto e estreito que o da fruta vermelha, com
+      // copa amarelada; as frutas douradas são as porções.
+      const bush = new THREE.IcosahedronGeometry(0.66, 0);
+      bush.scale(0.92, 1.08, 0.92);
+      bush.translate(0, 0.66, 0);
+      const trunk = place(new THREE.CylinderGeometry(0.05, 0.08, 0.55, 5), 0, 0.26, 0);
+      return mergeGeometries([bush, trunk]);
+    }
+    case 'erva': {
+      // Roseta baixa de folhas largas; as folhas coletáveis são porções.
+      const leaves: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * Math.PI * 2 + 0.4;
+        leaves.push(
+          place(
+            new THREE.ConeGeometry(0.14, 0.5, 4),
+            Math.cos(angle) * 0.2,
+            0.14,
+            Math.sin(angle) * 0.2,
+            [Math.sin(angle) * 0.85, 0, -Math.cos(angle) * 0.85],
+            [1, 1, 0.45],
+          ),
+        );
+      }
+      return mergeGeometries(leaves);
+    }
+    case 'bambu': {
+      // Base da moita: tocos curtos de colmo + folhas; os colmos
+      // altos coletáveis são as porções (um bambu por colmo).
+      const parts: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 6; i++) {
+        const angle = (i / 6) * Math.PI * 2 + 0.3;
+        const x = Math.cos(angle) * 0.3;
+        const z = Math.sin(angle) * 0.3;
+        parts.push(place(new THREE.CylinderGeometry(0.055, 0.065, 0.5, 6), x, 0.24, z,
+          [Math.sin(angle) * 0.12, 0, -Math.cos(angle) * 0.12]));
+        parts.push(place(new THREE.ConeGeometry(0.16, 0.55, 4), x * 1.5, 0.62, z * 1.5,
+          [Math.sin(angle) * 0.7, 0, -Math.cos(angle) * 0.7], [1, 1, 0.4]));
+      }
+      return mergeGeometries(parts);
+    }
+    case 'flor': {
+      // Canteiro baixo e folhudo; as flores coloridas são as porções.
+      const mound = new THREE.IcosahedronGeometry(0.55, 0);
+      mound.scale(1.15, 0.45, 1.15);
+      mound.translate(0, 0.2, 0);
+      return mound;
+    }
     case 'concha':
       return buildShellsGeometry();
   }
@@ -313,6 +376,11 @@ function buildMaterial(type: ResourceType): THREE.MeshStandardMaterial {
     case 'fibra':
       return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
     case 'fruta':
+      return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
+    case 'fruta_dourada':
+    case 'erva':
+    case 'bambu':
+    case 'flor':
       return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
     case 'concha':
       // Cor perolada/rosada nos vértices (sulcos escuros) + leve emissivo
@@ -338,6 +406,14 @@ function instanceColor(type: ResourceType, tint: number): THREE.Color {
       return tmpColor.setHSL(0.16 + tint * 0.05, 0.55, 0.42 + tint * 0.14).clone();
     case 'fruta':
       return tmpColor.setHSL(0.3 + tint * 0.04, 0.5, 0.28 + tint * 0.12).clone();
+    case 'fruta_dourada':
+      return tmpColor.setHSL(0.2 + tint * 0.05, 0.5, 0.34 + tint * 0.12).clone();
+    case 'erva':
+      return tmpColor.setHSL(0.36 + tint * 0.05, 0.55, 0.34 + tint * 0.14).clone();
+    case 'bambu':
+      return tmpColor.setHSL(0.24 + tint * 0.04, 0.5, 0.4 + tint * 0.14).clone();
+    case 'flor':
+      return tmpColor.setHSL(0.3 + tint * 0.04, 0.48, 0.3 + tint * 0.1).clone();
     case 'concha':
       // Multiplica a cor de vértice: varia entre creme e rosado.
       return tmpColor.setRGB(1, 0.92 - tint * 0.14, 0.9 - tint * 0.1).clone();
@@ -437,14 +513,22 @@ export class ResourceSystem {
     this.placeItems(vegetation.treeSpots, vegetation.rockSpots);
     // Arbusto de fruta segura mais (fator 0,42 no centro); tufo alto
     // de fibra segura menos (0,68). Raio acompanha o tamanho visual.
+    const brushSpec: Partial<Record<ResourceType, { radius: number; factor: number }>> = {
+      fruta: { radius: 0.85, factor: 0.42 },
+      fruta_dourada: { radius: 0.75, factor: 0.48 },
+      fibra: { radius: 0.5, factor: 0.68 },
+      erva: { radius: 0.45, factor: 0.78 },
+      bambu: { radius: 0.65, factor: 0.55 },
+      flor: { radius: 0.55, factor: 0.8 },
+    };
     this.brushZones = this.items
-      .filter((i) => i.type === 'fruta' || i.type === 'fibra')
+      .filter((i) => brushSpec[i.type] !== undefined)
       .map((i) => ({
         x: i.x,
         y: i.y,
         z: i.z,
-        radius: (i.type === 'fruta' ? 0.85 : 0.5) * i.scale,
-        factor: i.type === 'fruta' ? 0.42 : 0.68,
+        radius: brushSpec[i.type]!.radius * i.scale,
+        factor: brushSpec[i.type]!.factor,
       }));
     this.buildMeshes();
     this.loadSave();
@@ -620,8 +704,11 @@ export class ResourceSystem {
     const counts = CONFIG.resources.counts;
 
     const farEnough = (type: ResourceType, x: number, z: number): boolean => {
+      const floraNova = type === 'fruta_dourada' || type === 'erva' || type === 'bambu' || type === 'flor';
       for (const other of this.items) {
-        const min = other.type === type ? (type === 'concha' ? 5 : 7) : 3.5;
+        const min = other.type === type
+          ? (type === 'concha' ? 5 : type === 'bambu' ? 9 : floraNova ? 5 : 7)
+          : floraNova ? 2.2 : 3.5;
         if (Math.hypot(other.x - x, other.z - z) < min) return false;
       }
       return true;
@@ -641,6 +728,15 @@ export class ResourceSystem {
           return h > 1.2 && h < 12 && s < 0.55;
         case 'concha':
           return h > 0.03 && h < 0.8 && s < 0.45;
+        case 'fruta_dourada':
+          return h > 1.5 && h < 10 && s < 0.5;
+        case 'erva':
+          return h > 0.8 && h < 13 && s < 0.55;
+        case 'bambu':
+          // Moita em terreno baixo e úmido, perto da costa.
+          return h > 0.7 && h < 6 && s < 0.45;
+        case 'flor':
+          return h > 0.9 && h < 12 && s < 0.55;
       }
     };
 
@@ -669,6 +765,20 @@ export class ResourceSystem {
         }
         return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
       }
+      if (type === 'bambu') {
+        // Moita segue a faixa baixa da costa (como a concha): varre
+        // o raio até a altura úmida em vez de sortear no disco.
+        const baseAngle = Math.atan2(spawn.z, spawn.x);
+        const angle = nearSpawn ? baseAngle + (rng() - 0.5) * 1.4 : rng() * Math.PI * 2;
+        let dist = radius * 0.9;
+        for (let r = radius * 0.35; r < radius * 1.1; r += 1.5) {
+          if (terrainHeight(Math.cos(angle) * r, Math.sin(angle) * r) < 3.2) {
+            dist = r + (rng() - 0.5) * 10;
+            break;
+          }
+        }
+        return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
+      }
       if (nearSpawn) {
         const angle = rng() * Math.PI * 2;
         const dist = 7 + rng() * 14;
@@ -690,7 +800,7 @@ export class ResourceSystem {
         // Mato não atravessa pedra: arbusto/tufo que cairia dentro
         // de uma pedra nasce encostado na borda dela (empurrão
         // determinístico, sem consumir RNG a mais).
-        if (type === 'fruta' || type === 'fibra') {
+        if (isSource(type)) {
           const out = pushOutOfRocks(x, z, rockSpots, 0.3);
           x = out.x;
           z = out.z;
@@ -737,6 +847,42 @@ export class ResourceSystem {
             });
           }
         }
+        if (type === 'fruta_dourada' || type === 'flor') {
+          // Porções em esfera (frutas douradas / flores do canteiro).
+          item.berries = [];
+          const n = PORTIONS[type]!;
+          const spread = type === 'flor' ? 0.48 : 0.58;
+          const baseY = type === 'flor' ? 0.34 : 0.66;
+          const lift = type === 'flor' ? 0.16 : 0.5;
+          for (let b = 0; b < n; b++) {
+            const theta = rng() * Math.PI * 2;
+            const phi = rng() * Math.PI * 0.62;
+            item.berries.push(
+              new THREE.Vector3(
+                Math.cos(theta) * Math.sin(phi) * spread,
+                baseY + Math.cos(phi) * lift,
+                Math.sin(theta) * Math.sin(phi) * spread,
+              ),
+            );
+          }
+        }
+        if (type === 'erva' || type === 'bambu') {
+          // Porções em lâmina/colmo (folha de erva / colmo de bambu).
+          item.blades = [];
+          const n = PORTIONS[type]!;
+          for (let b = 0; b < n; b++) {
+            const angle = (b / n) * Math.PI * 2 + rng() * 0.7;
+            const tilt = type === 'bambu' ? 0.05 + rng() * 0.1 : 0.3 + rng() * 0.3;
+            const ring = type === 'bambu' ? 0.28 : 0.16;
+            item.blades.push({
+              x: Math.cos(angle) * ring,
+              z: Math.sin(angle) * ring,
+              tiltX: Math.sin(angle) * tilt,
+              tiltZ: -Math.cos(angle) * tilt,
+              h: type === 'bambu' ? 0.85 + rng() * 0.35 : 0.55 + rng() * 0.35,
+            });
+          }
+        }
         if (isSource(type)) {
           const n = PORTIONS[type]!;
           item.portionPresent = new Array<boolean>(n).fill(true);
@@ -752,7 +898,7 @@ export class ResourceSystem {
     for (const type of TYPES) {
       const items = this.items.filter((i) => i.type === type);
       const mesh = new THREE.InstancedMesh(buildGeometry(type), buildMaterial(type), items.length);
-      mesh.castShadow = type === 'fruta';
+      mesh.castShadow = type === 'fruta' || type === 'fruta_dourada' || type === 'bambu';
       mesh.receiveShadow = true;
       mesh.name = `recurso-${type}`;
       items.forEach((item, i) => mesh.setColorAt(i, instanceColor(type, item.tint)));
@@ -760,42 +906,83 @@ export class ResourceSystem {
       this.meshes.set(type, mesh);
       this.group.add(mesh);
     }
-    // Frutinhas vermelhas sobre os arbustos (uma instância por porção).
-    const bushes = this.items.filter((i) => i.type === 'fruta');
-    const berryMesh = new THREE.InstancedMesh(
-      new THREE.IcosahedronGeometry(0.11, 0),
-      new THREE.MeshStandardMaterial({
-        color: 0xd63a2e,
-        flatShading: true,
-        roughness: 0.6,
-        emissive: 0x7a1408,
-        emissiveIntensity: 0.55,
-      }),
-      bushes.length * PORTIONS.fruta!,
-    );
-    berryMesh.name = 'frutinhas';
-    this.portionMeshes.set('fruta', berryMesh);
-    this.group.add(berryMesh);
-
-    // Lâminas altas do tufo de fibra (uma instância por porção; a base
-    // baixa permanente é a geometria principal do tipo).
-    const tufts = this.items.filter((i) => i.type === 'fibra');
-    const bladeGeo = new THREE.ConeGeometry(0.08, 1.3, 4);
-    bladeGeo.translate(0, 0.65, 0); // origem na base da lâmina
-    const bladeMesh = new THREE.InstancedMesh(
-      bladeGeo,
-      new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
-      tufts.length * PORTIONS.fibra!,
-    );
-    bladeMesh.name = 'laminas-fibra';
-    tufts.forEach((item) => {
-      for (let b = 0; b < PORTIONS.fibra!; b++) {
-        bladeMesh.setColorAt(item.index * PORTIONS.fibra! + b, instanceColor('fibra', item.tint));
+    // Porções coletáveis de cada fonte (uma instância por porção;
+    // a base permanente é a geometria principal do tipo).
+    const portionGeo = (type: ResourceType): THREE.BufferGeometry => {
+      switch (type) {
+        case 'fruta':
+          return new THREE.IcosahedronGeometry(0.11, 0);
+        case 'fruta_dourada': {
+          const g = new THREE.IcosahedronGeometry(0.13, 0);
+          g.scale(1, 1.15, 1);
+          return g;
+        }
+        case 'flor': {
+          const g = new THREE.IcosahedronGeometry(0.1, 0);
+          g.scale(1, 0.72, 1);
+          return g;
+        }
+        case 'erva': {
+          const g = new THREE.ConeGeometry(0.13, 0.85, 4);
+          g.scale(1, 1, 0.45);
+          g.translate(0, 0.42, 0);
+          return g;
+        }
+        case 'bambu': {
+          // Colmo alto com nós (anéis) — lê como bambu, não galho.
+          const parts: THREE.BufferGeometry[] = [
+            place(new THREE.CylinderGeometry(0.042, 0.055, 2.3, 6), 0, 1.15, 0),
+          ];
+          for (const y of [0.55, 1.15, 1.75]) {
+            parts.push(place(new THREE.TorusGeometry(0.052, 0.014, 4, 8), 0, y, 0, [Math.PI / 2, 0, 0]));
+          }
+          parts.push(place(new THREE.ConeGeometry(0.15, 0.6, 4), 0.14, 2.15, 0, [0, 0, -0.8], [1, 1, 0.4]));
+          parts.push(place(new THREE.ConeGeometry(0.13, 0.5, 4), -0.12, 1.9, 0.05, [0.5, 0, 0.8], [1, 1, 0.4]));
+          return mergeGeometries(parts);
+        }
+        default: {
+          const g = new THREE.ConeGeometry(0.08, 1.3, 4);
+          g.translate(0, 0.65, 0); // origem na base da lâmina
+          return g;
+        }
       }
-    });
-    if (bladeMesh.instanceColor) bladeMesh.instanceColor.needsUpdate = true;
-    this.portionMeshes.set('fibra', bladeMesh);
-    this.group.add(bladeMesh);
+    };
+    const portionMaterial = (type: ResourceType): THREE.MeshStandardMaterial => {
+      if (type === 'fruta') {
+        return new THREE.MeshStandardMaterial({
+          color: 0xd63a2e, flatShading: true, roughness: 0.6,
+          emissive: 0x7a1408, emissiveIntensity: 0.55,
+        });
+      }
+      if (type === 'fruta_dourada') {
+        return new THREE.MeshStandardMaterial({
+          color: 0xe8930c, flatShading: true, roughness: 0.55,
+          emissive: 0x6a3403, emissiveIntensity: 0.5,
+        });
+      }
+      return new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
+    };
+    const FLOWER_HUES = [0.92, 0.78, 0.13, 0.05, 0.55];
+    for (const type of TYPES) {
+      if (!isSource(type)) continue;
+      const sources = this.items.filter((i) => i.type === type);
+      const n = PORTIONS[type]!;
+      const mesh = new THREE.InstancedMesh(portionGeo(type), portionMaterial(type), sources.length * n);
+      mesh.name = `porcoes-${type}`;
+      if (type === 'fibra' || type === 'erva' || type === 'bambu' || type === 'flor') {
+        sources.forEach((item) => {
+          for (let b = 0; b < n; b++) {
+            const color = type === 'flor'
+              ? tmpColor.setHSL(FLOWER_HUES[(item.index + b) % FLOWER_HUES.length], 0.72, 0.62).clone()
+              : instanceColor(type, item.tint);
+            mesh.setColorAt(item.index * n + b, color);
+          }
+        });
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
+      this.portionMeshes.set(type, mesh);
+      this.group.add(mesh);
+    }
   }
 
   /**
@@ -822,7 +1009,7 @@ export class ResourceSystem {
     const grow = highlight ? 1.13 : 1;
     for (let b = 0; b < n; b++) {
       const present = item.portionPresent[b];
-      if (item.type === 'fruta' && item.berries) {
+      if ((item.type === 'fruta' || item.type === 'fruta_dourada' || item.type === 'flor') && item.berries) {
         const offset = item.berries[b];
         dummy.position.set(
           item.x + sway * 0.35 + (offset.x * cos + offset.z * sin) * item.scale,
@@ -831,7 +1018,7 @@ export class ResourceSystem {
         );
         dummy.rotation.set(0, item.rotation + b, 0);
         dummy.scale.setScalar(present ? item.scale * grow : 0.0001);
-      } else if (item.type === 'fibra' && item.blades) {
+      } else if ((item.type === 'fibra' || item.type === 'erva' || item.type === 'bambu') && item.blades) {
         const blade = item.blades[b];
         dummy.position.set(
           item.x + (blade.x * cos + blade.z * sin) * item.scale,
@@ -1412,7 +1599,7 @@ export class ResourceSystem {
       if (this.bookView.isOpen) {
         if (e.code === 'ArrowRight') this.bookView.turn(1);
         else if (e.code === 'ArrowLeft') this.bookView.turn(-1);
-        else if (e.code === 'Escape') this.closeBook();
+        else if (e.code === 'Escape') this.closeBook(true); // Esc guarda e volta ao jogo
         return;
       }
       if (e.repeat) return;
@@ -1620,7 +1807,7 @@ export class ResourceSystem {
       const rock = this.vegetation.rockSpots[index];
       this.ring.visible = true;
       this.ring.position.set(rock.x, rock.y + 0.06, rock.z);
-      this.ring.scale.setScalar(Math.max(0.7, rock.scale));
+      this.ring.scale.setScalar(Math.max(0.55, rockVisualScale(rock.scale)));
     } else if (!this.aimed) {
       this.ring.visible = false;
     }
@@ -2362,8 +2549,8 @@ export class ResourceSystem {
     // Alcance medido até a borda da pedra, não até o centro.
     this.vegetation.rockSpots.forEach((rock, index) => {
       if (this.rockRemaining(index) <= 0) return;
-      tmpVec.set(rock.x, rock.y + rock.scale * 0.45, rock.z).sub(playerPos);
-      const dist = Math.max(0, tmpVec.length() - rock.scale * 0.7);
+      tmpVec.set(rock.x, rock.y + rockVisualScale(rock.scale) * 0.45, rock.z).sub(playerPos);
+      const dist = Math.max(0, tmpVec.length() - rockVisualScale(rock.scale) * 0.7);
       if (dist > reach) return;
       const dot = tmpVec.normalize().dot(tmpDir);
       const aimedOk = dot > 0.92 || dist < 0.9;
@@ -2410,7 +2597,7 @@ export class ResourceSystem {
       this.ringPhase += dt * 3.2;
       const pulse = 1 + Math.sin(this.ringPhase) * 0.08;
       const frac = this.rockRemaining(this.aimedRock) / rockYield(rock.scale);
-      this.ring.scale.setScalar(pulse * Math.max(0.7, rock.scale * (0.32 + 0.68 * frac)));
+      this.ring.scale.setScalar(pulse * Math.max(0.55, rockVisualScale(rock.scale, frac)));
       this.ring.position.set(rock.x, rock.y + 0.06, rock.z);
     }
 
@@ -2475,8 +2662,8 @@ export class ResourceSystem {
     // Arbusto/tufo balança quando o jogador atravessa (resistência
     // visual); ao sair, a instância volta ao repouso uma vez.
     for (const item of this.items) {
-      if (item.type !== 'fruta' && item.type !== 'fibra') continue;
-      const radius = (item.type === 'fruta' ? 0.85 : 0.5) * item.scale;
+      if (!isSource(item.type)) continue;
+      const radius = (item.type === 'fruta' ? 0.85 : item.type === 'bambu' ? 0.65 : 0.55) * item.scale;
       const inside = Math.hypot(item.x - playerPos.x, item.z - playerPos.z) < radius
         && Math.abs(playerPos.y - CONFIG.player.eyeHeight - item.y) < 1.6;
       if (inside && this.lastSpeed > 0.2) {

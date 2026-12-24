@@ -75,7 +75,7 @@ export interface LoosePageBack {
 
 const LOOSE_BACKS: Record<BookSpot, LoosePageBack> = {
   naufragio: {
-    title: 'No verso, um mapa torto',
+    title: 'Um mapa torto',
     body: 'Desenhei a costa como vi do convés: a praia curva, a mata fechada ' +
       'e um X onde o casco encalhou. Se o mar trouxer outro barco, ' +
       'é por ali que ele vai parar.',
@@ -84,7 +84,7 @@ const LOOSE_BACKS: Record<BookSpot, LoosePageBack> = {
     label: 'a costa, do convés',
   },
   cabana: {
-    title: 'No verso, contas e riscos',
+    title: 'Contas e riscos',
     body: 'Contei os dias em riscos na margem: quarenta e três, depois ' +
       'parei de contar. A cabana aguenta a chuva se o telhado estiver ' +
       'inteiro — folha por folha, amarrada nas toras.',
@@ -93,7 +93,7 @@ const LOOSE_BACKS: Record<BookSpot, LoosePageBack> = {
     label: 'a cabana, de frente',
   },
   caverna: {
-    title: 'No verso, pegadas',
+    title: 'Pegadas',
     body: 'Copiei as pegadas que achei na boca da caverna. Não são minhas. ' +
       'De noite ouço bicho rondando a mata — lança na mão e costas ' +
       'para a pedra, sempre.',
@@ -547,7 +547,10 @@ export class BookView {
   private cover = new ClosedBookState();
   private closedEl: HTMLElement | null;
   private openBtn: HTMLButtonElement | null;
+  /** Guardar: sai de vez, volta ao jogo (sempre visível). */
   private closeBtn: HTMLButtonElement | null;
+  /** Fechar: livro aberto volta ao fechado girável (só aberto). */
+  private foldBtn: HTMLButtonElement | null;
   private coverDrag: { id: number; lastX: number; lastY: number } | null = null;
 
   constructor() {
@@ -562,11 +565,15 @@ export class BookView {
     this.closedEl = document.getElementById('book-closed');
     this.openBtn = document.getElementById('btn-open-book') as HTMLButtonElement | null;
     this.closeBtn = document.getElementById('btn-close-book') as HTMLButtonElement | null;
+    this.foldBtn = document.getElementById('btn-fold-book') as HTMLButtonElement | null;
 
     this.prevBtn?.addEventListener('click', () => this.turn(-1));
     this.nextBtn?.addEventListener('click', () => this.turn(1));
     this.openBtn?.addEventListener('click', () => this.openCover());
-    this.closeBtn?.addEventListener('click', () => this.close());
+    // Guardar é direto: fecha e volta ao jogo, sem passar pelo
+    // livro fechado (o Thiago não achou como guardar).
+    this.closeBtn?.addEventListener('click', () => this.close(true));
+    this.foldBtn?.addEventListener('click', () => this.close());
     const edgeTurn = (direction: 1 | -1) => (): void => {
       if (Date.now() < this.suppressClickUntil) return;
       this.turn(direction);
@@ -767,7 +774,10 @@ export class BookView {
     this.objectEl?.classList.toggle('closed', closed);
     this.root?.classList.toggle('closed-book', closed);
     if (this.closeBtn) {
-      this.closeBtn.textContent = closed ? 'Guardar o livro' : 'Fechar o livro';
+      this.closeBtn.textContent = this.loose ? 'Guardar a página' : 'Guardar o livro';
+    }
+    if (this.foldBtn) {
+      this.foldBtn.style.display = !this.loose && !closed ? '' : 'none';
     }
     this.applyCoverTransform();
   }
@@ -877,14 +887,15 @@ export class BookView {
     const back = page.spot ? loosePageBack(page.spot) : null;
     const backEl = document.createElement('article');
     backEl.className = 'book-page single kind-loose loose-back';
+    // Só as inscrições do náufrago: nenhum rótulo meta na folha.
     backEl.innerHTML = back
       ? '<span class="tape" aria-hidden="true"></span>' +
-        `<p class="loose-head">verso da página…</p><h3>${back.title}</h3>` +
+        `<h3>${back.title}</h3>` +
         `<div class="recipe-diagram"><span class="sketch-item">${sketchSvg(back.icon)}` +
         `<span class="sketch-label">${back.label}</span></span></div>` +
         `<p>${back.body}</p><p class="hand-note">${back.note}</p>` +
         '<p class="hand-note">— M.</p>'
-      : '<p class="loose-head">verso da página…</p>';
+      : '<span class="tape" aria-hidden="true"></span>';
     this.buildSheet(page, undefined, 'full', 'single', 'single', backEl);
     this.sheetEl.classList.add('loose-spin');
     if (this.spreadEl) this.spreadEl.style.visibility = 'hidden';
@@ -1095,9 +1106,7 @@ export class BookView {
       this.indicatorEl.textContent = closed
         ? 'arraste para girar o livro'
         : this.loose
-        ? this.looseFlipped
-          ? 'página solta — verso'
-          : 'página solta'
+        ? 'arraste para girar a página'
         : visible.length === 2
           ? `páginas ${visible[0] + 1}–${visible[1] + 1} de ${nav.pageCount}`
           : `página ${visible[0] + 1} de ${nav.pageCount}`;
@@ -1159,7 +1168,7 @@ export class BookView {
         const recipe = page.recipe ? RECIPE_TEXT[page.recipe] : undefined;
         const title = recipe ? recipe.title.replace(/^\S+\s/, '') : 'Anotação';
         const head = page.kind === 'loose'
-          ? '<p class="loose-head">página arrancada de um diário…</p>'
+          ? ''
           : page.recovered
             ? '<p class="loose-head">página recuperada, colada de volta</p>'
             : '';

@@ -60,8 +60,9 @@ npm run preview
   tem 4 variantes de tufo (lâminas/altura/largura/inclinação e
   escala largura×altura por tufo, tons por bioma — verde vivo no
   baixo, fechado na mata, seco no alto) mais uma camada de MATO
-  BAIXO rasteiro esparso (3.000 instâncias, reduzido de 7.000 a
-  pedido do Thiago) e uniforme cobrindo o chão; tudo
+  BAIXO rasteiro esparso (1.700 instâncias; tufos 1.500 — reduzidos
+  de 3.000/2.600 para a flora nova entrar sem pesar) e uniforme
+  cobrindo o chão; tudo
   instanciado e MALEÁVEL: shader dobra as lâminas para longe do
   jogador ao passar (uniform por quadro, custo zero de CPU).
 - Arbusto de fruta é um pouco difícil de atravessar: dentro dele a
@@ -69,6 +70,26 @@ npm run preview
   transição suave na borda, folhas balançando ao passar e velocidade
   restaurada ao sair — resistência, nunca parede. Vale andando e
   correndo, PC e celular.
+- Flora variada (cores sem carnaval, fonte ≠ rendimento em tudo):
+  fruta vermelha e FRUTA DOURADA (arbusto alto, 7 porções), fibra,
+  ERVA (roseta baixa, 5 folhas — amarra leve/fraca nas receitas,
+  tier da fibra; corda continua só de fibra; uso medicinal é
+  futuro), BAMBU (moita na faixa baixa da costa, 5 colmos — cabo
+  leve e resistente no lugar do galho, "cabo de bambu", também
+  estrutura/lenha), FLOR coletável (canteiro, 4 flores coloridas —
+  comida leve, sem receita) e flores decorativas não coletáveis
+  (240, branco/amarelo/rosa/roxo/laranja). Árvores com madeiras e
+  copas de espécies diferentes (clara/comum/avermelhada/escura;
+  verde, verde-azulado, amarelado, avermelhado). Tudo colhe uma
+  porção por vez, fonte permanente, renasce devagar longe do
+  jogador e resiste à passagem como arbusto/tufo. Instâncias:
+  grama 2.600→1.500 e mato baixo 3.000→1.700 compensam a flora
+  nova (fontes+porções 406, flores decorativas 480) — total
+  instanciado cai de ~7.951 para ~6.437.
+- Pedra MÉDIA encolheu (fator visual 0,72: diâmetro ~0,9–1,6 m,
+  topo 0,4–0,9 m) para ler como pedra que se quebra com impacto,
+  não matacão; colisor, mira e plataforma acompanham o novo
+  tamanho (pousar sobre ela continua). Grande não mudou.
 - Mochila e construção: M/Tab ou toque no inventário. Selecione até 6
   tipos de item com quantidades (+/− por tipo) e CONSTRUIR — RECEITA
   DEFINE, EXCEDENTE REFORÇA (decisão do Thiago, estilo Minecraft): a
@@ -188,8 +209,9 @@ npm run preview
   volta assentando. O livro aparece FECHADO e arrastar gira o
   objeto inteiro em 3D (capa, lombada, bloco de páginas e verso);
   abrir é só pelo botão "Abrir o livro" — aberto, arrastar volta a
-  virar a página. "Fechar o livro"/Esc volta ao fechado girável e
-  "Guardar o livro" sai; lembra a página onde parou.
+  virar a página. "Fechar o livro" volta ao fechado girável;
+  "Guardar o livro"/"Guardar a página" (sempre visível) e Esc saem
+  direto para o jogo, sem perder a página recuperada nem onde parou.
   Página solta é folha única rasgada que gira arrastando em torno do
   EIXO VERTICAL CENTRAL dela, apenas girando no lugar (sem virada
   sobre a borda saindo da posição), nos dois sentidos; ao soltar,
