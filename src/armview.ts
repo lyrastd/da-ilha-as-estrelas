@@ -54,18 +54,24 @@ const ENCAIXE: Record<ToolKind, Encaixe> = {
   martelo_pedra: baseEncaixe(),
 };
 /**
- * Concha ajustada pelo Thiago no editor (concha-thiago-2026-12-24.json).
- * Só a concha veio nova no JSON dele — os encaixes de ferramenta
- * acima são os que ele ajustou antes e ficam como estão.
+ * Concha segurada: valores EXATOS ajustados pelo Thiago no
+ * editor (concha-thiago-2026-12-24-v2.json), sobre a base
+ * corrigida da v19 — clipe `relax` congelado (mão aberta),
+ * deltas absolutos sobre a base capturada, mixer parado na
+ * concha (dedos sem girar) e água em leque assentada na tigela.
+ * Não "corrigir" os números dele. Os encaixes de ferramenta
+ * acima são os que ele ajustou antes e ficam como estão —
+ * o JSON da concha traz ferramentas resetadas e não vale
+ * para elas.
  */
 const ENCAIXE_CONCHA: Encaixe = {
-  posicao: { x: -0.01, y: 0.146, z: 0.004 },
-  rotacaoGraus: { x: 61, y: 26, z: 74 },
-  escala: 0.55,
-  maoRotacaoGraus: { x: 1, y: 96.5, z: 1 },
+  posicao: { x: -0.057, y: 0.154, z: 0.018 },
+  rotacaoGraus: { x: -86, y: 176.5, z: -161 },
+  escala: 0.64,
+  maoRotacaoGraus: { x: 9, y: 71, z: -1 },
   dedosGraus: {
-    geral: -40, indicador: -40, medio: -40,
-    anelar: -28.5, minimo: -11, polegar: 17.5,
+    geral: 0, indicador: -7, medio: 20,
+    anelar: 20, minimo: 20, polegar: -3,
   },
 };
 /** Composição da concha na tela, também do ajuste dele no editor. */
@@ -96,9 +102,18 @@ export class ArmView {
 
   private mixer: THREE.AnimationMixer | null = null;
   private idle: THREE.AnimationAction | null = null;
+  private relax: THREE.AnimationAction | null = null;
+  private relaxMidTime = 0;
+  private shellPoseActive = false;
   private hit: THREE.AnimationAction | null = null;
   private handBone: THREE.Object3D | null = null;
   private fingerBones = new Map<string, THREE.Object3D[]>();
+  // Bases congeladas (mão + dedos) de cada pose: os deltas são
+  // aplicados de forma ABSOLUTA sobre a base. Multiplicar delta
+  // a cada quadro sobre animação pausada acumulava rotação —
+  // os dedos giravam sozinhos (observação do Thiago).
+  private relaxHandBase: THREE.Quaternion | null = null;
+  private relaxFingerBase = new Map<THREE.Object3D, THREE.Quaternion>();
   private toolHolder = new THREE.Group();
   private shellHolder = new THREE.Group();
   private tools: Map<ToolKind, THREE.Group>;
@@ -171,6 +186,15 @@ export class ArmView {
       this.idle.play();
       // Âncora no meio do knife_idle, como no editor.
       this.mixer.update(idleClip.duration * 0.5);
+      // Base da concha: relax (mão aberta) CONGELADO no meio do
+      // clipe, como no editor. Sem isso o knife_idle em loop
+      // mexia os dedos por baixo dos deltas — "dedos girando".
+      const relaxClip = clip('relax');
+      if (relaxClip) {
+        this.relax = this.mixer.clipAction(relaxClip);
+        this.relaxMidTime = relaxClip.duration * 0.5;
+        this.relax.enabled = false;
+      }
       const hitClip = clip('knife_hit_01');
       if (hitClip) {
         this.hit = this.mixer.clipAction(hitClip);
@@ -193,6 +217,28 @@ export class ArmView {
       });
       for (const list of this.fingerBones.values()) {
         list.sort((a, b) => a.name.localeCompare(b.name));
+      }
+      // Captura a base relax congelada e volta ao idle: é sobre
+      // ela que os deltas da concha são aplicados, absolutos.
+      if (this.relax && this.idle && this.mixer) {
+        this.idle.enabled = false;
+        this.relax.enabled = true;
+        this.relax.setEffectiveWeight(1);
+        this.relax.play();
+        this.mixer.update(this.relaxMidTime);
+        this.relax.paused = true;
+        this.relaxHandBase = hand.quaternion.clone();
+        for (const list of this.fingerBones.values()) {
+          for (const bone of list) {
+            this.relaxFingerBase.set(bone, bone.quaternion.clone());
+          }
+        }
+        this.relax.enabled = false;
+        this.idle.reset();
+        this.idle.enabled = true;
+        this.idle.setEffectiveWeight(1);
+        this.idle.play();
+        this.mixer.update(idleClip.duration * 0.5);
       }
       hand.add(this.toolHolder);
       hand.add(this.shellHolder);
@@ -304,15 +350,49 @@ export class ArmView {
       this.hit.crossFadeTo(this.idle, 0.12, false);
       this.idle.play();
     }
-    this.mixer.update(dt);
-    // Pose da mão e curvatura dos dedos do Thiago por cima da
-    // animação, como no editor (base congelada + deslocamento).
+    // Concha na mão: base relax congelada, sem animação por baixo
+    // dos deltas (dedos parados curvando ao redor da tigela, e
+    // encher/beber move só o conjunto). Ferramenta: idle em loop.
+    if (this.relax && this.idle && this.showShell !== this.shellPoseActive) {
+      this.shellPoseActive = this.showShell;
+      if (this.showShell) {
+        this.idle.enabled = false;
+        if (this.hit) this.hit.enabled = false;
+        this.hitUntil = 0;
+        this.relax.reset();
+        this.relax.enabled = true;
+        this.relax.setEffectiveWeight(1);
+        this.relax.paused = false;
+        this.relax.play();
+        // Aplica a pose relax uma vez e congela: daqui em diante
+        // o mixer não roda na concha e os deltas são absolutos.
+        this.mixer.update(this.relaxMidTime);
+        this.relax.paused = true;
+      } else {
+        this.relax.enabled = false;
+        this.idle.reset();
+        this.idle.enabled = true;
+        this.idle.setEffectiveWeight(1);
+        this.idle.paused = false;
+        this.idle.play();
+      }
+    }
+    // Na concha o mixer NÃO roda por quadro: a pose relax está
+    // congelada e os deltas abaixo são absolutos sobre a base
+    // capturada. Rodar o mixer pausado + multiplicar delta a
+    // cada quadro acumulava rotação (dedos girando).
+    if (!this.showShell) this.mixer.update(dt);
     const encaixe = this.showShell
       ? ENCAIXE_CONCHA
       : this.kind ? ENCAIXE[this.kind] : null;
     if (!encaixe || !this.handBone) return;
     const mao = encaixe.maoRotacaoGraus;
-    if (mao.x || mao.y || mao.z) {
+    if (this.showShell && this.relaxHandBase) {
+      const offset = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(mao.x * DEG, mao.y * DEG, mao.z * DEG),
+      );
+      this.handBone.quaternion.copy(this.relaxHandBase).multiply(offset);
+    } else if (mao.x || mao.y || mao.z) {
       const offset = new THREE.Quaternion().setFromEuler(
         new THREE.Euler(mao.x * DEG, mao.y * DEG, mao.z * DEG),
       );
@@ -321,12 +401,16 @@ export class ArmView {
     const dedos = encaixe.dedosGraus;
     for (const [finger, bones] of this.fingerBones) {
       const angle = (dedos.geral + (dedos[finger] ?? 0)) * DEG;
-      if (!angle) continue;
       bones.forEach((bone, i) => {
         const offset = new THREE.Quaternion().setFromAxisAngle(
           new THREE.Vector3(1, 0, 0), angle * (PHALANX_FACTOR[i] ?? 0.6),
         );
-        bone.quaternion.multiply(offset);
+        if (this.showShell) {
+          const base = this.relaxFingerBase.get(bone);
+          if (base) bone.quaternion.copy(base).multiply(offset);
+        } else if (angle) {
+          bone.quaternion.multiply(offset);
+        }
       });
     }
   }

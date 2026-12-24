@@ -372,14 +372,41 @@ function buildParts(): ViewParts {
       shellPoint(0.97, angle).add(new THREE.Vector3(0, 0.0025, 0)),
       0.0018, shellOuter, 996);
   }
-  // Charneira (orelhas da vieira) atrás, perto do pulso.
+  // Charneira (orelhas da vieira) atrás, perto do pulso: pequenas
+  // e rentes à tigela — grandes liam como ovais soltos na mão.
   add(shellCup, new THREE.SphereGeometry(0.02, 14, 10), shellOuter,
-    -0.04, -0.038, 0.085, 0, 0.4, 0, 1.4, 0.55, 0.75, 993);
+    -0.032, -0.04, 0.08, 0, 0.4, 0, 1.05, 0.42, 0.6, 993);
   add(shellCup, new THREE.SphereGeometry(0.02, 14, 10), shellOuter,
-    0.04, -0.038, 0.085, 0, -0.4, 0, 1.4, 0.55, 0.75, 993);
-  // Água dentro da tigela: disco elíptico no fundo do leque.
-  const shellWater = add(shellCup, new THREE.CircleGeometry(0.09, 28), waterMat,
-    0, 0.02, -0.02, -Math.PI / 2, 0, 0, 1.12, 0.92, 1, 999);
+    0.032, -0.04, 0.08, 0, -0.4, 0, 1.05, 0.42, 0.6, 993);
+  // Água assentada DENTRO da tigela: superfície plana em leque,
+  // seguindo o contorno interno da vieira até ~80% do raio, na
+  // altura em que a parede da tigela cruza esse raio — sem disco
+  // flutuando, sem vazar pelas laterais nem fatiar a concha.
+  const waterGeometry = (): THREE.BufferGeometry => {
+    const spokes = 28;
+    const positions: number[] = [];
+    const indices: number[] = [];
+    const level = 0.008;
+    const frac = 0.8;
+    // Centro do leque de água, recuado da charneira.
+    positions.push(0, level, 0.082 - SHELL_R * 0.18);
+    for (let spoke = 0; spoke <= spokes; spoke++) {
+      const angle = -1.0 + (spoke / spokes) * 2.0;
+      const edge = 1 + Math.sin(angle * 9) * 0.035;
+      const r = SHELL_R * frac * edge;
+      positions.push(Math.sin(angle) * r, level, 0.082 - Math.cos(angle) * r);
+    }
+    for (let spoke = 0; spoke < spokes; spoke++) {
+      indices.push(0, spoke + 2, spoke + 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  };
+  const shellWater = add(shellCup, waterGeometry(), waterMat,
+    0, 0, 0, 0, 0, 0, 1, 1, 1, 999);
   // Inclina a tigela para quem olha: interior perolado e água
   // visíveis, borda da frente mais baixa que a charneira.
   const shellTilt = new THREE.Group();
