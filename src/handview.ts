@@ -14,8 +14,18 @@ export interface HandViewModels {
   shellWater: THREE.Mesh;
 }
 
-export function buildHandViewModels(): HandViewModels {
+/** Medidas da adaga ajustadas pelo Thiago no editor de encaixe. */
+export const DAGGER_DIMS = { caboComprimento: 0.3, caboRaio: 0.023, laminaComprimento: 0.32 };
+
+interface ViewParts extends HandViewModels {
+  grips: Map<ToolKind, number>;
+  buildHand: (gripRadius: number) => THREE.Group;
+  buildCupHand: () => THREE.Group;
+}
+
+function buildParts(): ViewParts {
   const models = new Map<ToolKind, THREE.Group>();
+  const grips = new Map<ToolKind, number>();
   const wood = new THREE.MeshStandardMaterial({ color: 0x9a6f3e, flatShading: true, roughness: 1, emissive: 0x1c1005 });
   const stone = new THREE.MeshStandardMaterial({ color: 0x9a9284, flatShading: true, roughness: 1, emissive: 0x141210 });
   const shell = new THREE.MeshStandardMaterial({ color: 0xf6e3d3, flatShading: true, roughness: 0.65, emissive: 0x2a1a14 });
@@ -378,7 +388,6 @@ export function buildHandViewModels(): HandViewModels {
   shellTilt.position.set(0, 0.045, -0.01);
   shellTilt.scale.setScalar(1.12);
   shellCup.add(shellTilt);
-  shellCup.add(buildCupHand());
   shellCup.visible = false;
 
   // Machado: cabo grosso, cabeça de pedra no topo.
@@ -386,18 +395,20 @@ export function buildHandViewModels(): HandViewModels {
   add(axe, new THREE.CylinderGeometry(0.026, 0.032, 0.66, 7), wood, 0, 0.1, 0);
   add(axe, new THREE.DodecahedronGeometry(0.15, 0), stone, -0.07, 0.42, -0.02, 0.4, 0.3, 0.35, 1.25, 0.85, 0.55);
   binding(axe, 0.33, 0.03);
-  axe.add(buildHand(0.03));
+  grips.set('machado', 0.03);
   models.set('machado', axe);
 
   // Adaga: cabo curto visível acima e abaixo do punho, amarra de
   // voltas de fibra e lâmina de pedra lascada encaixada no cabo,
   // proporcional à mão (não uma espada gigante).
   const dagger = new THREE.Group();
-  add(dagger, new THREE.CylinderGeometry(0.023, 0.028, 0.3, 9), wood, 0, -0.02, 0);
-  add(dagger, new THREE.SphereGeometry(0.031, 12, 10), wood, 0, -0.17, 0, 0, 0, 0, 1, 0.75, 1);
-  binding(dagger, 0.085, 0.026);
-  add(dagger, stoneBlade(0.32, 0.072, 0.016), stone, 0, 0.1, 0, 0, -0.12, 0.03);
-  dagger.add(buildHand(0.026));
+  const { caboComprimento, caboRaio, laminaComprimento } = DAGGER_DIMS;
+  const daggerTop = -0.02 + caboComprimento / 2;
+  add(dagger, new THREE.CylinderGeometry(caboRaio, caboRaio * 1.22, caboComprimento, 9), wood, 0, -0.02, 0);
+  add(dagger, new THREE.SphereGeometry(caboRaio * 1.35, 12, 10), wood, 0, -0.02 - caboComprimento / 2, 0, 0, 0, 0, 1, 0.75, 1);
+  binding(dagger, daggerTop - 0.045, caboRaio + 0.003);
+  add(dagger, stoneBlade(laminaComprimento, 0.072, 0.016), stone, 0, daggerTop - 0.03, 0, 0, -0.12, 0.03);
+  grips.set('adaga', 0.026);
   models.set('adaga', dagger);
 
   // Espada: punho curto com guarda e lâmina longa de pedra lascada.
@@ -407,7 +418,7 @@ export function buildHandViewModels(): HandViewModels {
   binding(sword, 0.085, 0.025);
   add(sword, new THREE.BoxGeometry(0.17, 0.028, 0.042), wood, 0, 0.135, 0, 0, 0, 0.04);
   add(sword, stoneBlade(0.58, 0.085, 0.018), stone, 0, 0.14, 0, 0, -0.1, 0.02);
-  sword.add(buildHand(0.025));
+  grips.set('espada', 0.025);
   models.set('espada', sword);
 
   // Faca curta: lâmina de concha em leque com sulcos, menor e
@@ -420,7 +431,7 @@ export function buildHandViewModels(): HandViewModels {
   knifeBlade.rotation.set(0, -0.15, 0.05);
   knife.add(knifeBlade);
   binding(knife, 0.07, 0.024);
-  knife.add(buildHand(0.024));
+  grips.set('faca', 0.024);
   models.set('faca', knife);
 
   // Lança: haste longa na diagonal, ponta de pedra no alto.
@@ -429,7 +440,7 @@ export function buildHandViewModels(): HandViewModels {
   binding(spear, 0.79, 0.024);
   add(spear, new THREE.ConeGeometry(0.055, 0.34, 6), stone, 0, 1.0, 0, 0, 0, 0, 1, 1, 0.5);
   spear.scale.setScalar(0.68);
-  spear.add(buildHand(0.024));
+  grips.set('lanca', 0.024);
   models.set('lanca', spear);
 
   // Picareta: cabo longo, ponta curva de pedra atravessada no topo.
@@ -438,7 +449,7 @@ export function buildHandViewModels(): HandViewModels {
   binding(pick, 0.45, 0.028);
   add(pick, new THREE.ConeGeometry(0.07, 0.44, 6), stone, -0.16, 0.52, -0.02, 0, 0, 1.85, 1, 1, 0.5);
   add(pick, new THREE.ConeGeometry(0.06, 0.3, 6), stone, 0.12, 0.54, -0.02, 0, 0, -1.7, 1, 1, 0.5);
-  pick.add(buildHand(0.028));
+  grips.set('picareta', 0.028);
   models.set('picareta', pick);
 
   // Martelo: cabo curto, cabeça pesada de pedra dos dois lados.
@@ -447,7 +458,7 @@ export function buildHandViewModels(): HandViewModels {
   binding(hammer, 0.29, 0.03);
   add(hammer, new THREE.DodecahedronGeometry(0.14, 0), stone, -0.1, 0.4, -0.02, 0.3, 0.5, 0.2, 1.1, 0.9, 0.8);
   add(hammer, new THREE.DodecahedronGeometry(0.12, 0), stone, 0.1, 0.41, -0.02, 0.7, 0.2, 0.4, 1.05, 0.9, 0.8);
-  hammer.add(buildHand(0.03));
+  grips.set('martelo', 0.03);
   models.set('martelo', hammer);
 
   // --- Variações (quantidade/material mudam o tamanho na mão) ---
@@ -457,7 +468,7 @@ export function buildHandViewModels(): HandViewModels {
   add(bigAxe, new THREE.DodecahedronGeometry(0.19, 0), stone, -0.1, 0.52, -0.02, 0.4, 0.3, 0.35, 1.3, 0.9, 0.55);
   add(bigAxe, new THREE.DodecahedronGeometry(0.14, 0), stone, 0.08, 0.55, -0.02, 0.2, 0.6, 0.2, 1.1, 0.85, 0.55);
   binding(bigAxe, 0.4, 0.04);
-  bigAxe.add(buildHand(0.038));
+  grips.set('machado_grande', 0.038);
   models.set('machado_grande', bigAxe);
 
   // Faca de pedra: lâmina lascada menor que a adaga, encaixada
@@ -466,7 +477,7 @@ export function buildHandViewModels(): HandViewModels {
   add(stoneKnife, new THREE.CylinderGeometry(0.022, 0.027, 0.28, 9), wood, 0, -0.03, 0);
   add(stoneKnife, new THREE.SphereGeometry(0.03, 12, 10), wood, 0, -0.17, 0, 0, 0, 0, 1, 0.75, 1);
   add(stoneKnife, stoneBlade(0.24, 0.064, 0.015), stone, 0, 0.085, 0, 0, -0.12, 0.04);
-  stoneKnife.add(buildHand(0.025));
+  grips.set('faca_pedra', 0.025);
   models.set('faca_pedra', stoneKnife);
 
   // Lança longa: haste bem mais comprida que a comum.
@@ -475,7 +486,7 @@ export function buildHandViewModels(): HandViewModels {
   binding(longSpear, 1.11, 0.022);
   add(longSpear, new THREE.ConeGeometry(0.055, 0.36, 6), stone, 0, 1.36, 0, 0, 0, 0, 1, 1, 0.5);
   longSpear.scale.setScalar(0.62);
-  longSpear.add(buildHand(0.024));
+  grips.set('lanca_longa', 0.024);
   models.set('lanca_longa', longSpear);
 
   // Picareta reforçada: pontas de metal e amarra dupla.
@@ -484,7 +495,7 @@ export function buildHandViewModels(): HandViewModels {
   binding(reinfPick, 0.47, 0.032);
   add(reinfPick, new THREE.ConeGeometry(0.075, 0.5, 6), metal, -0.18, 0.56, -0.02, 0, 0, 1.85, 1, 1, 0.5);
   add(reinfPick, new THREE.ConeGeometry(0.065, 0.34, 6), metal, 0.14, 0.58, -0.02, 0, 0, -1.7, 1, 1, 0.5);
-  reinfPick.add(buildHand(0.03));
+  grips.set('picareta_reforcada', 0.03);
   models.set('picareta_reforcada', reinfPick);
 
   // Martelo de pedra maciça: cabeça tripla, bem maior.
@@ -494,9 +505,26 @@ export function buildHandViewModels(): HandViewModels {
   add(bigHammer, new THREE.DodecahedronGeometry(0.18, 0), stone, -0.12, 0.46, -0.02, 0.3, 0.5, 0.2, 1.15, 0.95, 0.85);
   add(bigHammer, new THREE.DodecahedronGeometry(0.16, 0), stone, 0.12, 0.47, -0.02, 0.7, 0.2, 0.4, 1.1, 0.95, 0.85);
   add(bigHammer, new THREE.DodecahedronGeometry(0.13, 0), stone, 0, 0.58, -0.02, 0.5, 0.4, 0.3, 1, 0.9, 0.8);
-  bigHammer.add(buildHand(0.034));
+  grips.set('martelo_pedra', 0.034);
   models.set('martelo_pedra', bigHammer);
 
   for (const model of models.values()) model.visible = false;
-  return { models, shell: shellCup, shellWater };
+  return { models, shell: shellCup, shellWater, grips, buildHand, buildCupHand };
+}
+
+/** Só as ferramentas e a concha, sem mão — para anexar ao osso da
+ * mão do braço importado (armview.ts). */
+export function buildToolModels(): HandViewModels {
+  const { models, shell, shellWater } = buildParts();
+  return { models, shell, shellWater };
+}
+
+/** Mão procedural + ferramenta/concha: fallback se o GLB falhar. */
+export function buildHandViewModels(): HandViewModels {
+  const parts = buildParts();
+  for (const [kind, model] of parts.models) {
+    model.add(parts.buildHand(parts.grips.get(kind) ?? 0.026));
+  }
+  parts.shell.add(parts.buildCupHand());
+  return { models: parts.models, shell: parts.shell, shellWater: parts.shellWater };
 }

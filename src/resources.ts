@@ -3,6 +3,7 @@ import { CONFIG } from './config';
 import { BookView, buildBookPages, buildLoosePage } from './book';
 import { sourceDensity, type Clearing } from './density';
 import { iconSvg } from './icons';
+import { ArmView } from './armview';
 import { buildHandViewModels } from './handview';
 import {
   Exploration, cabinSpec, fullCabinComponents, fullWreckComponents,
@@ -488,6 +489,9 @@ export class ResourceSystem {
   /** Concha-recipiente equipada na mão (barra, como ferramenta). */
   private shellEquipped = false;
   private shellModel: THREE.Group | null = null;
+  /** Braço importado (viewmodel principal); procedural é fallback. */
+  private armView: ArmView | null = null;
+  private prevSwingT = 1;
   private shellWaterMesh: THREE.Mesh | null = null;
   /** Animação de encher/beber: mão leva a concha à água/à boca. */
   private shellAnim: { kind: 'encher' | 'beber'; t: number } | null = null;
@@ -2215,21 +2219,30 @@ export class ResourceSystem {
     this.shellWaterMesh = built.shellWater;
     this.handGroup.add(built.shell);
     for (const model of built.models.values()) this.handGroup.add(model);
+    // Braço importado por cima: quando o GLB carrega, ele assume o
+    // viewmodel; se falhar, a mão procedural continua (nunca invisível).
+    this.armView = new ArmView(() => this.refreshHand());
+    this.handGroup.add(this.armView.group);
   }
 
 
   private refreshHand(): void {
     const tool = this.equipped();
     const showShell = this.shellEquipped || this.shellAnim !== null;
+    // Beber: a água some no meio do gesto, não no clique.
+    const drinking = this.shellAnim?.kind === 'beber' && this.shellAnim.t < 0.55;
+    const waterVisible = this.inventory.concha_agua > 0 || drinking;
+    if (this.armView?.ready) {
+      for (const model of this.handModels.values()) model.visible = false;
+      if (this.shellModel) this.shellModel.visible = false;
+      this.armView.show(tool?.kind ?? null, showShell, waterVisible);
+      return;
+    }
     for (const [kind, model] of this.handModels) {
       model.visible = !showShell && tool?.kind === kind;
     }
     if (this.shellModel) this.shellModel.visible = showShell;
-    if (this.shellWaterMesh) {
-      // Beber: a água some no meio do gesto, não no clique.
-      const drinking = this.shellAnim?.kind === 'beber' && this.shellAnim.t < 0.55;
-      this.shellWaterMesh.visible = this.inventory.concha_agua > 0 || drinking;
-    }
+    if (this.shellWaterMesh) this.shellWaterMesh.visible = waterVisible;
   }
 
   /** Golpe com a ferramenta equipada (clique / USAR / E na árvore). */
@@ -2563,6 +2576,9 @@ export class ResourceSystem {
     const bobY = Math.sin(this.bobPhase * 2) * 0.014 * this.bobAmount;
     const bobX = Math.cos(this.bobPhase) * 0.01 * this.bobAmount;
     let swing = 0;
+    if (this.swingT < this.prevSwingT) this.armView?.swing();
+    this.prevSwingT = this.swingT;
+    this.armView?.update(dt);
     if (this.swingT < 1) {
       // Golpe da ferramenta grande é mais lento (peso).
       const swingSpeed = 3.4 * toolSwingFactor(this.equipped()?.kind ?? 'adaga');

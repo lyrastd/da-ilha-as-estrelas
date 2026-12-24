@@ -320,3 +320,16 @@ cisalhamento/rajadas.
   `preview-mao/index.html` (?item=adaga|faca|concha|...&view=jogo|frente)
   e PNGs finais ao lado; visual no aparelho continua inconclusivo
   até o olho do Thiago.
+- `src/armview.ts` — viewmodel principal: braço importado
+  **PSX First Person Arms, de Drillimpact, licença CC0**
+  (https://drillimpact.itch.io/psx-first-person-arms-free),
+  enxugado por `scripts/enxugar-braco.py` (só braço direito,
+  animações knife_idle/knife_hit_01/grab.R/relax, textura 256px;
+  1.099.832 → 193.584 bytes) e embutido em base64 no HTML único
+  (`src/assets/braco-direito.glb`). Ferramenta anexada ao osso da
+  mão com o encaixe exato que o Thiago ajustou no editor
+  (`encaixe-thiago-2026-12-24.json` — adaga, machado, lança e
+  lança longa ajustadas; demais na base dele; não "corrigir" os
+  números). Repouso em knife_idle, golpe em knife_hit_01. Se o
+  GLB falhar, a mão procedural de `handview.ts` assume — nunca
+  mão invisível. Closes em `preview-mao/v17-*.png`.
