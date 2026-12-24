@@ -2603,7 +2603,10 @@ export class ResourceSystem {
       swing = Math.sin(this.swingT * Math.PI);
     }
     // Encher/beber com a concha: a mão mergulha a concha na água
-    // ou a leva à boca (centro, perto, inclinando), e volta.
+    // ou a leva à boca aproximando do centro, e volta. Beber não
+    // gira o conjunto: girar jogava o braço importado na câmera e
+    // mostrava o buraco do ombro/interior do antebraço; aproximar
+    // em z mantém o corte atrás da câmera o gesto inteiro.
     let shellDip = 0;
     let shellSip = 0;
     if (this.shellAnim) {
@@ -2619,8 +2622,8 @@ export class ResourceSystem {
     }
     this.handGroup.position.set(
       this.handBase.x + bobX - swing * 0.03 - shellSip * this.handBase.x * 0.72,
-      this.handBase.y + bobY + swing * 0.035 - shellDip * 0.16 + shellSip * 0.24,
-      this.handBase.z - swing * 0.07 - shellDip * 0.1 + shellSip * 0.3,
+      this.handBase.y + bobY + swing * 0.035 - shellDip * 0.16 + shellSip * 0.1,
+      this.handBase.z - swing * 0.07 - shellDip * 0.1 + shellSip * 0.25,
     );
     // Aperto da empunhadura: no golpe (e ao levar a concha à boca)
     // a mão fecha de leve ao redor do cabo — escala sutil, sem
@@ -2637,7 +2640,7 @@ export class ResourceSystem {
     // o conjunto só acompanha de leve.
     this.handGroup.rotation.set(
       0.18 - swing * 0.32 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
-        + shellDip * 0.55 - shellSip * 0.85,
+        + shellDip * 0.55 - shellSip * 0.05,
       -0.22 - swing * 0.1 + shellSip * 0.18,
       this.handTiltZ - swing * 0.16 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
         - shellSip * this.handTiltZ * 0.7,

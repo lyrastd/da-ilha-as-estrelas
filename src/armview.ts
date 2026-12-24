@@ -74,11 +74,21 @@ const ENCAIXE_CONCHA: Encaixe = {
     anelar: 20, minimo: 20, polegar: -3,
   },
 };
-/** Composição da concha na tela, também do ajuste dele no editor. */
+/**
+ * Composição da concha na tela. Partiu do ajuste dele no editor
+ * (x -0,05) e foi recuada para trás da câmera a pedido dele na
+ * v19 — "estique o braço e chegue um pouco ele pra trás da
+ * câmera, pois está dando para ver o buraco no ombro": girar o
+ * conjunto ao redor do punho (z 13° → 38°) estica o antebraço
+ * para baixo e nivela a concha, recuar +0,14 em z e descer
+ * -0,06 tira o corte do ombro do quadro em retrato e paisagem,
+ * sem a concha sair da tela nem encolher (escala 1,12). O
+ * encaixe da concha na mão continua o dele, intacto.
+ */
 const CONCHA_TELA = {
-  posicao: { x: -0.05, y: -0.01, z: 0 },
-  rotacaoGraus: { x: 0, y: 180, z: 13 },
-  escala: 1.05,
+  posicao: { x: -0.05, y: -0.06, z: 0.14 },
+  rotacaoGraus: { x: 0, y: 180, z: 38 },
+  escala: 1.12,
 };
 
 const DEG = Math.PI / 180;
