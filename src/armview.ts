@@ -53,12 +53,26 @@ const ENCAIXE: Record<ToolKind, Encaixe> = {
   martelo: baseEncaixe(),
   martelo_pedra: baseEncaixe(),
 };
+/**
+ * Concha ajustada pelo Thiago no editor (concha-thiago-2026-12-24.json).
+ * Só a concha veio nova no JSON dele — os encaixes de ferramenta
+ * acima são os que ele ajustou antes e ficam como estão.
+ */
 const ENCAIXE_CONCHA: Encaixe = {
-  posicao: { x: 0, y: 0.12, z: 0 },
-  rotacaoGraus: { x: 90, y: 0, z: 0 },
+  posicao: { x: -0.01, y: 0.146, z: 0.004 },
+  rotacaoGraus: { x: 61, y: 26, z: 74 },
   escala: 0.55,
-  maoRotacaoGraus: { x: -90, y: 0, z: 0 },
-  dedosGraus: { ...dedosZerados(), geral: -28 },
+  maoRotacaoGraus: { x: 1, y: 96.5, z: 1 },
+  dedosGraus: {
+    geral: -40, indicador: -40, medio: -40,
+    anelar: -28.5, minimo: -11, polegar: 17.5,
+  },
+};
+/** Composição da concha na tela, também do ajuste dele no editor. */
+const CONCHA_TELA = {
+  posicao: { x: -0.05, y: -0.01, z: 0 },
+  rotacaoGraus: { x: 0, y: 180, z: 13 },
+  escala: 1.05,
 };
 
 const DEG = Math.PI / 180;
@@ -103,6 +117,22 @@ export class ArmView {
     this.shellWater = built.shellWater;
     for (const model of this.tools.values()) this.toolHolder.add(model);
     this.shellHolder.add(this.shell);
+    // Ferramenta e concha com profundidade real, igual ao braço:
+    // o punho cobre o trecho do cabo que ele segura.
+    for (const holder of [this.toolHolder, this.shellHolder]) {
+      holder.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.onBeforeRender = clearViewmodelDepth;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          mat.depthTest = true;
+          mat.depthWrite = true;
+          mat.transparent = true;
+          (mat as THREE.MeshStandardMaterial).fog = false;
+        }
+      });
+    }
     this.group.visible = false;
     void this.load();
   }
@@ -112,17 +142,24 @@ export class ArmView {
       const buffer = await this.glbBuffer();
       const gltf = await new GLTFLoader().parseAsync(buffer, '');
       const model = gltf.scene;
-      // Mesmo material do editor, mas viewmodel sempre por cima do
-      // mundo: água/nuvem nunca cobrem a mão.
+      // Viewmodel sempre por cima do mundo (água/nuvem nunca cobrem
+      // a mão), mas com profundidade REAL entre mão e ferramenta:
+      // sem depth, a ferramenta (renderOrder maior) desenhava por
+      // cima do punho inteiro — cabo inteiro visível e parte
+      // interna dos dedos aparecendo (observação do Thiago). O
+      // clearDepth no primeiro desenho do viewmodel apaga a
+      // profundidade do mundo; dentro do conjunto, quem está na
+      // frente cobre quem está atrás, como geometria de verdade.
       model.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh) return;
         mesh.frustumCulled = false;
         mesh.renderOrder = 990;
+        mesh.onBeforeRender = clearViewmodelDepth;
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mat of mats) {
-          mat.depthTest = false;
-          mat.depthWrite = false;
+          mat.depthTest = true;
+          mat.depthWrite = true;
           mat.transparent = true;
           (mat as THREE.MeshStandardMaterial).fog = false;
         }
@@ -215,14 +252,22 @@ export class ArmView {
     }
     this.shell.visible = this.showShell;
     this.shellWater.visible = this.waterVisible;
-    // Composição na tela: a concha entra um pouco mais no quadro
-    // (o encaixe dela no osso continua o do Thiago, sem mexer).
+    // Composição na tela: ferramenta na composição do jogo; concha
+    // na composição que o Thiago ajustou no editor (concha.tela).
     if (this.wrap) {
-      this.wrap.position.set(
-        MODEL_OFFSET.x + (this.showShell ? -0.07 : 0),
-        MODEL_OFFSET.y + (this.showShell ? 0.03 : 0),
-        MODEL_OFFSET.z,
-      );
+      if (this.showShell) {
+        this.wrap.position.set(CONCHA_TELA.posicao.x, CONCHA_TELA.posicao.y, CONCHA_TELA.posicao.z);
+        this.wrap.rotation.set(
+          CONCHA_TELA.rotacaoGraus.x * DEG,
+          CONCHA_TELA.rotacaoGraus.y * DEG,
+          CONCHA_TELA.rotacaoGraus.z * DEG,
+        );
+        this.wrap.scale.setScalar(CONCHA_TELA.escala);
+      } else {
+        this.wrap.position.set(MODEL_OFFSET.x, MODEL_OFFSET.y, MODEL_OFFSET.z);
+        this.wrap.rotation.set(MODEL_ROTATION.x, MODEL_ROTATION.y, MODEL_ROTATION.z);
+        this.wrap.scale.setScalar(MODEL_SCALE);
+      }
     }
     const holder = this.showShell ? this.shellHolder : this.toolHolder;
     holder.position.set(encaixe.posicao.x, encaixe.posicao.y, encaixe.posicao.z);
@@ -292,3 +337,18 @@ export class ArmView {
 const MODEL_ROTATION = { x: 0, y: Math.PI, z: 25 * DEG };
 const MODEL_OFFSET = { x: 0.02, y: -0.04, z: 0 };
 const MODEL_SCALE = 1.05;
+
+/**
+ * Apaga a profundidade do mundo uma vez por quadro, no primeiro
+ * desenho do viewmodel (braço/ferramenta/concha). Depois disso a
+ * profundidade é só do conjunto mão+ferramenta: punho cobre cabo,
+ * dedo de trás não aparece por dentro, e água/nuvem/parede do
+ * mundo não cobrem a mão.
+ */
+let lastClearedFrame = -1;
+function clearViewmodelDepth(renderer: THREE.WebGLRenderer): void {
+  const frame = renderer.info.render.frame;
+  if (frame === lastClearedFrame) return;
+  lastClearedFrame = frame;
+  renderer.clearDepth();
+}

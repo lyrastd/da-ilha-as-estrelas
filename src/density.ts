@@ -36,6 +36,38 @@ export function shoreFactor(height: number): number {
 }
 
 /**
+ * Fator de interior por distância do centro: o meio da ilha é um
+ * platô alto e a vegetação tinha teto de altura que zerava o
+ * centro — tudo nascia num anel no perímetro (observação do
+ * Thiago). Com os tetos corrigidos, este fator ainda puxa a
+ * distribuição para dentro: perto do centro vale ~1,3, na faixa
+ * da costa ~0,45. A orla continua limpa pelo shoreFactor.
+ */
+export function interiorFactor(x: number, z: number): number {
+  const dist = Math.hypot(x, z);
+  return 0.45 + 0.85 * smoothstep(78, 38, dist);
+}
+
+/**
+ * Afastamento de troncos: arbusto/fonte/mato não pode sobrepor uma
+ * árvore (observação do Thiago: arbusto atravessando o tronco).
+ * `minDist` é a distância mínima do centro do tronco.
+ */
+export function clearOfTrees(
+  x: number,
+  z: number,
+  trees: readonly { x: number; z: number; scale?: number }[],
+  minDist: number,
+): boolean {
+  for (const t of trees) {
+    // Árvore maior tem tronco mais grosso: a folga acompanha.
+    const effective = minDist + 0.28 * Math.max(0, (t.scale ?? 1) - 0.8);
+    if (Math.hypot(t.x - x, t.z - z) < effective) return false;
+  }
+  return true;
+}
+
+/**
  * Mancha de mata em (x,z): 0 = clareira aberta, 1 = mata fechada.
  * Ruído de baixa frequência com contraste reforçado para as regiões
  * lerem como regiões, não como salpico uniforme.
@@ -73,7 +105,10 @@ export function treeDensity(
   clearings: readonly Clearing[] = [],
 ): number {
   const patch = forestPatch(x, z);
-  const density = shoreFactor(height) * (0.05 + 0.95 * patch * patch);
+  // Perto do pico a mata afina um pouco (alto e seco), sem zerar.
+  const peakThin = 1 - 0.35 * smoothstep(20, 23.5, height);
+  const density = shoreFactor(height) * interiorFactor(x, z)
+    * (0.05 + 0.95 * patch * patch) * peakThin;
   return clamp(density, 0, 1) * clearingFactor(x, z, clearings);
 }
 
@@ -90,7 +125,8 @@ export function brushDensity(
 ): number {
   const patch = brushPatch(x, z);
   const underForest = 0.75 + 0.25 * forestPatch(x, z);
-  const density = shoreFactor(height) * (0.04 + 0.96 * patch) * underForest;
+  const density = shoreFactor(height) * interiorFactor(x, z)
+    * (0.04 + 0.96 * patch) * underForest;
   return clamp(density, 0, 1) * clearingFactor(x, z, clearings);
 }
 
@@ -108,6 +144,6 @@ export function sourceDensity(
   // O piso vale só para a mancha: orla e clareira forçada continuam
   // valendo inteiras (fonte não nasce na praia nem dentro da cabana).
   const patch = brushPatch(x, z);
-  const density = shoreFactor(height) * (0.22 + 0.78 * patch);
+  const density = shoreFactor(height) * interiorFactor(x, z) * (0.22 + 0.78 * patch);
   return clamp(density, 0, 1) * clearingFactor(x, z, clearings);
 }

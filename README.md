@@ -300,8 +300,15 @@ cisalhamento/rajadas.
   clareiras (ruído de baixa frequência + altura/costa, determinístico).
   Fontes coletáveis acompanham com piso (clareira tem recurso, só
   espaçado); spawn/naufrágio/cabana/caverna com clareira legível.
-  Layout do mundo versão 2: save antigo descarta só o estado de
-  esgotamento por índice/id (posições mudaram) e preserva o resto.
+  O meio da ilha é platô de 19–22 m: tetos de altura antigos
+  zeravam o interior e a vegetação nascia num anel no perímetro
+  (observação do Thiago) — tetos corrigidos e fator de interior
+  puxando a distribuição para dentro, orla limpa como antes.
+  Arbusto/fonte/mato não sobrepõe tronco (afastamento mínimo,
+  folga acompanha o tamanho da árvore) e assenta na normal do
+  solo na encosta. Layout do mundo versão 3: save antigo descarta
+  só o estado de esgotamento por índice/id (posições mudaram) e
+  preserva o resto.
 - `src/icons.ts` — ícones desenhados da interface (SVG inline por
   item/ferramenta/símbolo). Nenhum emoji na interface: emoji novo
   (galho/pedra) nem glifo tinha em aparelho antigo.
@@ -330,6 +337,15 @@ cisalhamento/rajadas.
   mão com o encaixe exato que o Thiago ajustou no editor
   (`encaixe-thiago-2026-12-24.json` — adaga, machado, lança e
   lança longa ajustadas; demais na base dele; não "corrigir" os
-  números). Repouso em knife_idle, golpe em knife_hit_01. Se o
-  GLB falhar, a mão procedural de `handview.ts` assume — nunca
-  mão invisível. Closes em `preview-mao/v17-*.png`.
+  números). A concha segue o ajuste dele no editor
+  (`concha-thiago-2026-12-24.json`, incluindo a composição na
+  tela); o JSON novo trazia as ferramentas resetadas e só a
+  concha foi aplicada. Profundidade real dentro do viewmodel
+  (clearDepth uma vez por quadro): o punho cobre o trecho do
+  cabo que ele segura e a parte interna dos dedos não aparece —
+  sem depth, a ferramenta desenhava por cima da mão inteira.
+  Golpe contido: amplitude do conjunto reduzida para não jogar
+  o braço nem mostrar o verso do antebraço. Repouso em
+  knife_idle, golpe em knife_hit_01. Se o GLB falhar, a mão
+  procedural de `handview.ts` assume — nunca mão invisível.
+  Closes em `preview-mao/v18-*.png` (página `preview-mao/v18.html`).

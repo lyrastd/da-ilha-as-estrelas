@@ -37,6 +37,35 @@ export function terrainSlope(x: number, z: number): number {
   return Math.hypot(dx, dz) / (2 * e);
 }
 
+/** Normal do terreno em (x,z), da mesma altura analítica da malha. */
+export function terrainNormal(x: number, z: number): THREE.Vector3 {
+  const e = 0.9;
+  const dx = terrainHeight(x + e, z) - terrainHeight(x - e, z);
+  const dz = terrainHeight(x, z + e) - terrainHeight(x, z - e);
+  return new THREE.Vector3(-dx / (2 * e), 1, -dz / (2 * e)).normalize();
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Orientação assentada no solo: gira o eixo Y local para a normal
+ * do terreno (arbusto/mato respeitando a encosta — pedido do
+ * Thiago), misturada com a vertical por `amount` (1 = colado na
+ * encosta, 0 = em pé) e depois o giro próprio `yaw`. Árvore não
+ * usa: tronco cresce para cima mesmo na rampa.
+ */
+export function groundAlignQuaternion(
+  x: number,
+  z: number,
+  amount: number,
+  yaw = 0,
+): THREE.Quaternion {
+  const align = new THREE.Quaternion().setFromUnitVectors(UP, terrainNormal(x, z));
+  const blended = new THREE.Quaternion().slerp(align, clamp(amount, 0, 1));
+  const yawQ = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
+  return blended.multiply(yawQ);
+}
+
 const PALETTE = {
   deepSand: new THREE.Color(0xc9b083),
   sand: new THREE.Color(0xe8d29a),
@@ -53,11 +82,14 @@ function terrainColor(h: number, slope: number, variation: number): THREE.Color 
     c.copy(PALETTE.deepSand).lerp(PALETTE.sand, smoothstep(-2.5, 0.35, h));
   } else if (h < 1.4) {
     c.copy(PALETTE.sand).lerp(PALETTE.grassLow, smoothstep(0.35, 1.4, h));
-  } else if (h < 9) {
+  } else if (h < 15) {
     c.copy(PALETTE.grassLow).lerp(PALETTE.grassHigh, smoothstep(1.4, 9, h));
     c.lerp(PALETTE.dryGrass, variation * 0.35);
   } else {
-    c.copy(PALETTE.grassHigh).lerp(PALETTE.peak, smoothstep(9, 20, h));
+    // Platô do meio é mata, não pico pelado: verde até perto do
+    // topo, bege só nas partes mais altas.
+    c.copy(PALETTE.grassHigh).lerp(PALETTE.dryGrass, smoothstep(15, 20, h) * 0.55);
+    c.lerp(PALETTE.peak, smoothstep(20, 23, h) * 0.6);
   }
   // Rampas fortes viram pedra, independente da altura.
   c.lerp(PALETTE.rock, smoothstep(0.55, 1.05, slope) * 0.85);
@@ -262,6 +294,36 @@ export function pushOutOfRocks(
   return { x: px, z: pz };
 }
 
+/**
+ * Empurra um ponto para fora dos troncos (arbusto/mato não
+ * atravessa árvore — observação do Thiago): distância mínima do
+ * centro do tronco conforme o tamanho dela + folga do arbusto.
+ * Determinístico e sem consumir RNG.
+ */
+export function pushOutOfTrees(
+  x: number,
+  z: number,
+  trees: readonly TreeSpot[],
+  clearance = 0.55,
+): { x: number; z: number } {
+  let px = x;
+  let pz = z;
+  for (const tree of trees) {
+    const footprint = 0.3 * tree.scale + clearance;
+    const dx = px - tree.x;
+    const dz = pz - tree.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist >= footprint) continue;
+    if (dist < 1e-6) {
+      px = tree.x + footprint;
+      continue;
+    }
+    px = tree.x + (dx / dist) * footprint;
+    pz = tree.z + (dz / dist) * footprint;
+  }
+  return { x: px, z: pz };
+}
+
 /** Zona de resistência (arbusto/tufo): atravessar desacelera, sem bloquear. */
 export interface SlowZone {
   x: number;
@@ -431,8 +493,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
 
   // --- Árvores: tronco + copa em dois InstancedMesh com as mesmas posições.
   // Clareira no nascimento: filtra o sorteio (mesma seed, sem res-sortear).
+  // Teto de altura alto: o meio da ilha é platô de 19–22 m e o
+  // teto antigo (15 m) zerava o interior, deixando árvore só num
+  // anel no perímetro (observação do Thiago).
   const treeSpots = scatter(
-    trees, rng, (h, s) => h > 1.1 && h < 15 && s < 0.62, [0.8, 1.7],
+    trees, rng, (h, s) => h > 1.1 && h < 23.5 && s < 0.78, [0.8, 1.7],
     (x, z, h) => treeDensity(x, z, h, clearings),
   ).filter(farFromSpawn);
   for (const p of treeSpots) {
@@ -635,11 +700,14 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // Mato não atravessa pedra: tufo que cairia dentro de uma pedra é
   // empurrado para a borda dela (sem consumir RNG; resto igual).
   const grassSpots = scatter(
-    grassTufts, rng, (h, s) => h > 0.8 && h < 16 && s < 0.7, [0.7, 1.5],
+    grassTufts, rng, (h, s) => h > 0.8 && h < 24 && s < 0.85, [0.7, 1.5],
     (x, z, h) => brushDensity(x, z, h, clearings),
   )
     .map((p) => {
-      const out = pushOutOfRocks(p.x, p.z, rockSpots);
+      // Fora de pedra E de tronco: mato não atravessa nenhum dos dois.
+      let out = pushOutOfRocks(p.x, p.z, rockSpots);
+      out = pushOutOfTrees(out.x, out.z, treeSpots, 0.3);
+      out = pushOutOfRocks(out.x, out.z, rockSpots);
       return out.x === p.x && out.z === p.z
         ? p
         : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
@@ -710,7 +778,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       spots,
       (p) => {
         dummy.position.set(p.x, p.y - 0.05, p.z);
-        dummy.rotation.set((p.tint - 0.5) * 0.25, p.rotation, (p.tint - 0.5) * 0.25);
+        // Assentado na encosta (normal do solo), com variação própria.
+        dummy.quaternion.copy(groundAlignQuaternion(p.x, p.z, 0.6, p.rotation))
+          .multiply(new THREE.Quaternion().setFromEuler(
+            new THREE.Euler((p.tint - 0.5) * 0.25, 0, (p.tint - 0.5) * 0.25),
+          ));
         // Largura e altura variam separadas por tufo.
         dummy.scale.set(
           p.scale * (0.8 + p.tint * 0.55),
@@ -731,11 +803,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const coverSpots = scatter(
     CONFIG.island.groundCover,
     coverRng,
-    (h, s) => h > 0.7 && h < 16 && s < 0.75,
+    (h, s) => h > 0.7 && h < 24 && s < 0.85,
     [0.85, 1.1],
     (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {
-    const out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
+    let out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
+    out = pushOutOfTrees(out.x, out.z, treeSpots, 0.25);
+    out = pushOutOfRocks(out.x, out.z, rockSpots, 0.05);
     return out.x === p.x && out.z === p.z
       ? p
       : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
@@ -763,7 +837,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     coverSpots,
     (p) => {
       dummy.position.set(p.x, p.y - 0.03, p.z);
-      dummy.rotation.set(0, p.rotation, 0);
+      dummy.quaternion.copy(groundAlignQuaternion(p.x, p.z, 0.75, p.rotation));
       dummy.scale.setScalar(p.scale);
     },
     (p) => grassColor(p.y, p.tint).multiplyScalar(0.92),
@@ -778,11 +852,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const flowerSpots = scatter(
     CONFIG.island.decorativeFlowers,
     flowerRng,
-    (h, s) => h > 0.9 && h < 13 && s < 0.6,
+    (h, s) => h > 0.9 && h < 22 && s < 0.75,
     [0.8, 1.25],
     (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {
-    const out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
+    let out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
+    out = pushOutOfTrees(out.x, out.z, treeSpots, 0.25);
+    out = pushOutOfRocks(out.x, out.z, rockSpots, 0.05);
     return out.x === p.x && out.z === p.z
       ? p
       : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
@@ -797,7 +873,10 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   stems.name = 'flores-caules';
   fillInstances(stems, flowerSpots, (p) => {
     dummy.position.set(p.x, p.y - 0.02, p.z);
-    dummy.rotation.set((p.tint - 0.5) * 0.3, p.rotation, (p.tint - 0.5) * 0.3);
+    dummy.quaternion.copy(groundAlignQuaternion(p.x, p.z, 0.55, p.rotation))
+      .multiply(new THREE.Quaternion().setFromEuler(
+        new THREE.Euler((p.tint - 0.5) * 0.3, 0, (p.tint - 0.5) * 0.3),
+      ));
     dummy.scale.setScalar(p.scale);
   });
   const headGeo = new THREE.IcosahedronGeometry(0.085, 0);
@@ -815,7 +894,10 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     flowerSpots,
     (p) => {
       dummy.position.set(p.x, p.y - 0.02, p.z);
-      dummy.rotation.set((p.tint - 0.5) * 0.3, p.rotation, (p.tint - 0.5) * 0.3);
+      dummy.quaternion.copy(groundAlignQuaternion(p.x, p.z, 0.55, p.rotation))
+        .multiply(new THREE.Quaternion().setFromEuler(
+          new THREE.Euler((p.tint - 0.5) * 0.3, 0, (p.tint - 0.5) * 0.3),
+        ));
       dummy.scale.setScalar(p.scale);
     },
     (p) => {

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
 import { BookView, buildBookPages, buildLoosePage } from './book';
-import { sourceDensity, type Clearing } from './density';
+import { clearOfTrees, sourceDensity, type Clearing } from './density';
 import { iconSvg } from './icons';
 import { ArmView } from './armview';
 import { buildHandViewModels } from './handview';
@@ -12,7 +12,8 @@ import {
 } from './exploration';
 import { mergeGeometries } from './geometry';
 import {
-  brushSlowFactorAt, pushOutOfRocks, rockClass, rockTopHeight, rockVisualScale,
+  brushSlowFactorAt, groundAlignQuaternion, pushOutOfRocks, rockClass,
+  rockTopHeight, rockVisualScale,
   rockYield, terrainHeight, terrainSlope,
   type CircleCollider, type RockSpot, type SlowZone, type Vegetation,
 } from './island';
@@ -77,15 +78,16 @@ const SAVE_KEY = 'da-ilha-as-estrelas-camada3-v1';
 const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
 /**
  * Versão do layout do mundo (posições de árvores/pedras/fontes).
- * 2 = regiões de densidade (orla limpa, mata densa, clareiras):
- * as posições mudaram, então o estado de esgotamento guardado por
- * índice/id do layout antigo é descartado na migração — fonte,
- * árvore e pedra voltam inteiras no lugar novo, em vez de o estado
- * cair numa fonte diferente da que o jogador colheu. Inventário,
- * itens construídos, livro, naufrágio, cabana e estruturas
- * colocadas são preservados como estão.
+ * 2 = regiões de densidade (orla limpa, mata densa, clareiras).
+ * 3 = vegetação no meio da ilha (tetos de altura corrigidos) e
+ * arbusto fora de tronco: as posições mudaram de novo, então o
+ * estado de esgotamento guardado por índice/id do layout antigo é
+ * descartado na migração — fonte, árvore e pedra voltam inteiras
+ * no lugar novo, em vez de o estado cair numa fonte diferente da
+ * que o jogador colheu. Inventário, itens construídos, livro,
+ * naufrágio, cabana e estruturas colocadas são preservados.
  */
-const WORLD_LAYOUT_VERSION = 2;
+const WORLD_LAYOUT_VERSION = 3;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -748,24 +750,24 @@ export class ResourceSystem {
       const s = terrainSlope(x, z);
       switch (type) {
         case 'galho':
-          return h > 1.0 && h < 15 && s < 0.65;
+          return h > 1.0 && h < 23 && s < 0.75;
         case 'pedra':
           return (h > 0.2 && s > 0.32 && s < 1.15) || (h > -0.1 && h < 1.3 && s < 0.6);
         case 'fibra':
-          return h > 0.8 && h < 11 && s < 0.5;
+          return h > 0.8 && h < 21 && s < 0.65;
         case 'fruta':
-          return h > 1.2 && h < 12 && s < 0.55;
+          return h > 1.2 && h < 21 && s < 0.65;
         case 'concha':
           return h > 0.03 && h < 0.8 && s < 0.45;
         case 'fruta_dourada':
-          return h > 1.5 && h < 10 && s < 0.5;
+          return h > 1.5 && h < 19 && s < 0.6;
         case 'erva':
-          return h > 0.8 && h < 13 && s < 0.55;
+          return h > 0.8 && h < 22 && s < 0.65;
         case 'bambu':
           // Moita em terreno baixo e úmido, perto da costa.
           return h > 0.7 && h < 6 && s < 0.45;
         case 'flor':
-          return h > 0.9 && h < 12 && s < 0.55;
+          return h > 0.9 && h < 21 && s < 0.65;
       }
     };
 
@@ -835,6 +837,13 @@ export class ResourceSystem {
           z = out.z;
         }
         if (!accept(type, x, z) || !farEnough(type, x, z)) continue;
+        // Arbusto/fonte não sobrepõe tronco (observação do Thiago).
+        // Galho caído pode ficar perto da árvore, só não dentro dela.
+        const treeClearance = type === 'fruta' || type === 'fruta_dourada' ? 1.25
+          : type === 'bambu' ? 1.05
+          : isSource(type) ? 0.9
+          : 0.65;
+        if (!clearOfTrees(x, z, treeSpots, treeClearance)) continue;
         // Regiões de densidade: fonte da flora acompanha o mato
         // (orla limpa, interior concentrado, clareira espaçada mas
         // com recurso). O primeiro de cada tipo, perto do spawn, é
@@ -1038,8 +1047,17 @@ export class ResourceSystem {
     if (!mesh) return;
     const visible = isSource(item.type) || item.available;
     const s = visible ? item.scale * (highlight ? 1.13 : 1) : 0.0001;
+    // Arbusto/fonte assentado na encosta: eixo Y na normal do solo
+    // (pedido do Thiago), bambu um pouco mais em pé que o arbusto.
+    // Item solto (galho/pedra/concha) fica deitado como estava.
+    const alignAmount = item.type === 'bambu' ? 0.55 : isSource(item.type) ? 0.85 : 0;
+    const baseQ = groundAlignQuaternion(item.x, item.z, alignAmount, item.rotation);
+    const swayQ = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(sway * 0.6, 0, sway),
+    );
+    const itemQ = baseQ.clone().multiply(swayQ);
     dummy.position.set(item.x + sway * 0.35, item.y - 0.03, item.z);
-    dummy.rotation.set(sway * 0.6, item.rotation, sway);
+    dummy.quaternion.copy(itemQ);
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
     mesh.setMatrixAt(item.index, dummy.matrix);
@@ -1048,28 +1066,27 @@ export class ResourceSystem {
     const portionMesh = this.portionMeshes.get(item.type);
     if (!portionMesh || !item.portionPresent) return;
     const n = PORTIONS[item.type]!;
-    const cos = Math.cos(item.rotation);
-    const sin = Math.sin(item.rotation);
     const grow = highlight ? 1.13 : 1;
+    const origin = new THREE.Vector3(item.x + sway * 0.35, item.y - 0.03, item.z);
     for (let b = 0; b < n; b++) {
       const present = item.portionPresent[b];
       if ((item.type === 'fruta' || item.type === 'fruta_dourada' || item.type === 'flor') && item.berries) {
-        const offset = item.berries[b];
-        dummy.position.set(
-          item.x + sway * 0.35 + (offset.x * cos + offset.z * sin) * item.scale,
-          item.y - 0.03 + offset.y * item.scale,
-          item.z + (-offset.x * sin + offset.z * cos) * item.scale,
+        const offset = item.berries[b].clone().multiplyScalar(item.scale).applyQuaternion(itemQ);
+        dummy.position.copy(origin).add(offset);
+        dummy.quaternion.copy(itemQ).multiply(
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), b),
         );
-        dummy.rotation.set(0, item.rotation + b, 0);
         dummy.scale.setScalar(present ? item.scale * grow : 0.0001);
       } else if ((item.type === 'fibra' || item.type === 'erva' || item.type === 'bambu') && item.blades) {
         const blade = item.blades[b];
-        dummy.position.set(
-          item.x + (blade.x * cos + blade.z * sin) * item.scale,
-          item.y - 0.03,
-          item.z + (-blade.x * sin + blade.z * cos) * item.scale,
+        const offset = new THREE.Vector3(blade.x, 0, blade.z)
+          .multiplyScalar(item.scale).applyQuaternion(itemQ);
+        dummy.position.set(item.x, item.y - 0.03, item.z).add(offset);
+        dummy.quaternion.copy(itemQ).multiply(
+          new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(blade.tiltX + sway * 0.8, 0, blade.tiltZ + sway),
+          ),
         );
-        dummy.rotation.set(blade.tiltX + sway * 0.8, item.rotation, blade.tiltZ + sway);
         const bs = present ? item.scale * grow : 0.0001;
         dummy.scale.set(bs, bs * blade.h, bs);
       } else {
@@ -2601,9 +2618,9 @@ export class ResourceSystem {
       }
     }
     this.handGroup.position.set(
-      this.handBase.x + bobX - swing * 0.05 - shellSip * this.handBase.x * 0.72,
-      this.handBase.y + bobY + swing * 0.07 - shellDip * 0.16 + shellSip * 0.24,
-      this.handBase.z - swing * 0.16 - shellDip * 0.1 + shellSip * 0.3,
+      this.handBase.x + bobX - swing * 0.03 - shellSip * this.handBase.x * 0.72,
+      this.handBase.y + bobY + swing * 0.035 - shellDip * 0.16 + shellSip * 0.24,
+      this.handBase.z - swing * 0.07 - shellDip * 0.1 + shellSip * 0.3,
     );
     // Aperto da empunhadura: no golpe (e ao levar a concha à boca)
     // a mão fecha de leve ao redor do cabo — escala sutil, sem
@@ -2614,11 +2631,15 @@ export class ResourceSystem {
       this.handScale * (1 - squeeze * 0.02),
       this.handScale * (1 + squeeze * 0.035),
     );
+    // Golpe contido: a amplitude antiga somada ao knife_hit jogava
+    // o braço e mostrava a parte de trás/corte do antebraço
+    // (observação do Thiago). O gesto vem da animação do modelo;
+    // o conjunto só acompanha de leve.
     this.handGroup.rotation.set(
-      0.18 - swing * 0.85 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
+      0.18 - swing * 0.32 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
         + shellDip * 0.55 - shellSip * 0.85,
-      -0.22 - swing * 0.25 + shellSip * 0.18,
-      this.handTiltZ - swing * 0.4 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
+      -0.22 - swing * 0.1 + shellSip * 0.18,
+      this.handTiltZ - swing * 0.16 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
         - shellSip * this.handTiltZ * 0.7,
     );
 
