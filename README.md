@@ -1,0 +1,218 @@
+# Da Ilha às Estrelas — Camada 3
+
+Ilha procedural determinística (seed fixa) em primeira pessoa, com oceano,
+céu de fim de tarde, vegetação instanciada, nado, coleta de recursos e —
+na Camada 3 — construção de itens compatíveis por experimento livre,
+ferramentas com componentes reaproveitáveis, fogueira/abrigo/mesa de
+trabalho colocáveis e pontos de exploração com livro de receitas
+escondido. O naufrágio é escalável e desmontável por componente. Fome, animais,
+combate, construção livre, barco navegável e espaço entram nas próximas
+camadas, uma de cada vez, após validação.
+
+## Como rodar
+
+```bash
+cd ~/workspace/da-ilha-as-estrelas
+npm install
+npm run dev
+```
+
+Build de produção:
+
+```bash
+npm run build
+npm run preview
+```
+
+## Controles
+
+- Desktop: clique para capturar o mouse (ou arraste para olhar), WASD/setas
+  movem, Shift corre, Espaço pula. Na água: vadear no raso, nadar no fundo
+  (Shift = nado rápido, Espaço sobe, Ctrl/C mergulha).
+- Celular: joystick virtual move, arrastar na tela olha, botões PULAR/CORRER
+  (nadando viram SUBIR/MERGULHAR), COLETAR contextual e USAR com
+  ferramenta equipada.
+- Coleta com MIRA PRECISA: mire de verdade no item a até 2,7 m — E
+  coleta no desktop, botão COLETAR no celular (só aparece com alvo bem
+  mirado). Tolerância diminuída: alcance 3,4 → 2,7 m; ângulo de mira
+  dot > 0,86 → > 0,94 (pedra do cenário 0,82 → 0,92); atalho de
+  proximidade 1,3 → 0,9 m; no celular, antes dist < 2,6 m com
+  dot > 0,15, agora dist < 1,7 m com dot > 0,55. Componente grande do
+  naufrágio usa o raio angular dele, com piso dot > 0,90. Arbusto de
+  fruta e tufo de fibra são fontes permanentes: colhe-se uma porção
+  por vez e as porções renascem devagar.
+- TODAS as pedras do cenário são coletáveis, por tamanho: pequena à mão;
+  média exige ferramenta de impacto equipada (machado, martelo ou
+  picareta); grande/matacão exige picareta. O prompt diz o que falta
+  ("Matacão — precisa de uma picareta"). Cada golpe rende 1 pedra, a
+  pedra encolhe (o colisor acompanha), só some ao esgotar e renasce
+  devagar (6–10 min) longe do jogador — fonte ≠ rendimento. Média e
+  grande COLIDEM conforme o tamanho atual (pequena não); o limiar
+  antigo de escala 1,0 deixava as médias de 0,8–1,0 sem colisor.
+  Média/grande também é PLATAFORMA: dá para pular sobre ela, pousar
+  e ficar em cima conforme a altura atual (encolhe com a coleta);
+  andar contra a lateral não teleporta para o topo. Copas das
+  árvores COLIDEM (esfera por árvore, some ao derrubar): no chão
+  passar sob a copa não é parede, pular/subir pedra para dentro
+  dela colide. Mato não atravessa pedra: grama, mato baixo, arbusto
+  e tufo que cairiam dentro de uma pedra nascem encostados na borda
+  dela (empurrão determinístico, sem mudar a seed do resto). Grama
+  tem 4 variantes de tufo (lâminas/altura/largura/inclinação e
+  escala largura×altura por tufo, tons por bioma — verde vivo no
+  baixo, fechado na mata, seco no alto) mais uma camada de MATO
+  BAIXO rasteiro abundante e uniforme cobrindo o chão; tudo
+  instanciado e MALEÁVEL: shader dobra as lâminas para longe do
+  jogador ao passar (uniform por quadro, custo zero de CPU).
+- Arbusto de fruta é um pouco difícil de atravessar: dentro dele a
+  velocidade cai a 42% no centro (tufo alto de fibra, 68%), com
+  transição suave na borda, folhas balançando ao passar e velocidade
+  restaurada ao sair — resistência, nunca parede. Vale andando e
+  correndo, PC e celular.
+- Mochila e construção: M/Tab ou toque no inventário. Selecione até 6
+  tipos de item com quantidades e CONSTRUIR — a compatibilidade é por
+  propriedades físicas (fio, impacto, cabo, amarra, combustível,
+  estrutura). Construção que falha NÃO dá dica do que falta: só
+  "Não deu certo.", sem consumir nada. Descoberta é por experimento
+  livre e pelo livro; descobertas vão para o diário.
+- Construção à mão é LIMITADA: à mão só o simples — corda, faca curta
+  de concha, adaga de pedra, fogueira simples, martelo (este pede
+  corda, recurso específico) e a própria mesa de trabalho (tábuas/
+  madeira + estrutura + amarra, colocável no chão). Machado e lança
+  pedem auxílio de corte (faca/adaga/machado presente ou equipada) OU
+  mesa de trabalho perto; picareta pede auxílio de impacto
+  (machado/martelo) ou mesa, e corda; abrigo pede corda e auxílio de
+  corte ou mesa. A mesa SUBSTITUI o requisito de auxílio (perto dela,
+  até 3,2 m, o complexo sai sem ferramenta de auxílio), mas o auxílio
+  continua dando resistência (cabo talhado etc.) e desgasta um pouco
+  ao ajudar. Sem requisito: recusa sem consumir e sem dica.
+- Resistência por auxílio/recurso específico: componente construído
+  com auxílio ou material específico nasce marcado — "cabo talhado",
+  "amarra de corda", "ponta de metal", "reforço de tábua" — e desgasta
+  mais devagar. A marca e o desgaste acompanham a parte ao desmontar
+  e reaproveitar.
+- Ferramentas: teclas 1–6 ou toque na barra equipam; USAR é clique
+  do mouse (pointer lock) ou E no desktop — dica e prompt dizem
+  "Clique ou E" — e botão USAR no celular. Mão e antebraço low poly
+  segurando a ferramenta no canto inferior direito (posição
+  calculada do frustum — visível no celular em pé e no PC), com
+  balanço ao andar e golpe ao usar: antebraço é segmento do cotovelo
+  ao pulso encostado na palma, conjunto rígido no golpe (nada de
+  braço ortogonal solto). O viewmodel renderiza sempre por cima do
+  mundo (transparente, renderOrder alto, sem profundidade/névoa):
+  água e nuvens não cobrem a mão/ferramenta, nem de longe. Machado corta árvore aos poucos
+  rendendo madeira (fica o toco, renasce devagar); adaga de pedra
+  colhe fonte melhor; faca curta de concha corta fonte/corda/vela com
+  a lâmina desgastando rápido (concha é cortante de baixa resistência
+  e NÃO faz adaga — adaga é só de pedra; sozinha, a concha é
+  recipiente: na água, encher vira "concha com água" e beber esvazia,
+  sem sistema de sede ainda); martelo quebra pedra média; picareta
+  quebra matacão; lança equipável e com golpe (caça é camada futura).
+- Desgaste é DO COMPONENTE: cada componente tem condição própria
+  (100% íntegro). Usar desgasta conforme o papel — fio/ponta e cabeça
+  mais, amarra no meio, cabo menos —, material melhor dura mais e
+  componente com marca de resistência dura mais ainda.
+- Integridade de SEIS componentes: item construído registra até 6
+  componentes (selecionar reforços extras — cunha, amarra extra,
+  reforço de tábua — entra como componente de verdade). A integridade
+  exibida (barra na barra de ferramentas e na mochila, com os
+  componentes e seus % listados) é calculada de todos eles:
+  integridade = Σ(peso do papel × quantidade × condição) /
+  Σ(peso do papel × quantidade), com pesos lâmina/cabeça 3, cabo 2,
+  amarra/reforço 1,5 e cunha 1. Não é mais só a parte mais gasta —
+  mas componente que chega a 0% continua quebrando só ele (vira resto
+  reaproveitável menor, ex.: pedra lascada a 12%) e os demais são
+  recuperados com aviso; abaixo de 25% num componente o jogo avisa.
+- Desmontar devolve cada componente COM o desgaste e a marca de
+  qualidade que tinha: parte gasta não empilha como nova, fica marcada
+  com a condição na mochila, e a construção consome as mais gastas
+  primeiro — o cabo talhado e gasto do machado vira cabo talhado e
+  gasto da adaga, nada volta novo. Corda trançada de fibra gasta
+  nasce gasta. Fogueira/abrigo ainda não têm desmontar/recuperar
+  nesta camada, então não ganharam sistema novo de desgaste.
+- Fogueira, abrigo e mesa de trabalho criados são colocáveis pelo
+  botão "Colocar aqui" (mesa tem colisão e dá para subir nela).
+- Exploração: naufrágio, cabana abandonada e caverna existem sempre;
+  o livro de receitas está escondido em um deles (sorteado pela seed,
+  nunca de cara) e nos outros há páginas soltas. O naufrágio é
+  ESCALÁVEL (rampa da popa até o convés, plataforma de verdade, laterais
+  que só colidem abaixo do convés) e DESMONTÁVEL POR COMPONENTE, cada
+  um com ferramenta específica equipada: tábuas do casco/convés, mastro,
+  barril e caixa com machado; cordas e vela (rende tecido) com adaga ou
+  faca curta; ferragens (metal) com martelo ou picareta. O prompt nomeia
+  componente e ferramenta. Cada componente perde peças/encolhe aos
+  poucos e some ao esgotar; colhido tudo, o naufrágio inteiro some —
+  recurso finito de mundo, NÃO renasce. Estado por componente persiste;
+  save antigo das pilhas migra descontando o já colhido. A CABANA
+  abandonada tem telhado de duas águas com a cumeeira no topo (águas
+  descendo para as laterais), é assentada sobre estacas acima do
+  terreno mais alto da pegada — sem soterrar, porta com 2,1 m livres
+  e degraus, interior entrável (mesa quebrada, toco de banco) — e
+  colisão completa: paredes fileira a fileira (topo acompanha o que
+  resta; parede baixa dá para pular por cima), vão da porta livre e
+  telhado inclinado como plataforma (pousa sobre ele sem atravessar;
+  de dentro, não teleporta para cima). A estrutura é EXTRAÍVEL por
+  componente com a ferramenta adequada: telhado (fibra), toras das
+  paredes, mesa e cerca (madeira) e piso (tábua) com machado;
+  ferragens (metal) com martelo ou picareta; amarras (corda) com
+  adaga ou faca curta. Cada componente perde peças aos poucos
+  (paredes de cima para baixo, piso da frente para o fundo), os
+  colisores acompanham, sem parede o telhado cede e desaba em vez de
+  flutuar, e extraído tudo a estrutura some — recurso finito, NÃO
+  renasce; a fogueira apagada fica como ruína. O livro/página que
+  estiver na cabana desce da mesa para o piso e para o chão conforme
+  a demolição, sempre coletável. Estado por componente persiste no
+  save (save anterior = cabana inteira). Tudo persiste
+  em localStorage, migrando saves anteriores sem apagar o inventário
+  (adaga de concha antiga vira faca curta, sem perda).
+- Livro físico: capa de couro, lombada, papel envelhecido manchado,
+  letra à mão e desenhos das construções; a folha VIRA sobre a lombada
+  (CSS 3D, frente e verso, sombra na virada), duas páginas em tela
+  larga e uma no celular em pé. Vira com setas ‹ ›, toque nas bordas,
+  ←/→ ou ARRASTANDO: a folha gira acompanhando o dedo/mouse e, ao
+  soltar, completa a virada (passou de 35% ou deslize rápido) ou
+  volta assentando. O livro aparece FECHADO e arrastar gira o
+  objeto inteiro em 3D (capa, lombada, bloco de páginas e verso);
+  abrir é só pelo botão "Abrir o livro" — aberto, arrastar volta a
+  virar a página. "Fechar o livro"/Esc volta ao fechado girável e
+  "Guardar o livro" sai; lembra a página onde parou.
+  Página solta é folha única rasgada que gira arrastando em torno do
+  EIXO VERTICAL CENTRAL dela, apenas girando no lugar (sem virada
+  sobre a borda saindo da posição), nos dois sentidos; ao soltar,
+  assenta na face mais próxima. O VERSO tem conteúdo próprio e
+  legível por ponto — mapa torto da costa no naufrágio, contas e
+  riscos na cabana, pegadas na caverna — nunca a frente espelhada.
+  Recuperada, ela volta colada no livro com fita. Páginas rasgadas
+  faltam de verdade.
+
+Nuvens volumétricas de lóbulos low poly derivam com o vento, nascem e
+reciclam só além da névoa, fundem-se ao se encostar e dispersam com o
+cisalhamento/rajadas.
+
+## Estrutura
+
+- `src/config.ts` — seed e parâmetros centrais.
+- `src/noise.ts` — RNG e ruído determinísticos.
+- `src/island.ts` — altura do terreno, malha facetada, vegetação
+  instanciada, árvores derrubáveis (toco/renascimento) e pedras do
+  cenário coletáveis por tamanho (encolhem, colisor acompanha).
+- `src/sky.ts` — céu, oceano, nuvens e luz.
+- `src/player.ts` — jogador em primeira pessoa (desktop + touch).
+- `src/items.ts` — lógica pura de itens/construção/componentes/livro
+  (testável): experimento livre, auxílio, resistência e integridade.
+- `src/book.ts` — livro físico: páginas, navegação pura testável e
+  vista com virada de folha em CSS 3D (sem biblioteca externa).
+  Regra da cadeia 3D: nenhum `filter`/`opacity`/`backdrop-filter`
+  em `#book`, `#book-object` ou `.book-sheet` (nem inline via JS) —
+  são propriedades de agrupamento, forçam `transform-style: flat`
+  e quebram o `backface-visibility`, fazendo o verso da folha
+  mostrar a frente espelhada (defeito da v8). Sombra em
+  `box-shadow` das peças; escurecimento do giro em overlay nas
+  faces via variável `--sheet-shade`.
+- `src/exploration.ts` — naufrágio e cabana escaláveis/desmontáveis
+  por componente (plataformas, colisores dinâmicos), caverna, livro
+  e páginas.
+- `src/resources.ts` — coleta (incl. pedras do cenário), inventário,
+  construção (UI), ferramentas,
+  colocáveis, HUD e persistência.
+- `src/geometry.ts` — mescla de geometrias simples.
+- `src/main.ts` — montagem da cena e laço principal.

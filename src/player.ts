@@ -1,0 +1,463 @@
+import * as THREE from 'three';
+import { CONFIG } from './config';
+import { clamp, lerp, smoothstep } from './noise';
+import { colliderRadiusAt, groundHeight, type CircleCollider } from './island';
+
+/** Raio do corpo do jogador para colisão com troncos/pedras grandes. */
+const PLAYER_RADIUS = 0.35;
+
+/**
+ * Jogador em primeira pessoa da Camada 1.
+ * Desktop: WASD/setas, Shift corre, Espaço pula, mouse olha
+ * (pointer lock ao clicar; arrastar também funciona).
+ * Celular: joystick virtual move, arrastar na tela olha, botões pulam/correm.
+ * Colisão com a altura do terreno e push-out circular contra troncos e
+ * pedras grandes.
+ *
+ * Água (nível do mar = y 0): vadear no raso desacelerando; em água funda,
+ * nado na superfície com balanço de onda, Espaço sobe e Ctrl/C mergulha
+ * (olhar para baixo e avançar também desce); no celular os botões viram
+ * SUBIR/MERGULHAR enquanto nada. Sem oxigênio/stamina nesta camada.
+ * Mar aberto tem corrente suave empurrando de volta.
+ */
+export class Player {
+  readonly position = new THREE.Vector3();
+  private yaw = Math.PI; // olhando para -Z (centro da ilha a partir da praia sul)
+  private pitch = -0.04;
+  private velocityY = 0;
+  private grounded = true;
+
+  private keys = new Set<string>();
+  private joyVector = { x: 0, y: 0 };
+  private touchRun = false;
+  private jumpQueued = false;
+  private interacted = false;
+  onFirstInteract: (() => void) | null = null;
+
+  /** Modo de locomoção atual; 'swim' troca controles e botões. */
+  private mode: 'land' | 'swim' = 'land';
+  /** Velocidade vertical suavizada do nado (subir/mergulhar/boiar). */
+  private swimVelocityY = 0;
+  private bobPhase = 0;
+  /** 0 = câmera fora d'água, 1 = submersa (suavizado, para névoa/cor). */
+  submersion = 0;
+  /** Saindo do nado para a praia: sobe o olho suavemente até o chão. */
+  private exitBlend = false;
+  private touchUp = false;
+  private touchDown = false;
+  private btnJump: HTMLElement | null = null;
+  private btnRun: HTMLElement | null = null;
+
+  get swimming(): boolean {
+    return this.mode === 'swim';
+  }
+
+  constructor(
+    private camera: THREE.PerspectiveCamera,
+    private canvas: HTMLElement,
+    private colliders: readonly CircleCollider[] = [],
+    /** Plataformas (convés do naufrágio, mesa): altura de apoio em
+     *  (x,z) para pés em feetY, ou null. */
+    private platformHeightAt: ((x: number, z: number, feetY: number) => number | null) | null = null,
+    /** Colisores que mudam com o mundo (naufrágio colhido, mesas). */
+    private dynamicColliders: (() => CircleCollider[]) | null = null,
+    /** Resistência de arbusto/tufo: fator de velocidade em (x,z,pés). */
+    private brushSlowFactorAt: ((x: number, z: number, feetY: number) => number) | null = null,
+  ) {
+    const { spawn, eyeHeight } = CONFIG.player;
+    this.position.set(spawn.x, groundHeight(spawn.x, spawn.z) + eyeHeight, spawn.z);
+    this.yaw = 0; // câmera olha para -Z por padrão: da praia sul para a ilha
+    this.bindKeyboard();
+    this.bindMouse();
+    this.bindTouch();
+    this.applyCamera();
+  }
+
+  private markInteracted(): void {
+    if (!this.interacted) {
+      this.interacted = true;
+      this.onFirstInteract?.();
+    }
+  }
+
+  private bindKeyboard(): void {
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        this.jumpQueued = true;
+        e.preventDefault();
+      }
+      this.keys.add(e.code);
+      this.markInteracted();
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => this.keys.clear());
+  }
+
+  private look(dx: number, dy: number): void {
+    this.yaw -= dx * 0.0023;
+    this.pitch = clamp(this.pitch - dy * 0.0023, -1.45, 1.45);
+  }
+
+  private bindMouse(): void {
+    this.canvas.addEventListener('click', () => {
+      this.markInteracted();
+      if (!document.body.classList.contains('touch') && document.pointerLockElement !== this.canvas) {
+        this.canvas.requestPointerLock?.();
+      }
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (document.pointerLockElement === this.canvas) {
+        this.look(e.movementX, e.movementY);
+      }
+    });
+
+    // Arrastar para olhar (funciona sem pointer lock).
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging || document.pointerLockElement === this.canvas) return;
+      this.look(e.clientX - lastX, e.clientY - lastY);
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener('pointerup', () => {
+      dragging = false;
+    });
+  }
+
+  private bindTouch(): void {
+    if (window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window) {
+      document.body.classList.add('touch');
+    }
+
+    const joystick = document.getElementById('joystick');
+    const knob = document.getElementById('joystick-knob');
+    const btnJump = document.getElementById('btn-jump');
+    const btnRun = document.getElementById('btn-run');
+    if (!joystick || !knob || !btnJump || !btnRun) return;
+    this.btnJump = btnJump;
+    this.btnRun = btnRun;
+
+    let joyTouchId: number | null = null;
+    const joyCenter = () => {
+      const r = joystick.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, radius: r.width / 2 };
+    };
+
+    joystick.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.markInteracted();
+      joyTouchId = e.changedTouches[0].identifier;
+    }, { passive: false });
+
+    // Olhar: arrastar fora do joystick e dos botões.
+    let lookTouchId: number | null = null;
+    let lookLast = { x: 0, y: 0 };
+    this.canvas.addEventListener('touchstart', (e) => {
+      for (const t of Array.from(e.changedTouches)) {
+        if (lookTouchId === null) {
+          lookTouchId = t.identifier;
+          lookLast = { x: t.clientX, y: t.clientY };
+          this.markInteracted();
+        }
+      }
+    }, { passive: true });
+
+    window.addEventListener('touchmove', (e) => {
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier === joyTouchId) {
+          const c = joyCenter();
+          let dx = (t.clientX - c.x) / c.radius;
+          let dy = (t.clientY - c.y) / c.radius;
+          const len = Math.hypot(dx, dy);
+          if (len > 1) {
+            dx /= len;
+            dy /= len;
+          }
+          this.joyVector = { x: dx, y: dy };
+          knob.style.transform = `translate(calc(-50% + ${dx * 34}px), calc(-50% + ${dy * 34}px))`;
+        } else if (t.identifier === lookTouchId) {
+          this.look((t.clientX - lookLast.x) * 1.6, (t.clientY - lookLast.y) * 1.6);
+          lookLast = { x: t.clientX, y: t.clientY };
+        }
+      }
+    }, { passive: true });
+
+    const endTouch = (e: TouchEvent) => {
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier === joyTouchId) {
+          joyTouchId = null;
+          this.joyVector = { x: 0, y: 0 };
+          knob.style.transform = 'translate(-50%, -50%)';
+        }
+        if (t.identifier === lookTouchId) lookTouchId = null;
+      }
+    };
+    window.addEventListener('touchend', endTouch);
+    window.addEventListener('touchcancel', endTouch);
+
+    // Botões com função dupla: em terra PULAR/CORRER; nadando, segurar
+    // SUBIR/MERGULHAR. Os rótulos trocam em setMode().
+    btnJump.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      if (this.swimming) this.touchUp = true;
+      else this.jumpQueued = true;
+      btnJump.classList.add('active');
+      this.markInteracted();
+    }, { passive: false });
+    const endJump = () => {
+      this.touchUp = false;
+      btnJump.classList.remove('active');
+    };
+    btnJump.addEventListener('touchend', endJump);
+    btnJump.addEventListener('touchcancel', endJump);
+
+    btnRun.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      if (this.swimming) {
+        this.touchDown = true;
+        btnRun.classList.add('active');
+      } else {
+        this.touchRun = !this.touchRun;
+        btnRun.classList.toggle('active', this.touchRun);
+      }
+      this.markInteracted();
+    }, { passive: false });
+    const endRun = () => {
+      if (this.swimming) {
+        this.touchDown = false;
+        btnRun.classList.remove('active');
+      }
+    };
+    btnRun.addEventListener('touchend', endRun);
+    btnRun.addEventListener('touchcancel', endRun);
+  }
+
+  /**
+   * Push-out circular no plano XZ contra troncos e pedras grandes.
+   * Projetar para fora do círculo preserva o movimento tangencial,
+   * então o jogador desliza ao redor em vez de travar.
+   */
+  private resolveCollisions(): void {
+    const feetY = this.position.y - CONFIG.player.eyeHeight;
+    const all = this.dynamicColliders
+      ? [...this.colliders, ...this.dynamicColliders()]
+      : this.colliders;
+    for (const c of all) {
+      // Parede com topo (casco/mesa/pedra): em cima da plataforma
+      // não empurra — dá para pousar e ficar sobre a pedra.
+      if (c.topY !== undefined && feetY >= c.topY - 0.02) continue;
+      // Copa esférica: raio efetivo conforme a altura do tronco do
+      // corpo (não a cabeça — passar sob a copa roçando não é parede;
+      // pular/subir pedra para dentro dela colide).
+      const radius = colliderRadiusAt(c, feetY, 1.15);
+      if (radius <= 0) continue;
+      const dx = this.position.x - c.x;
+      const dz = this.position.z - c.z;
+      const minDist = radius + PLAYER_RADIUS;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= minDist * minDist) continue;
+      const dist = Math.sqrt(distSq);
+      if (dist < 1e-6) {
+        this.position.x = c.x + minDist;
+        continue;
+      }
+      this.position.x = c.x + (dx / dist) * minDist;
+      this.position.z = c.z + (dz / dist) * minDist;
+    }
+  }
+
+  /** Troca de modo: rótulos dos botões mobile acompanham a função. */
+  private setMode(mode: 'land' | 'swim'): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.touchUp = false;
+    this.touchDown = false;
+    if (this.btnJump) this.btnJump.textContent = mode === 'swim' ? 'SUBIR' : 'PULAR';
+    if (this.btnRun) {
+      this.btnRun.textContent = mode === 'swim' ? 'MERGULHAR' : 'CORRER';
+      this.btnRun.classList.toggle('active', mode === 'land' && this.touchRun);
+    }
+    if (mode === 'swim') {
+      this.grounded = false;
+      this.velocityY = 0;
+      this.swimVelocityY = 0;
+      this.exitBlend = false;
+    }
+  }
+
+  update(dt: number): void {
+    const cfg = CONFIG.player;
+    const ground = groundHeight(this.position.x, this.position.z);
+    const depth = -ground; // nível do mar = 0
+
+    // Transições de modo. Entrar no nado exige água funda e olho já baixo
+    // (pulando de uma pedra, cai na água primeiro). Sair é pela rampa:
+    // quando o fundo sobe, volta a vadear/andando sem salto de câmera.
+    if (this.mode === 'land' && depth > cfg.swimDepth && this.position.y <= cfg.swimEyeHeight + 0.3) {
+      this.setMode('swim');
+    } else if (this.mode === 'swim' && depth < cfg.swimDepth - 0.25) {
+      this.setMode('land');
+      this.exitBlend = true;
+      this.grounded = true;
+      this.velocityY = 0;
+    }
+
+    // Vetor de movimento desejado (teclado + joystick).
+    let inputX = 0;
+    let inputZ = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inputZ -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inputZ += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inputX -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inputX += 1;
+    inputX += this.joyVector.x;
+    inputZ += this.joyVector.y;
+
+    const inputLen = Math.hypot(inputX, inputZ);
+    const joyLen = Math.hypot(this.joyVector.x, this.joyVector.y);
+    const running = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchRun;
+
+    let speed: number;
+    if (this.mode === 'swim') {
+      // Correr vira nado rápido; no celular, joystick no talo também.
+      speed = running || joyLen > 0.95 ? cfg.swimFastSpeed : cfg.swimSpeed;
+    } else if (depth > 0) {
+      // Vadear: a água segura o corpo, mais fundo = mais lento.
+      const wadeFactor = lerp(1, 0.45, clamp(depth / cfg.swimDepth, 0, 1));
+      speed = (running ? cfg.runSpeed : cfg.walkSpeed) * wadeFactor;
+    } else {
+      speed = running ? cfg.runSpeed : cfg.walkSpeed;
+    }
+    // Arbusto/tufo: atravessar é um pouco difícil — resistência que
+    // desacelera andando e correndo, sem bloquear nem prender; sair
+    // restaura a velocidade (o fator volta a 1 fora da zona).
+    if (this.mode === 'land' && this.brushSlowFactorAt) {
+      speed *= this.brushSlowFactorAt(
+        this.position.x,
+        this.position.z,
+        this.position.y - cfg.eyeHeight,
+      );
+    }
+
+    if (inputLen > 0.01) {
+      const nx = inputX / Math.max(1, inputLen);
+      const nz = inputZ / Math.max(1, inputLen);
+      const sin = Math.sin(this.yaw);
+      const cos = Math.cos(this.yaw);
+      // Frente da câmera no plano XZ (yaw = 0 olha para -Z).
+      this.position.x += (nx * cos + nz * sin) * speed * dt;
+      this.position.z += (-nx * sin + nz * cos) * speed * dt;
+    }
+
+    // Corrente do mar aberto: empurra de volta suavemente, sem parede seca.
+    const distFromCenter = Math.hypot(this.position.x, this.position.z);
+    if (distFromCenter > cfg.seaCurrentRadius) {
+      const push = Math.min((distFromCenter - cfg.seaCurrentRadius) * 0.45, 3.2);
+      this.position.x -= (this.position.x / distFromCenter) * push * dt;
+      this.position.z -= (this.position.z / distFromCenter) * push * dt;
+      if (distFromCenter > cfg.seaLimitRadius) {
+        const s = cfg.seaLimitRadius / distFromCenter;
+        this.position.x *= s;
+        this.position.z *= s;
+      }
+    }
+
+    this.resolveCollisions();
+
+    const newGround = groundHeight(this.position.x, this.position.z);
+    // Apoio: terreno ou plataforma (convés/rampa/mesa) alcançável.
+    const feetY = this.position.y - cfg.eyeHeight;
+    const platform = this.platformHeightAt?.(this.position.x, this.position.z, feetY) ?? null;
+    const support = platform !== null ? Math.max(newGround, platform) : newGround;
+    const floorY = support + cfg.eyeHeight;
+
+    if (this.mode === 'swim') {
+      this.jumpQueued = false;
+      // Vertical do nado: Espaço/SUBIR sobe, Ctrl/C/MERGULHAR desce,
+      // olhar para baixo (ou para cima) e avançar também mergulha/sobe.
+      let targetVy = 0;
+      if (this.keys.has('Space') || this.touchUp) targetVy += cfg.diveSpeed;
+      if (this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyC') || this.touchDown) {
+        targetVy -= cfg.diveSpeed;
+      }
+      const forwardInput = clamp(-inputZ, -1, 1);
+      if (forwardInput > 0.1 && (this.position.y < cfg.swimEyeHeight + 0.05 || this.pitch < -0.12)) {
+        targetVy += Math.sin(this.pitch) * speed * forwardInput;
+      }
+      // Boiar: sem comando, o corpo volta devagar para a superfície.
+      if (targetVy === 0 && this.position.y < cfg.swimEyeHeight) {
+        targetVy = Math.min((cfg.swimEyeHeight - this.position.y) * 1.6, 0.9);
+      }
+      this.swimVelocityY = lerp(this.swimVelocityY, targetVy, 1 - Math.exp(-6 * dt));
+      this.position.y += this.swimVelocityY * dt;
+      // Teto = superfície (olho a swimEyeHeight); piso = fundo do mar.
+      this.position.y = clamp(this.position.y, newGround + 0.45, cfg.swimEyeHeight);
+      this.bobPhase += dt * (inputLen > 0.1 ? 2.4 : 1.3);
+    } else {
+      // Gravidade, pulo e chão (terra e vau). No vau raso ainda dá para pular.
+      if (this.jumpQueued && this.grounded) {
+        this.velocityY = cfg.jumpSpeed;
+        this.grounded = false;
+        this.exitBlend = false;
+      }
+      this.jumpQueued = false;
+
+      this.velocityY -= cfg.gravity * dt;
+      this.position.y += this.velocityY * dt;
+      if (this.position.y <= floorY) {
+        if (this.exitBlend && floorY - this.position.y > 0.02) {
+          // Saindo do nado pela praia: o olho sobe suave até a altura normal.
+          this.position.y = lerp(this.position.y, floorY, 1 - Math.exp(-5 * dt));
+        } else {
+          this.position.y = floorY;
+          this.exitBlend = false;
+        }
+        this.velocityY = 0;
+        this.grounded = true;
+      } else {
+        // Subindo rampa: acompanha o chão sem flutuar nem afundar.
+        if (this.grounded && this.position.y < floorY + 0.6) {
+          this.position.y = floorY;
+          this.velocityY = 0;
+        } else if (this.position.y > floorY + 0.05) {
+          this.grounded = false;
+        }
+      }
+      // Caindo em água funda: a superfície segura o olho e o nado assume
+      // na próxima transição (posição já está na altura de nadar).
+      if (!this.grounded && -newGround > cfg.swimDepth && this.position.y < cfg.swimEyeHeight) {
+        this.position.y = cfg.swimEyeHeight;
+        this.velocityY = 0;
+      }
+    }
+
+    // Submersão suavizada para névoa/cor debaixo d'água.
+    const subTarget = smoothstep(0.08, -0.3, this.position.y);
+    this.submersion = lerp(this.submersion, subTarget, 1 - Math.exp(-8 * dt));
+
+    this.applyCamera();
+  }
+
+  private applyCamera(): void {
+    this.camera.position.copy(this.position);
+    let roll = 0;
+    if (this.mode === 'swim' && this.submersion < 0.6) {
+      // Balanço leve de onda na superfície (some ao submergir).
+      const amp = 0.055 * (1 - this.submersion / 0.6);
+      this.camera.position.y += Math.sin(this.bobPhase) * amp;
+      roll = Math.sin(this.bobPhase * 0.7) * 0.012;
+    }
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.yaw;
+    this.camera.rotation.x = this.pitch;
+    this.camera.rotation.z = roll;
+  }
+}

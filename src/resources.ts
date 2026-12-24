@@ -1,0 +1,2361 @@
+import * as THREE from 'three';
+import { CONFIG } from './config';
+import { BookView, buildBookPages, buildLoosePage } from './book';
+import {
+  Exploration, cabinSpec, fullCabinComponents, fullWreckComponents,
+  migrateLegacyWreck, wreckSpec,
+  type CabinComponentId, type Interactable, type WreckComponentId, type WreckResource,
+} from './exploration';
+import { mergeGeometries } from './geometry';
+import {
+  brushSlowFactorAt, pushOutOfRocks, rockClass, rockTopHeight, rockVisualScale,
+  rockYield, terrainHeight, terrainSlope,
+  type CircleCollider, type RockSpot, type SlowZone, type Vegetation,
+} from './island';
+import {
+  BOOK_RECIPES, ITEM_IDS, ITEM_META, MAX_COMPONENTS, PAGE_RECIPES, RECIPE_TEXT, TOOL_META,
+  allocateConsumption, assignPartConditions, breakTool, disassemble,
+  emptyInventory, evaluateConstruction, migrateCrafted, migrateLoose,
+  CONSTRUCTION_FAIL_MESSAGE, drinkShell, fillShell, returnPart, toolIntegrity, totalAvailable, weakestPartCondition, wearToolParts,
+  type BookSpot, type ConstructionSelection, type CraftedItem, type Inventory,
+  type ItemId, type LoosePart, type ToolKind,
+} from './items';
+import { lerp, makeRng } from './noise';
+
+/**
+ * Camada 2: coleta de recursos + inventário base.
+ * Cinco recursos determinísticos pela seed, coerentes com o bioma:
+ * galhos na mata, pedras em encostas/praia, fibra em tufos altos,
+ * frutas em arbustos e conchas na faixa de praia.
+ * Coletar esconde a instância, sobe o contador e agenda respawn lento
+ * que só acontece longe do jogador. Inventário e coletados persistem
+ * em localStorage. Sem crafting/ferramentas/fome — camadas futuras.
+ * Fonte ≠ rendimento: arbusto de fruta e tufo de fibra são fontes
+ * permanentes — colher tira uma porção por vez (frutinha/lâmina,
+ * quantidade limitada) e as porções renascem devagar; esvaziada, a
+ * fonte fica no mundo sem prompt. Itens soltos (galho, pedra, concha)
+ * somem ao coletar.
+ *
+ * Camada 3: construção de itens compatíveis por experimento livre (lógica
+ * pura em items.ts), ferramentas com partes reaproveitáveis, fogueira/
+ * abrigo colocáveis e pontos de exploração com livro escondido
+ * (exploration.ts). Este sistema continua dono de inventário, mira,
+ * HUD e persistência — tudo num save só, migrando o da Camada 2.
+ */
+
+export type ResourceType = 'galho' | 'pedra' | 'fibra' | 'fruta' | 'concha';
+
+const TYPES: ResourceType[] = ['galho', 'pedra', 'fibra', 'fruta', 'concha'];
+
+const META: Record<ResourceType, { label: string; plural: string; icon: string }> = {
+  galho: { label: 'Galho', plural: 'Galhos', icon: '🪵' },
+  pedra: { label: 'Pedra', plural: 'Pedras', icon: '🪨' },
+  fibra: { label: 'Fibra', plural: 'Fibras', icon: '🌿' },
+  fruta: { label: 'Fruta', plural: 'Frutas', icon: '🍎' },
+  concha: { label: 'Concha', plural: 'Conchas', icon: '🐚' },
+};
+
+const SAVE_KEY = 'da-ilha-as-estrelas-camada3-v1';
+const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
+/** Distância mínima do jogador para um recurso reaparecer. */
+const RESPAWN_MIN_PLAYER_DIST = 25;
+
+/** Porções por fonte: quantidade limitada, colhe uma a uma. */
+const PORTIONS: Partial<Record<ResourceType, number>> = { fruta: 9, fibra: 6 };
+
+/** Fonte permanente (arbusto/tufo) em vez de item solto que some. */
+function isSource(type: ResourceType): boolean {
+  return PORTIONS[type] !== undefined;
+}
+
+interface ResourceItem {
+  id: string;
+  type: ResourceType;
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotation: number;
+  tint: number;
+  /**
+   * Coletável agora. Item solto: está no mundo. Fonte: tem porção
+   * (a fonte em si é permanente e nunca some).
+   */
+  available: boolean;
+  /** Epoch ms em que pode reaparecer (0 = disponível; não vale p/ fonte). */
+  respawnAt: number;
+  /** Deslocamentos das frutinhas (só fruta), relativos ao arbusto. */
+  berries?: THREE.Vector3[];
+  /** Lâminas do tufo (só fibra): posição/inclinação de cada porção. */
+  blades?: Array<{ x: number; z: number; tiltX: number; tiltZ: number; h: number }>;
+  /** Quais porções estão na fonte (só fruta/fibra). */
+  portionPresent?: boolean[];
+  /** Epoch ms em que cada porção ausente pode renascer (só fruta/fibra). */
+  portionRespawnAt?: number[];
+}
+
+interface SaveData {
+  inventory: Partial<Record<ItemId, number>>;
+  collected: Record<string, number>;
+  /** Estado das fontes não cheias: máscara de porções + renascimento. */
+  sources?: Record<string, { mask: number; at: number[] }>;
+  /** Camada 3. */
+  crafted?: CraftedItem[];
+  /** Partes gastas soltas, com condição própria (não empilham como novas). */
+  looseParts?: LoosePart[];
+  discoveries?: string[];
+  equippedId?: string | null;
+  bookTaken?: boolean;
+  pagesTaken?: BookSpot[];
+  /** Página do livro onde o jogador parou de ler. */
+  bookPage?: number;
+  /** Legado: pilhas do naufrágio (migra para componentes). */
+  wreck?: Record<WreckResource, number>;
+  wreckComponents?: Partial<Record<WreckComponentId, number>>;
+  cabinComponents?: Partial<Record<CabinComponentId, number>>;
+  placed?: Array<{ kind: 'fogueira' | 'abrigo' | 'mesa'; x: number; y: number; z: number; rot: number }>;
+  trees?: Record<string, { hits: number; felledUntil: number }>;
+  /** Pedras do cenário já coletadas: resto e renascimento por índice. */
+  rocks?: Record<string, { remaining: number; respawnAt: number }>;
+}
+
+const dummy = new THREE.Object3D();
+const tmpColor = new THREE.Color();
+const tmpVec = new THREE.Vector3();
+const tmpDir = new THREE.Vector3();
+
+const BASE_TYPES: ResourceType[] = TYPES;
+
+/** Aplica rotação/escala/posição a uma geometria e devolve a mesma. */
+function place(
+  geo: THREE.BufferGeometry,
+  x: number,
+  y: number,
+  z: number,
+  euler: [number, number, number] = [0, 0, 0],
+  scale: [number, number, number] = [1, 1, 1],
+): THREE.BufferGeometry {
+  const m = new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(...euler)),
+    new THREE.Vector3(...scale),
+  );
+  geo.applyMatrix4(m);
+  return geo;
+}
+
+/**
+ * Conchas em leque (vieira) paramétricas: dobradiça atrás, abertura em
+ * leque com sulcos radiais de verdade na geometria — o raio e a altura
+ * ondulam com o ângulo, e a cor de vértice escurece nos sulcos. Lê como
+ * concha de longe, não como pedra. Três tamanhos/orientações mesclados.
+ */
+function buildShellsGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const cream = new THREE.Color(0xfff1dd);
+  const pink = new THREE.Color(0xf2a7b8);
+  const groove = new THREE.Color(0xc97f92);
+  const tmp = new THREE.Color();
+
+  const addShell = (
+    cx: number, cz: number, rotY: number, tilt: number, radius: number,
+  ): void => {
+    const ANG = 16;
+    const RAD = 5;
+    const SPREAD = 1.25; // meia-abertura do leque (rad)
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    // Ponto da superfície: a = ângulo no leque, t = 0 (dobradiça) .. 1 (borda).
+    const point = (a: number, t: number, underside: boolean): [number, number, number] => {
+      const ridge = Math.cos((a / SPREAD) * Math.PI * 7); // 7 sulcos radiais
+      const r = radius * t * (1 + 0.045 * ridge * t); // borda ondulada
+      const lx = Math.sin(a) * r;
+      const lz = Math.cos(a) * r;
+      // Cúpula suave + relevo dos sulcos crescendo para a borda.
+      let y = Math.sin(t * Math.PI * 0.82) * radius * 0.34 + ridge * 0.035 * radius * t;
+      if (underside) y -= 0.028;
+      // Inclina a concha (borda para cima) e gira/posiciona no grupo.
+      const ty = y + lz * tilt;
+      return [cx + lx * cosR + lz * sinR, ty, cz - lx * sinR + lz * cosR];
+    };
+    const colorAt = (a: number, t: number, underside: boolean): THREE.Color => {
+      const ridge = Math.cos((a / SPREAD) * Math.PI * 7);
+      tmp.copy(cream).lerp(pink, 0.25 + t * 0.55);
+      if (ridge < 0) tmp.lerp(groove, -ridge * 0.55 * t); // sulco mais escuro
+      if (underside) tmp.lerp(cream, 0.5);
+      return tmp;
+    };
+    const tri = (
+      p1: [number, number, number], p2: [number, number, number], p3: [number, number, number],
+      c1: THREE.Color, c2: THREE.Color, c3: THREE.Color,
+    ): void => {
+      positions.push(...p1, ...p2, ...p3);
+      colors.push(c1.r, c1.g, c1.b, c2.r, c2.g, c2.b, c3.r, c3.g, c3.b);
+    };
+    for (const underside of [false, true]) {
+      for (let i = 0; i < ANG; i++) {
+        const a0 = -SPREAD + (i / ANG) * SPREAD * 2;
+        const a1 = -SPREAD + ((i + 1) / ANG) * SPREAD * 2;
+        for (let j = 0; j < RAD; j++) {
+          const t0 = j / RAD;
+          const t1 = (j + 1) / RAD;
+          const p00 = point(a0, t0, underside);
+          const p10 = point(a1, t0, underside);
+          const p01 = point(a0, t1, underside);
+          const p11 = point(a1, t1, underside);
+          const c00 = colorAt(a0, t0, underside).clone();
+          const c10 = colorAt(a1, t0, underside).clone();
+          const c01 = colorAt(a0, t1, underside).clone();
+          const c11 = colorAt(a1, t1, underside).clone();
+          if (!underside) {
+            tri(p00, p01, p11, c00, c01, c11);
+            tri(p00, p11, p10, c00, c11, c10);
+          } else {
+            tri(p00, p11, p01, c00, c11, c01);
+            tri(p00, p10, p11, c00, c10, c11);
+          }
+        }
+      }
+    }
+  };
+
+  addShell(0, -0.18, 0.35, 0.1, 0.5);
+  addShell(0.42, 0.16, 2.3, 0.16, 0.38);
+  addShell(-0.4, 0.2, 4.1, 0.06, 0.34);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((positions.length / 3) * 2), 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Geometria principal de cada recurso (origem no chão, low poly). */
+function buildGeometry(type: ResourceType): THREE.BufferGeometry {
+  switch (type) {
+    case 'galho': {
+      // Galho caído: tronco fino deitado + dois gravetos saindo dele.
+      const main = place(new THREE.CylinderGeometry(0.06, 0.095, 1.55, 6), 0, 0.09, 0, [0, 0, Math.PI / 2]);
+      const twigA = place(new THREE.CylinderGeometry(0.028, 0.045, 0.7, 5), 0.34, 0.2, 0.18, [0.9, 0, 1.05]);
+      const twigB = place(new THREE.CylinderGeometry(0.024, 0.04, 0.58, 5), -0.36, 0.18, -0.15, [-0.8, 0, 2.0]);
+      return mergeGeometries([main, twigA, twigB]);
+    }
+    case 'pedra': {
+      // Três pedras pequenas agrupadas — lê como "pedra coletável".
+      const a = place(new THREE.DodecahedronGeometry(0.3, 0), 0, 0.16, 0, [0.4, 0.7, 0.2], [1, 0.75, 1]);
+      const b = place(new THREE.DodecahedronGeometry(0.2, 0), 0.34, 0.1, 0.16, [0.2, 1.9, 0.5], [1, 0.8, 1]);
+      const c = place(new THREE.DodecahedronGeometry(0.16, 0), -0.3, 0.08, 0.2, [0.7, 0.3, 0.1], [1, 0.7, 1]);
+      return mergeGeometries([a, b, c]);
+    }
+    case 'fibra': {
+      // Base baixa permanente do tufo (fica mesmo esvaziado); as lâminas
+      // altas coletáveis são outro InstancedMesh, uma por porção.
+      const stubs: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 7; i++) {
+        const angle = (i / 7) * Math.PI * 2 + 0.25;
+        const tilt = 0.3 + (i % 3) * 0.12;
+        stubs.push(
+          place(
+            new THREE.ConeGeometry(0.09, 0.42, 4),
+            Math.cos(angle) * 0.17,
+            0.18,
+            Math.sin(angle) * 0.17,
+            [Math.sin(angle) * tilt, 0, -Math.cos(angle) * tilt],
+          ),
+        );
+      }
+      return mergeGeometries(stubs);
+    }
+    case 'fruta': {
+      // Arbusto redondo achatado; as frutinhas são outro InstancedMesh.
+      const bush = new THREE.IcosahedronGeometry(0.78, 0);
+      bush.scale(1, 0.72, 1);
+      bush.translate(0, 0.52, 0);
+      return bush;
+    }
+    case 'concha':
+      return buildShellsGeometry();
+  }
+}
+
+function buildMaterial(type: ResourceType): THREE.MeshStandardMaterial {
+  const base = { flatShading: true, roughness: 1 };
+  switch (type) {
+    case 'galho':
+      return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
+    case 'pedra':
+      return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
+    case 'fibra':
+      return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
+    case 'fruta':
+      return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
+    case 'concha':
+      // Cor perolada/rosada nos vértices (sulcos escuros) + leve emissivo
+      // rosado para destacar na areia clara, distinta da pedra cinzenta.
+      return new THREE.MeshStandardMaterial({
+        ...base,
+        color: 0xffffff,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        emissive: 0x5a2e36,
+        emissiveIntensity: 0.32,
+      });
+  }
+}
+
+function instanceColor(type: ResourceType, tint: number): THREE.Color {
+  switch (type) {
+    case 'galho':
+      return tmpColor.setHSL(0.07, 0.5, 0.34 + tint * 0.14).clone();
+    case 'pedra':
+      return tmpColor.setHSL(0.08, 0.06 + tint * 0.05, 0.46 + tint * 0.18).clone();
+    case 'fibra':
+      return tmpColor.setHSL(0.16 + tint * 0.05, 0.55, 0.42 + tint * 0.14).clone();
+    case 'fruta':
+      return tmpColor.setHSL(0.3 + tint * 0.04, 0.5, 0.28 + tint * 0.12).clone();
+    case 'concha':
+      // Multiplica a cor de vértice: varia entre creme e rosado.
+      return tmpColor.setRGB(1, 0.92 - tint * 0.14, 0.9 - tint * 0.1).clone();
+  }
+}
+
+export class ResourceSystem {
+  readonly group = new THREE.Group();
+  /** Colisores dos pontos de exploração (main soma aos da vegetação). */
+  readonly colliders: CircleCollider[];
+  private items: ResourceItem[] = [];
+  private meshes = new Map<ResourceType, THREE.InstancedMesh>();
+  /** Instâncias das porções coletáveis (frutinhas / lâminas). */
+  private portionMeshes = new Map<ResourceType, THREE.InstancedMesh>();
+  private inventory: Inventory = emptyInventory();
+  private aimed: ResourceItem | null = null;
+  private aimedExtra: Interactable | null = null;
+  private aimedTree: number | null = null;
+  private aimedRock: number | null = null;
+  private ring: THREE.Mesh;
+  private ringPhase = 0;
+
+  // --- Camada 3 ---
+  private vegetation: Vegetation;
+  private exploration: Exploration;
+  private interactables: Interactable[];
+  private crafted: CraftedItem[] = [];
+  private looseParts: LoosePart[] = [];
+  private discoveries = new Set<string>();
+  private equippedId: string | null = null;
+  private fusionSelection: ConstructionSelection = {};
+  private fusionMsg = '';
+  private placed: Array<{ kind: 'fogueira' | 'abrigo' | 'mesa'; x: number; y: number; z: number; rot: number }> = [];
+  private placedGroup = new THREE.Group();
+  private fireLights: Array<{ light: THREE.PointLight; flames: THREE.Group; phase: number }> = [];
+  private treeState = new Map<number, { hits: number; felledUntil: number }>();
+  private treeShake = new Map<number, number>();
+  /** Pedras do cenário: resto coletável e renascimento por índice. */
+  private rockState = new Map<number, { remaining: number; respawnAt: number }>();
+  private handGroup = new THREE.Group();
+  private handModels = new Map<ToolKind, THREE.Group>();
+  private swingT = 1;
+  /** Balanço de andar do viewmodel (mão + ferramenta). */
+  private bobPhase = 0;
+  private bobAmount = 0;
+  private prevPlayerPos = new THREE.Vector3();
+  private hasPrevPos = false;
+  private daggerCounter = 0;
+  /** Ação de água contextual: encher/beber com a concha. */
+  private waterAction: 'encher' | 'beber' | null = null;
+  private lastPlayerPos = new THREE.Vector3();
+  private lastCamDir = new THREE.Vector3(0, 0, -1);
+  private craftSeq = 0;
+  private bookView = new BookView();
+  private bookPage = 0;
+  /** Zonas de resistência dos arbustos/tufos (atravessar desacelera). */
+  private brushZones: Array<SlowZone & { y: number }> = [];
+  /** Arbustos/tufos balançando porque o jogador está dentro. */
+  private activeBrush = new Set<string>();
+  private lastSpeed = 0;
+
+  private promptEl: HTMLElement | null;
+  private inventoryEl: HTMLElement | null;
+  private objectiveEl: HTMLElement | null;
+  private popupsEl: HTMLElement | null;
+  private collectBtn: HTMLElement | null;
+  private useBtn: HTMLElement | null;
+  private panelEl: HTMLElement | null;
+  private panelListEl: HTMLElement | null;
+  private resetBtn: HTMLButtonElement | null;
+  private resetArmed = false;
+  private countEls = new Map<ItemId, HTMLElement>();
+  private chipEls = new Map<ItemId, HTMLElement>();
+
+  constructor(vegetation: Vegetation, camera: THREE.PerspectiveCamera) {
+    this.group.name = 'recursos';
+    this.vegetation = vegetation;
+    this.promptEl = document.getElementById('prompt');
+    this.inventoryEl = document.getElementById('inventory');
+    this.objectiveEl = document.getElementById('objective');
+    this.popupsEl = document.getElementById('popups');
+    this.collectBtn = document.getElementById('btn-collect');
+    this.useBtn = document.getElementById('btn-use');
+    this.panelEl = document.getElementById('backpack');
+    this.panelListEl = document.getElementById('backpack-list');
+    this.resetBtn = document.getElementById('btn-reset') as HTMLButtonElement | null;
+
+    this.exploration = new Exploration();
+    this.colliders = this.exploration.colliders;
+    this.group.add(this.exploration.group);
+    this.group.add(this.placedGroup);
+    this.wireExploration();
+    this.interactables = this.exploration.interactables();
+
+    this.placeItems(vegetation.treeSpots, vegetation.rockSpots);
+    // Arbusto de fruta segura mais (fator 0,42 no centro); tufo alto
+    // de fibra segura menos (0,68). Raio acompanha o tamanho visual.
+    this.brushZones = this.items
+      .filter((i) => i.type === 'fruta' || i.type === 'fibra')
+      .map((i) => ({
+        x: i.x,
+        y: i.y,
+        z: i.z,
+        radius: (i.type === 'fruta' ? 0.85 : 0.5) * i.scale,
+        factor: i.type === 'fruta' ? 0.42 : 0.68,
+      }));
+    this.buildMeshes();
+    this.loadSave();
+    for (const item of this.items) this.refreshInstance(item);
+    this.exploration.refresh();
+    this.rebuildPlaced();
+    for (const [index, state] of this.treeState) {
+      if (state.felledUntil > Date.now()) vegetation.setTreeFelled(index, true);
+    }
+    for (const [index, state] of this.rockState) {
+      const rock = vegetation.rockSpots[index];
+      if (rock) vegetation.setRockFraction(index, state.remaining / rockYield(rock.scale));
+    }
+
+    // Anel sutil no chão marcando o recurso mirado.
+    this.ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 0.72, 28),
+      new THREE.MeshBasicMaterial({ color: 0xffd97a, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.ring.rotation.x = -Math.PI / 2;
+    this.ring.visible = false;
+    this.group.add(this.ring);
+
+    // Ferramenta na mão (primeira pessoa), presa à câmera.
+    this.buildHandModels();
+    this.layoutHand(camera);
+    camera.add(this.handGroup);
+    this.refreshHand();
+
+    this.buildHud();
+    this.bindInput();
+    this.updateObjective();
+  }
+
+  private wireExploration(): void {
+    this.exploration.onCollectWreck = (component) => {
+      const spec = wreckSpec(component);
+      const tool = this.equipped();
+      // Coleta do mundo nomeia a ferramenta (sem dicas é só construção).
+      if (!tool || !spec.tools.includes(tool.kind)) {
+        this.showTextPopup(`${spec.label} — precisa de ${spec.toolLabel}`);
+        return;
+      }
+      const yielded = this.exploration.harvestWreck(component);
+      if (!yielded) return;
+      this.swingT = 0;
+      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'adaga' ? 0.025 : 0.04);
+      this.gainItem(yielded, 1);
+      if (this.exploration.wreckGone) {
+        this.showTextPopup('O naufrágio foi todo desmontado');
+        this.setAimedExtra(null);
+      } else if (this.exploration.wreckRemaining(component) === 0) {
+        this.showTextPopup(`${spec.label}: esgotado`);
+        this.setAimedExtra(null);
+      }
+      this.save();
+    };
+    this.exploration.onCollectCabin = (component) => {
+      const spec = cabinSpec(component);
+      const tool = this.equipped();
+      // Coleta do mundo nomeia a ferramenta (sem dicas é só construção).
+      if (!tool || !spec.tools.includes(tool.kind)) {
+        this.showTextPopup(`${spec.label} — precisa de ${spec.toolLabel}`);
+        return;
+      }
+      const yielded = this.exploration.harvestCabin(component);
+      if (!yielded) return;
+      this.swingT = 0;
+      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'adaga' ? 0.025 : 0.04);
+      this.gainItem(yielded, 1);
+      if (this.exploration.cabinGone) {
+        this.showTextPopup('A cabana foi toda desmontada');
+        this.setAimedExtra(null);
+      } else if (this.exploration.cabinRemaining(component) === 0) {
+        this.showTextPopup(`${spec.label}: esgotado`);
+        this.setAimedExtra(null);
+      }
+      this.save();
+    };
+    this.exploration.onTakeBook = () => {
+      this.exploration.state.bookTaken = true;
+      this.exploration.refresh();
+      this.setAimedExtra(null);
+      this.discoveries.add('livro');
+      this.showTextPopup('📖 Livro de receitas!');
+      this.openBook();
+      this.updateObjective();
+      this.save();
+    };
+    this.exploration.onTakePage = (spot) => {
+      if (!this.exploration.state.pagesTaken.includes(spot)) {
+        this.exploration.state.pagesTaken.push(spot);
+      }
+      this.exploration.refresh();
+      this.setAimedExtra(null);
+      this.showTextPopup('📄 Página solta!');
+      this.openBook(spot);
+      this.save();
+    };
+  }
+
+  /** Plataformas: naufrágio, cabana (piso/degraus/mesa/telhado), mesas e pedras. */
+  platformHeightAt(x: number, z: number, feetY: number): number | null {
+    const candidates: number[] = [];
+    const wreck = this.exploration.wreckPlatformHeightAt(x, z, feetY);
+    if (wreck !== null) candidates.push(wreck);
+    const cabin = this.exploration.cabinPlatformHeightAt(x, z, feetY);
+    if (cabin !== null) candidates.push(cabin);
+    // Pular sobre pedras: média/grande é plataforma conforme a
+    // altura atual (encolhe com a coleta). Só apoia quem já está
+    // perto do topo (pousando ou subindo degrau baixo) — andar
+    // contra a lateral não teleporta para cima.
+    this.vegetation.rockSpots.forEach((rock, index) => {
+      const remaining = this.rockRemaining(index);
+      if (remaining <= 0) return;
+      const fraction = remaining / rockYield(rock.scale);
+      const top = rockTopHeight(rock, fraction);
+      if (top === null || top > feetY + 0.68) return;
+      const radius = 0.68 * rockVisualScale(rock.scale, fraction) + 0.22;
+      if (Math.hypot(x - rock.x, z - rock.z) <= radius) candidates.push(top);
+    });
+    for (const pl of this.placed) {
+      if (pl.kind !== 'mesa') continue;
+      const dx = x - pl.x;
+      const dz = z - pl.z;
+      const cos = Math.cos(pl.rot);
+      const sin = Math.sin(pl.rot);
+      const lx = dx * cos - dz * sin;
+      const lz = dx * sin + dz * cos;
+      const top = pl.y + 0.84;
+      if (Math.abs(lx) <= 0.95 && Math.abs(lz) <= 0.55 && top <= feetY + 0.68) {
+        candidates.push(top);
+      }
+    }
+    return candidates.length > 0 ? Math.max(...candidates) : null;
+  }
+
+  /** Colisores dinâmicos: naufrágio e cabana (somem ao colher) e mesas. */
+  dynamicColliders(): CircleCollider[] {
+    const out = this.exploration.dynamicColliders();
+    for (const pl of this.placed) {
+      if (pl.kind === 'mesa') out.push({ x: pl.x, z: pl.z, radius: 0.8, topY: pl.y + 0.8 });
+    }
+    return out;
+  }
+
+  /**
+   * Resistência de arbusto/tufo para o jogador: fator de velocidade
+   * em (x,z) — 1 fora, menor dentro, sem bloquear. Só vale com os
+   * pés perto do chão do arbusto (em cima de plataforma não segura).
+   */
+  brushSlowFactorAt(x: number, z: number, feetY: number): number {
+    const near = this.brushZones.filter((zone) => Math.abs(feetY - zone.y) < 1.6);
+    return brushSlowFactorAt(near, x, z);
+  }
+
+  /** Perto de uma mesa de trabalho colocada (libera o complexo). */
+  private nearWorkbench(): boolean {
+    return this.placed.some((pl) => pl.kind === 'mesa'
+      && Math.hypot(pl.x - this.lastPlayerPos.x, pl.z - this.lastPlayerPos.z) <= 3.2
+      && Math.abs(this.lastPlayerPos.y - (pl.y + CONFIG.player.eyeHeight)) < 2.5);
+  }
+
+  // --- Posicionamento determinístico por bioma ---------------------------
+
+  private placeItems(
+    treeSpots: readonly { x: number; z: number }[],
+    rockSpots: readonly RockSpot[],
+  ): void {
+    const rng = makeRng(CONFIG.seed ^ 0xca2a);
+    const { radius } = CONFIG.island;
+    const { spawn } = CONFIG.player;
+    const counts = CONFIG.resources.counts;
+
+    const farEnough = (type: ResourceType, x: number, z: number): boolean => {
+      for (const other of this.items) {
+        const min = other.type === type ? (type === 'concha' ? 5 : 7) : 3.5;
+        if (Math.hypot(other.x - x, other.z - z) < min) return false;
+      }
+      return true;
+    };
+
+    const accept = (type: ResourceType, x: number, z: number): boolean => {
+      const h = terrainHeight(x, z);
+      const s = terrainSlope(x, z);
+      switch (type) {
+        case 'galho':
+          return h > 1.0 && h < 15 && s < 0.65;
+        case 'pedra':
+          return (h > 0.2 && s > 0.32 && s < 1.15) || (h > -0.1 && h < 1.3 && s < 0.6);
+        case 'fibra':
+          return h > 0.8 && h < 11 && s < 0.5;
+        case 'fruta':
+          return h > 1.2 && h < 12 && s < 0.55;
+        case 'concha':
+          return h > 0.03 && h < 0.8 && s < 0.45;
+      }
+    };
+
+    const candidate = (type: ResourceType, nearSpawn: boolean): { x: number; z: number } => {
+      if (type === 'galho' && treeSpots.length > 0) {
+        // Galho nasce perto de uma árvore de verdade (chão da mata).
+        const pool = nearSpawn
+          ? treeSpots.filter((t) => Math.hypot(t.x - spawn.x, t.z - spawn.z) < 30)
+          : treeSpots;
+        const tree = pool[Math.floor(rng() * pool.length)] ?? treeSpots[0];
+        const angle = rng() * Math.PI * 2;
+        const dist = 1.2 + rng() * 2.4;
+        return { x: tree.x + Math.cos(angle) * dist, z: tree.z + Math.sin(angle) * dist };
+      }
+      if (type === 'concha') {
+        // Concha segue a linha da costa: varre o raio até a altura da
+        // faixa de praia em vez de sortear no disco (banda estreita).
+        const baseAngle = Math.atan2(spawn.z, spawn.x);
+        const angle = nearSpawn ? baseAngle + (rng() - 0.5) * 1.1 : rng() * Math.PI * 2;
+        let dist = radius * 1.05;
+        for (let r = radius * 0.4; r < radius * 1.15; r += 1.5) {
+          if (terrainHeight(Math.cos(angle) * r, Math.sin(angle) * r) < 0.45) {
+            dist = r + (rng() - 0.5) * 4;
+            break;
+          }
+        }
+        return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
+      }
+      if (nearSpawn) {
+        const angle = rng() * Math.PI * 2;
+        const dist = 7 + rng() * 14;
+        return { x: spawn.x + Math.cos(angle) * dist, z: spawn.z + Math.sin(angle) * dist };
+      }
+      const angle = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * radius * 1.02;
+      return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
+    };
+
+    for (const type of TYPES) {
+      let placed = 0;
+      let guard = counts[type] * 300;
+      while (placed < counts[type] && guard-- > 0) {
+        // O primeiro de cada tipo nasce perto do spawn: o jogador
+        // encontra algo coletável logo no começo, sem procurar a ilha toda.
+        const nearSpawn = placed === 0;
+        let { x, z } = candidate(type, nearSpawn);
+        // Mato não atravessa pedra: arbusto/tufo que cairia dentro
+        // de uma pedra nasce encostado na borda dela (empurrão
+        // determinístico, sem consumir RNG a mais).
+        if (type === 'fruta' || type === 'fibra') {
+          const out = pushOutOfRocks(x, z, rockSpots, 0.3);
+          x = out.x;
+          z = out.z;
+        }
+        if (!accept(type, x, z) || !farEnough(type, x, z)) continue;
+        const item: ResourceItem = {
+          id: `${type}-${placed}`,
+          type,
+          index: placed,
+          x,
+          y: terrainHeight(x, z),
+          z,
+          scale: lerp(0.85, 1.3, rng()),
+          rotation: rng() * Math.PI * 2,
+          tint: rng(),
+          available: true,
+          respawnAt: 0,
+        };
+        if (type === 'fruta') {
+          item.berries = [];
+          for (let b = 0; b < PORTIONS.fruta!; b++) {
+            const theta = rng() * Math.PI * 2;
+            const phi = rng() * Math.PI * 0.62; // hemisfério de cima/lados
+            item.berries.push(
+              new THREE.Vector3(
+                Math.cos(theta) * Math.sin(phi) * 0.74,
+                0.52 + Math.cos(phi) * 0.52,
+                Math.sin(theta) * Math.sin(phi) * 0.74,
+              ),
+            );
+          }
+        }
+        if (type === 'fibra') {
+          item.blades = [];
+          for (let b = 0; b < PORTIONS.fibra!; b++) {
+            const angle = (b / PORTIONS.fibra!) * Math.PI * 2 + rng() * 0.7;
+            const tilt = 0.16 + rng() * 0.22;
+            item.blades.push({
+              x: Math.cos(angle) * 0.15,
+              z: Math.sin(angle) * 0.15,
+              tiltX: Math.sin(angle) * tilt,
+              tiltZ: -Math.cos(angle) * tilt,
+              h: 0.85 + rng() * 0.4,
+            });
+          }
+        }
+        if (isSource(type)) {
+          const n = PORTIONS[type]!;
+          item.portionPresent = new Array<boolean>(n).fill(true);
+          item.portionRespawnAt = new Array<number>(n).fill(0);
+        }
+        this.items.push(item);
+        placed++;
+      }
+    }
+  }
+
+  private buildMeshes(): void {
+    for (const type of TYPES) {
+      const items = this.items.filter((i) => i.type === type);
+      const mesh = new THREE.InstancedMesh(buildGeometry(type), buildMaterial(type), items.length);
+      mesh.castShadow = type === 'fruta';
+      mesh.receiveShadow = true;
+      mesh.name = `recurso-${type}`;
+      items.forEach((item, i) => mesh.setColorAt(i, instanceColor(type, item.tint)));
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      this.meshes.set(type, mesh);
+      this.group.add(mesh);
+    }
+    // Frutinhas vermelhas sobre os arbustos (uma instância por porção).
+    const bushes = this.items.filter((i) => i.type === 'fruta');
+    const berryMesh = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(0.11, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xd63a2e,
+        flatShading: true,
+        roughness: 0.6,
+        emissive: 0x7a1408,
+        emissiveIntensity: 0.55,
+      }),
+      bushes.length * PORTIONS.fruta!,
+    );
+    berryMesh.name = 'frutinhas';
+    this.portionMeshes.set('fruta', berryMesh);
+    this.group.add(berryMesh);
+
+    // Lâminas altas do tufo de fibra (uma instância por porção; a base
+    // baixa permanente é a geometria principal do tipo).
+    const tufts = this.items.filter((i) => i.type === 'fibra');
+    const bladeGeo = new THREE.ConeGeometry(0.08, 1.3, 4);
+    bladeGeo.translate(0, 0.65, 0); // origem na base da lâmina
+    const bladeMesh = new THREE.InstancedMesh(
+      bladeGeo,
+      new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
+      tufts.length * PORTIONS.fibra!,
+    );
+    bladeMesh.name = 'laminas-fibra';
+    tufts.forEach((item) => {
+      for (let b = 0; b < PORTIONS.fibra!; b++) {
+        bladeMesh.setColorAt(item.index * PORTIONS.fibra! + b, instanceColor('fibra', item.tint));
+      }
+    });
+    if (bladeMesh.instanceColor) bladeMesh.instanceColor.needsUpdate = true;
+    this.portionMeshes.set('fibra', bladeMesh);
+    this.group.add(bladeMesh);
+  }
+
+  /**
+   * Escreve a matriz da instância (escala 0 = coletado/escondido).
+   * Fonte (arbusto/tufo) nunca some: só as porções ausentes escondem.
+   */
+  private refreshInstance(item: ResourceItem, highlight = false, sway = 0): void {
+    const mesh = this.meshes.get(item.type);
+    if (!mesh) return;
+    const visible = isSource(item.type) || item.available;
+    const s = visible ? item.scale * (highlight ? 1.13 : 1) : 0.0001;
+    dummy.position.set(item.x + sway * 0.35, item.y - 0.03, item.z);
+    dummy.rotation.set(sway * 0.6, item.rotation, sway);
+    dummy.scale.setScalar(s);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(item.index, dummy.matrix);
+    mesh.instanceMatrix.needsUpdate = true;
+
+    const portionMesh = this.portionMeshes.get(item.type);
+    if (!portionMesh || !item.portionPresent) return;
+    const n = PORTIONS[item.type]!;
+    const cos = Math.cos(item.rotation);
+    const sin = Math.sin(item.rotation);
+    const grow = highlight ? 1.13 : 1;
+    for (let b = 0; b < n; b++) {
+      const present = item.portionPresent[b];
+      if (item.type === 'fruta' && item.berries) {
+        const offset = item.berries[b];
+        dummy.position.set(
+          item.x + sway * 0.35 + (offset.x * cos + offset.z * sin) * item.scale,
+          item.y - 0.03 + offset.y * item.scale,
+          item.z + (-offset.x * sin + offset.z * cos) * item.scale,
+        );
+        dummy.rotation.set(0, item.rotation + b, 0);
+        dummy.scale.setScalar(present ? item.scale * grow : 0.0001);
+      } else if (item.type === 'fibra' && item.blades) {
+        const blade = item.blades[b];
+        dummy.position.set(
+          item.x + (blade.x * cos + blade.z * sin) * item.scale,
+          item.y - 0.03,
+          item.z + (-blade.x * sin + blade.z * cos) * item.scale,
+        );
+        dummy.rotation.set(blade.tiltX + sway * 0.8, item.rotation, blade.tiltZ + sway);
+        const bs = present ? item.scale * grow : 0.0001;
+        dummy.scale.set(bs, bs * blade.h, bs);
+      } else {
+        continue;
+      }
+      dummy.updateMatrix();
+      portionMesh.setMatrixAt(item.index * n + b, dummy.matrix);
+    }
+    portionMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Recalcula `available` de uma fonte a partir das porções. */
+  private syncSource(item: ResourceItem): void {
+    item.available = item.portionPresent?.some(Boolean) ?? false;
+  }
+
+  // --- Persistência -------------------------------------------------------
+
+  private loadSave(): void {
+    try {
+      // Save da Camada 3; se não houver, migra o da Camada 2 sem
+      // apagar o inventário do jogador.
+      const raw = window.localStorage.getItem(SAVE_KEY) ?? window.localStorage.getItem(OLD_SAVE_KEY);
+      if (!raw) return;
+      const data = JSON.parse(raw) as Partial<SaveData>;
+      if (data.inventory) {
+        for (const id of ITEM_IDS) {
+          const v = data.inventory[id];
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+            this.inventory[id] = Math.floor(v);
+          }
+        }
+      }
+      for (const item of this.items) {
+        if (isSource(item.type)) {
+          const saved = data.sources?.[item.id];
+          if (saved && typeof saved.mask === 'number' && Array.isArray(saved.at)) {
+            for (let b = 0; b < PORTIONS[item.type]!; b++) {
+              item.portionPresent![b] = (saved.mask & (1 << b)) !== 0;
+              const at = saved.at[b];
+              item.portionRespawnAt![b] =
+                !item.portionPresent![b] && typeof at === 'number' && at > 0 ? at : 0;
+            }
+          } else {
+            const at = data.collected?.[item.id];
+            if (typeof at === 'number' && at > 0) {
+              for (let b = 0; b < PORTIONS[item.type]!; b++) {
+                item.portionPresent![b] = false;
+                item.portionRespawnAt![b] = at + b * 30_000;
+              }
+            }
+          }
+          this.syncSource(item);
+        } else {
+          const at = data.collected?.[item.id];
+          if (typeof at === 'number' && at > 0) {
+            item.available = false;
+            item.respawnAt = at;
+          }
+        }
+      }
+      // --- Camada 3 ---
+      if (Array.isArray(data.crafted)) {
+        // Migração: desgaste único antigo vira condição por parte,
+        // sem apagar inventário nem itens do jogador.
+        this.crafted = data.crafted
+          .filter((c) => c && typeof c.id === 'string' && Array.isArray(c.parts))
+          .map((c) => migrateCrafted(c))
+          .filter((c) => c.parts.length > 0);
+        this.craftSeq = this.crafted.length;
+      }
+      this.looseParts = migrateLoose(data.looseParts);
+      if (Array.isArray(data.discoveries)) {
+        this.discoveries = new Set(data.discoveries.filter((d) => typeof d === 'string'));
+      }
+      this.equippedId =
+        typeof data.equippedId === 'string' && this.crafted.some((c) => c.id === data.equippedId)
+          ? data.equippedId
+          : (this.crafted[0]?.id ?? null);
+      this.exploration.state.bookTaken = data.bookTaken === true;
+      this.bookPage = typeof data.bookPage === 'number' && Number.isFinite(data.bookPage)
+        ? Math.max(0, Math.floor(data.bookPage))
+        : 0;
+      if (Array.isArray(data.pagesTaken)) {
+        this.exploration.state.pagesTaken = data.pagesTaken.filter(
+          (spot): spot is BookSpot => spot === 'naufragio' || spot === 'cabana' || spot === 'caverna',
+        );
+      }
+      if (data.cabinComponents) {
+        // Save sem cabana (anterior a este refinamento) = cabana
+        // inteira; com cabana, o já extraído não volta.
+        this.exploration.setCabinComponents(data.cabinComponents);
+      }
+      if (data.wreckComponents) {
+        this.exploration.setWreckComponents(data.wreckComponents);
+      } else if (data.wreck) {
+        // Save antigo das pilhas: o já colhido desconta dos componentes.
+        this.exploration.state.wreckComponents = migrateLegacyWreck(data.wreck);
+        this.exploration.refresh();
+      }
+      // Adaga de concha antiga virou faca curta na migração.
+      if (this.crafted.some((c) => c.kind === 'faca')) this.discoveries.add('faca');
+      if (Array.isArray(data.placed)) {
+        this.placed = data.placed.filter(
+          (pl) => pl && (pl.kind === 'fogueira' || pl.kind === 'abrigo' || pl.kind === 'mesa')
+            && Number.isFinite(pl.x) && Number.isFinite(pl.z),
+        );
+      }
+      if (data.rocks) {
+        for (const [key, value] of Object.entries(data.rocks)) {
+          const index = Number(key);
+          const rock = this.vegetation.rockSpots[index];
+          if (Number.isInteger(index) && rock && value && typeof value === 'object') {
+            this.rockState.set(index, {
+              remaining: Math.max(0, Math.min(rockYield(rock.scale), Math.floor(value.remaining ?? 0))),
+              respawnAt: Math.max(0, value.respawnAt ?? 0),
+            });
+          }
+        }
+      }
+      if (data.trees) {
+        for (const [key, value] of Object.entries(data.trees)) {
+          const index = Number(key);
+          if (Number.isInteger(index) && value && typeof value === 'object') {
+            this.treeState.set(index, {
+              hits: Math.max(0, Math.floor(value.hits ?? 0)),
+              felledUntil: Math.max(0, value.felledUntil ?? 0),
+            });
+          }
+        }
+      }
+    } catch {
+      // localStorage indisponível (arquivo local restrito): joga sem salvar.
+    }
+  }
+
+  private save(): void {
+    try {
+      const collected: Record<string, number> = {};
+      const sources: NonNullable<SaveData['sources']> = {};
+      for (const item of this.items) {
+        if (isSource(item.type)) {
+          let mask = 0;
+          item.portionPresent!.forEach((present, b) => {
+            if (present) mask |= 1 << b;
+          });
+          const full = (1 << PORTIONS[item.type]!) - 1;
+          if (mask !== full) sources[item.id] = { mask, at: [...item.portionRespawnAt!] };
+        } else if (!item.available) {
+          collected[item.id] = item.respawnAt;
+        }
+      }
+      const trees: NonNullable<SaveData['trees']> = {};
+      for (const [index, state] of this.treeState) {
+        if (state.hits > 0 || state.felledUntil > Date.now()) trees[String(index)] = { ...state };
+      }
+      const rocks: NonNullable<SaveData['rocks']> = {};
+      for (const [index, state] of this.rockState) {
+        const rock = this.vegetation.rockSpots[index];
+        if (rock && state.remaining < rockYield(rock.scale)) rocks[String(index)] = { ...state };
+      }
+      const data: SaveData = {
+        inventory: { ...this.inventory },
+        collected,
+        sources,
+        crafted: this.crafted,
+        looseParts: this.looseParts,
+        discoveries: [...this.discoveries],
+        equippedId: this.equippedId,
+        bookTaken: this.exploration.state.bookTaken,
+        pagesTaken: [...this.exploration.state.pagesTaken],
+        bookPage: this.bookPage,
+        wreckComponents: { ...this.exploration.state.wreckComponents },
+        cabinComponents: { ...this.exploration.state.cabinComponents },
+        placed: [...this.placed],
+        trees,
+        rocks,
+      };
+      window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+    } catch {
+      // Sem persistência neste contexto; o jogo segue normalmente.
+    }
+  }
+
+  // --- HUD ----------------------------------------------------------------
+
+  private buildHud(): void {
+    if (this.inventoryEl) {
+      this.inventoryEl.innerHTML = '';
+      for (const id of ITEM_IDS) {
+        const chip = document.createElement('div');
+        chip.className = 'inv-chip';
+        chip.title = ITEM_META[id].plural;
+        const icon = document.createElement('span');
+        icon.textContent = ITEM_META[id].icon;
+        const count = document.createElement('span');
+        count.className = 'inv-count';
+        count.textContent = String(this.inventory[id]);
+        chip.append(icon, count);
+        this.inventoryEl.appendChild(chip);
+        this.countEls.set(id, count);
+        this.chipEls.set(id, chip);
+      }
+      this.inventoryEl.addEventListener('click', () => this.togglePanel());
+    }
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshHotbar();
+  }
+
+  /** Total de um item: pilha íntegra + partes gastas soltas. */
+  private total(id: ItemId): number {
+    return totalAvailable(this.inventory, this.looseParts, id);
+  }
+
+  /** Atualiza contadores; extras (madeira/tábua/…) só aparecem com >0. */
+  private refreshCounts(bump?: ItemId): void {
+    for (const id of ITEM_IDS) {
+      const el = this.countEls.get(id);
+      if (el) el.textContent = String(this.total(id));
+      const chip = this.chipEls.get(id);
+      if (chip) {
+        const isBase = (BASE_TYPES as string[]).includes(id);
+        chip.classList.toggle('zero-extra', !isBase && this.total(id) === 0);
+      }
+    }
+    if (bump) {
+      const chip = this.chipEls.get(bump);
+      chip?.classList.remove('bump');
+      void chip?.offsetWidth;
+      chip?.classList.add('bump');
+    }
+  }
+
+  /** Ganha item empilhável com popup/contador/objetivo/save. */
+  private gainItem(id: ItemId, qty: number, silent = false): void {
+    this.inventory[id] += qty;
+    this.refreshCounts(id);
+    if (!silent) this.showTextPopup(`+${qty} ${ITEM_META[id].label}`);
+    this.updateObjective();
+    this.save();
+  }
+
+  private refreshPanel(): void {
+    if (this.panelListEl) {
+      this.panelListEl.innerHTML = '';
+      for (const id of ITEM_IDS) {
+        const isBase = (BASE_TYPES as string[]).includes(id);
+        if (!isBase && this.total(id) === 0 && id !== 'fogueira' && id !== 'abrigo' && id !== 'mesa') continue;
+        const row = document.createElement('div');
+        row.className = 'backpack-row';
+        const name = document.createElement('span');
+        const worn = this.looseParts.filter((l) => l.item === id);
+        const wornNote = worn.length > 0
+          ? ` (${worn.map((l) => `${l.qty}× ${l.trait ?? 'gasto'} · ${Math.round(l.condition * 100)}%`).join(', ')})`
+          : '';
+        name.textContent = `${ITEM_META[id].icon} ${ITEM_META[id].plural}${wornNote}`;
+        const right = document.createElement('span');
+        const count = document.createElement('strong');
+        count.textContent = String(this.total(id));
+        right.appendChild(count);
+        if ((id === 'fogueira' || id === 'abrigo' || id === 'mesa') && this.inventory[id] > 0) {
+          const placeBtn = document.createElement('button');
+          placeBtn.type = 'button';
+          placeBtn.className = 'place-btn';
+          placeBtn.textContent = 'Colocar aqui';
+          placeBtn.style.marginLeft = '10px';
+          placeBtn.addEventListener('click', () => this.placeStructure(id));
+          right.appendChild(placeBtn);
+        }
+        if (id === 'concha_agua' && this.inventory[id] > 0) {
+          const drinkBtn = document.createElement('button');
+          drinkBtn.type = 'button';
+          drinkBtn.className = 'place-btn';
+          drinkBtn.textContent = 'Beber';
+          drinkBtn.style.marginLeft = '10px';
+          drinkBtn.addEventListener('click', () => this.drinkShellWater());
+          right.appendChild(drinkBtn);
+        }
+        row.append(name, right);
+        this.panelListEl.appendChild(row);
+      }
+    }
+    this.refreshFusionUi();
+    this.refreshCraftedUi();
+    this.refreshDiaryUi();
+    const bookBtn = document.getElementById('btn-book');
+    if (bookBtn) bookBtn.style.display = this.exploration.state.bookTaken ? '' : 'none';
+  }
+
+  // --- Construção (painel) ------------------------------------------------
+
+  private refreshFusionUi(): void {
+    const grid = document.getElementById('fusion-grid');
+    const slots = document.getElementById('fusion-slots');
+    const fuseBtn = document.getElementById('btn-fuse') as HTMLButtonElement | null;
+    const msg = document.getElementById('fusion-msg');
+    if (!grid || !slots || !fuseBtn) return;
+    grid.innerHTML = '';
+    for (const id of ITEM_IDS) {
+      if (id === 'fogueira' || id === 'abrigo' || id === 'mesa' || id === 'concha_agua') continue;
+      const have = this.total(id);
+      const selected = (this.fusionSelection[id] ?? 0) > 0;
+      if (have === 0 && !selected) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fusion-item${selected ? ' selected' : ''}`;
+      const wornHere = this.looseParts.filter((l) => l.item === id);
+      const wornLabel = wornHere.length > 0
+        ? ` · ${wornHere.reduce((sum, l) => sum + l.qty, 0)} gasto (${Math.round(Math.min(...wornHere.map((l) => l.condition)) * 100)}%)`
+        : '';
+      btn.textContent = `${ITEM_META[id].icon} ${ITEM_META[id].label} ×${have}${wornLabel}`;
+      btn.disabled = have === 0;
+      btn.addEventListener('click', () => {
+        if (selected) delete this.fusionSelection[id];
+        else if (Object.keys(this.fusionSelection).length < MAX_COMPONENTS) this.fusionSelection[id] = 1;
+        else this.fusionMsg = CONSTRUCTION_FAIL_MESSAGE;
+        this.refreshFusionUi();
+      });
+      grid.appendChild(btn);
+    }
+    if (grid.children.length === 0) {
+      grid.innerHTML = '<div class="empty-note">Colete recursos primeiro.</div>';
+    }
+    slots.innerHTML = '';
+    for (const id of ITEM_IDS) {
+      const q = this.fusionSelection[id] ?? 0;
+      if (q <= 0) continue;
+      const row = document.createElement('div');
+      row.className = 'fusion-slot';
+      const label = document.createElement('span');
+      label.textContent = `${ITEM_META[id].icon} ${ITEM_META[id].label}`;
+      label.style.flex = '1';
+      const minus = document.createElement('button');
+      minus.type = 'button'; minus.className = 'qty-btn'; minus.textContent = '−';
+      minus.addEventListener('click', () => {
+        const next = q - 1;
+        if (next <= 0) delete this.fusionSelection[id];
+        else this.fusionSelection[id] = next;
+        this.refreshFusionUi();
+      });
+      const qtyEl = document.createElement('strong');
+      qtyEl.textContent = String(q);
+      const plus = document.createElement('button');
+      plus.type = 'button'; plus.className = 'qty-btn'; plus.textContent = '+';
+      plus.addEventListener('click', () => {
+        this.fusionSelection[id] = Math.min(this.total(id), q + 1, 9);
+        this.refreshFusionUi();
+      });
+      row.append(label, minus, qtyEl, plus);
+      slots.appendChild(row);
+    }
+    fuseBtn.disabled = Object.keys(this.fusionSelection).length === 0;
+    if (msg) msg.textContent = this.fusionMsg;
+  }
+
+  /**
+   * Tenta construir a seleção: inválida ou sem auxílio/mesa/recurso
+   * específico não consome nada e NÃO dá dica — só "Não deu certo.".
+   */
+  private tryFuse(): void {
+    const result = evaluateConstruction(this.fusionSelection, {
+      tools: this.crafted.map((c) => c.kind),
+      equipped: this.equipped()?.kind ?? null,
+      nearWorkbench: this.nearWorkbench(),
+    });
+    this.fusionMsg = result.message;
+    if (!result.ok || !result.product) {
+      this.refreshFusionUi();
+      return;
+    }
+    // Consome gastas primeiro: a condição de cada unidade entra no
+    // produto — reaproveitar parte gasta gera item já gasto nela.
+    const units = allocateConsumption(this.inventory, this.looseParts, result.consumed);
+    if ('item' in result.product) {
+      const wornUnits = units.filter((u) => u.condition < 0.999);
+      if (result.product.item === 'corda' && wornUnits.length > 0) {
+        // Corda trançada de fibra gasta nasce gasta (condição da pior).
+        const cond = Math.min(...units.map((u) => u.condition));
+        returnPart(this.inventory, this.looseParts, 'corda', 1, cond, 'corda de fibra reaproveitada', 'amarra de corda', 0.78);
+      } else {
+        this.inventory[result.product.item]++;
+      }
+      this.showTextPopup(`${ITEM_META[result.product.item].icon} ${ITEM_META[result.product.item].label}!`);
+    } else {
+      const tool: CraftedItem = {
+        id: `tool-${Date.now()}-${this.craftSeq++}`,
+        kind: result.product.tool,
+        parts: assignPartConditions(result.product.parts, units),
+        quality: result.product.quality,
+      };
+      this.crafted.push(tool);
+      if (!this.equippedId) this.equippedId = tool.id;
+      this.showTextPopup(`${TOOL_META[tool.kind].icon} ${TOOL_META[tool.kind].label}!`);
+    }
+    if (result.discovery) this.discoveries.add(result.discovery);
+    // A ferramenta de auxílio trabalha junto e desgasta um pouco.
+    if (result.aidUsed) {
+      const aid = this.crafted.find(
+        (c) => c.kind === result.aidUsed && c.id !== this.crafted[this.crafted.length - 1]?.id,
+      ) ?? this.crafted.find((c) => c.kind === result.aidUsed);
+      if (aid) this.wearTool(aid, 0.012);
+    }
+    this.fusionSelection = {};
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshHotbar();
+    this.refreshHand();
+    this.updateObjective();
+    this.save();
+  }
+
+  private refreshCraftedUi(): void {
+    const list = document.getElementById('crafted-list');
+    if (!list) return;
+    list.innerHTML = '';
+    if (this.crafted.length === 0) {
+      list.innerHTML = '<div class="empty-note">Nada construído ainda.</div>';
+      return;
+    }
+    for (const tool of this.crafted) {
+      const row = document.createElement('div');
+      row.className = 'crafted-row';
+      const info = document.createElement('span');
+      info.className = 'grow';
+      const qualityLabel = tool.quality >= 2 ? ' · excelente' : tool.quality === 1 ? ' · boa' : '';
+      const cond = toolIntegrity(tool);
+      info.innerHTML = '';
+      const title = document.createElement('span');
+      title.textContent = `${TOOL_META[tool.kind].icon} ${TOOL_META[tool.kind].label}${qualityLabel} · integridade ${Math.round(cond * 100)}% (${tool.parts.length} componentes)`;
+      const bar = document.createElement('span');
+      bar.className = 'cond-bar';
+      const fill = document.createElement('span');
+      fill.className = `cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}`;
+      fill.style.width = `${Math.round(cond * 100)}%`;
+      bar.appendChild(fill);
+      const parts = document.createElement('span');
+      parts.className = 'parts';
+      parts.textContent = tool.parts
+        .map((p) => `${p.trait ?? p.origin} ×${p.qty} (${Math.round(p.condition * 100)}%)`)
+        .join(' · ');
+      info.append(title, bar, parts);
+      const equipBtn = document.createElement('button');
+      equipBtn.type = 'button';
+      equipBtn.textContent = this.equippedId === tool.id ? 'Na mão' : 'Equipar';
+      equipBtn.addEventListener('click', () => this.equip(tool.id));
+      const dismantleBtn = document.createElement('button');
+      dismantleBtn.type = 'button';
+      dismantleBtn.textContent = 'Desmontar';
+      dismantleBtn.title = 'Devolve todas as partes, com o desgaste atual';
+      dismantleBtn.addEventListener('click', () => this.dismantle(tool.id));
+      row.append(info, equipBtn, dismantleBtn);
+      list.appendChild(row);
+    }
+  }
+
+  private refreshDiaryUi(): void {
+    const list = document.getElementById('diary-list');
+    if (!list) return;
+    list.innerHTML = '';
+    const known = new Set<string>(this.discoveries);
+    if (this.exploration.state.bookTaken) for (const r of BOOK_RECIPES) known.add(r);
+    for (const spot of this.exploration.state.pagesTaken) known.add(PAGE_RECIPES[spot]);
+    const entries = [...known].filter((k) => RECIPE_TEXT[k]);
+    if (entries.length === 0) {
+      list.innerHTML = '<div class="empty-note">Nenhuma descoberta ainda.</div>';
+      return;
+    }
+    for (const key of entries) {
+      const el = document.createElement('div');
+      el.className = 'diary-entry';
+      const discovered = this.discoveries.has(key);
+      el.textContent = `${RECIPE_TEXT[key].title}${discovered ? ' — descoberto por você' : ' — lido no livro/página'}`;
+      list.appendChild(el);
+    }
+  }
+
+  private togglePanel(force?: boolean): void {
+    if (!this.panelEl) return;
+    const open = force ?? this.panelEl.classList.contains('hidden');
+    this.panelEl.classList.toggle('hidden', !open);
+    if (open) {
+      this.refreshPanel();
+      if (document.pointerLockElement) document.exitPointerLock();
+    } else {
+      this.resetArmed = false;
+      if (this.resetBtn) this.resetBtn.textContent = 'Recomeçar do zero';
+    }
+  }
+
+  private updateObjective(): void {
+    if (!this.objectiveEl) return;
+    const total = ITEM_IDS.reduce((sum, id) => sum + this.total(id), 0);
+    let text: string;
+    if (this.discoveries.size === 0) {
+      text = total >= 3
+        ? 'Experimente construir com os itens na mochila (M)'
+        : 'Colete recursos para sobreviver';
+    } else if (!this.exploration.state.bookTaken && this.exploration.state.pagesTaken.length === 0) {
+      text = 'Explore a ilha: há sinais de alguém que veio antes';
+    } else if (!this.exploration.state.bookTaken) {
+      text = 'Alguém viveu aqui… procure o livro dessa pessoa';
+    } else {
+      text = 'Você tem o livro. Continue explorando e construindo';
+    }
+    this.objectiveEl.textContent = text;
+  }
+
+  private showPopup(type: ResourceType): void {
+    this.showTextPopup(`+1 ${META[type].label}`);
+  }
+
+  private showTextPopup(text: string): void {
+    if (!this.popupsEl) return;
+    const el = document.createElement('div');
+    el.className = 'popup';
+    el.textContent = text;
+    this.popupsEl.appendChild(el);
+    while (this.popupsEl.children.length > 4) this.popupsEl.firstChild?.remove();
+    window.setTimeout(() => el.remove(), 1700);
+  }
+
+  // --- Livro de receitas ----------------------------------------------------
+
+  /** Abre o livro físico (completo) ou uma página solta recém-encontrada. */
+  private openBook(pageSpot?: BookSpot): void {
+    this.togglePanel(false);
+    if (document.pointerLockElement) document.exitPointerLock();
+    if (pageSpot) {
+      this.bookView.open([buildLoosePage(pageSpot)], { loose: true });
+    } else {
+      this.bookView.open(buildBookPages(this.exploration.state.pagesTaken), {
+        initialPage: this.bookPage,
+        onPageChange: (page) => {
+          this.bookPage = page;
+          this.save();
+        },
+      });
+    }
+  }
+
+  private closeBook(force = false): void {
+    this.bookView.close(force);
+  }
+
+  // --- Interação ----------------------------------------------------------
+
+  private bindInput(): void {
+    window.addEventListener('keydown', (e) => {
+      if (this.bookView.isOpen) {
+        if (e.code === 'ArrowRight') this.bookView.turn(1);
+        else if (e.code === 'ArrowLeft') this.bookView.turn(-1);
+        else if (e.code === 'Escape') this.closeBook();
+        return;
+      }
+      if (e.repeat) return;
+      if (e.code === 'KeyE') this.interact();
+      if (e.code === 'KeyM' || e.code === 'Tab') {
+        e.preventDefault();
+        this.togglePanel();
+      }
+      if (e.code === 'Escape') {
+        this.togglePanel(false);
+        this.closeBook();
+      }
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].includes(e.code)) {
+        const index = Number(e.code.slice(-1)) - 1;
+        const tool = this.crafted[index];
+        if (tool) this.equip(tool.id);
+      }
+    });
+    // Clique com ferramenta na mão = golpe/usar (desktop, pointer
+    // lock). O primeiro clique só captura o mouse; os seguintes usam.
+    window.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || this.bookView.isOpen) return;
+      if (this.panelEl && !this.panelEl.classList.contains('hidden')) return;
+      if (document.pointerLockElement && this.equipped()) this.useTool();
+    });
+    if (this.collectBtn) {
+      const collect = (e: Event) => {
+        e.preventDefault();
+        this.interact();
+      };
+      this.collectBtn.addEventListener('touchstart', collect, { passive: false });
+      this.collectBtn.addEventListener('pointerdown', collect);
+    }
+    if (this.useBtn) {
+      const use = (e: Event) => {
+        e.preventDefault();
+        this.useTool();
+      };
+      this.useBtn.addEventListener('touchstart', use, { passive: false });
+      this.useBtn.addEventListener('pointerdown', use);
+    }
+    document.getElementById('btn-fuse')?.addEventListener('click', () => this.tryFuse());
+    document.getElementById('btn-book')?.addEventListener('click', () => this.openBook());
+    if (this.resetBtn) {
+      this.resetBtn.addEventListener('click', () => {
+        if (!this.resetArmed) {
+          this.resetArmed = true;
+          this.resetBtn!.textContent = 'Tem certeza? Toque de novo';
+          return;
+        }
+        this.resetAll();
+        this.togglePanel(false);
+      });
+    }
+    document.getElementById('btn-close-backpack')?.addEventListener('click', () => this.togglePanel(false));
+  }
+
+  private resetAll(): void {
+    this.inventory = emptyInventory();
+    this.crafted = [];
+    this.looseParts = [];
+    this.discoveries.clear();
+    this.equippedId = null;
+    this.fusionSelection = {};
+    this.fusionMsg = '';
+    this.placed = [];
+    this.rebuildPlaced();
+    this.closeBook(true);
+    this.bookPage = 0;
+    this.exploration.state = {
+      bookTaken: false,
+      pagesTaken: [],
+      wreckComponents: fullWreckComponents(),
+      cabinComponents: fullCabinComponents(),
+    };
+    this.exploration.refresh();
+    for (const [index] of this.treeState) this.vegetation.setTreeFelled(index, false);
+    this.treeState.clear();
+    for (const [index] of this.rockState) this.vegetation.setRockFraction(index, 1);
+    this.rockState.clear();
+    this.setAimedRock(null);
+    for (const item of this.items) {
+      item.available = true;
+      item.respawnAt = 0;
+      item.portionPresent?.fill(true);
+      item.portionRespawnAt?.fill(0);
+      this.refreshInstance(item);
+    }
+    try {
+      window.localStorage.removeItem(SAVE_KEY);
+      window.localStorage.removeItem(OLD_SAVE_KEY);
+    } catch {
+      // ignore
+    }
+    this.setAimed(null);
+    this.setAimedExtra(null);
+    this.refreshCounts();
+    this.refreshHotbar();
+    this.refreshHand();
+    this.updateObjective();
+    this.refreshPanel();
+  }
+
+  // --- Mira unificada: recurso, exploração, árvore ou pedra do cenário --
+
+  /** Resto coletável de uma pedra do cenário (fonte por tamanho). */
+  private rockRemaining(index: number): number {
+    const rock = this.vegetation.rockSpots[index];
+    if (!rock) return 0;
+    return this.rockState.get(index)?.remaining ?? rockYield(rock.scale);
+  }
+
+  /**
+   * Requisito da pedra pelo tamanho: pequena à mão; média exige
+   * ferramenta de impacto equipada (machado/martelo/picareta);
+   * grande/matacão exige picareta. Devolve a pista do que falta.
+   */
+  private rockRequirement(index: number): { ok: boolean; hint: string } {
+    const rock = this.vegetation.rockSpots[index];
+    if (!rock) return { ok: false, hint: '' };
+    const cls = rockClass(rock.scale);
+    const tool = this.equipped()?.kind;
+    if (cls === 'pequena') return { ok: true, hint: 'Coletar pedra' };
+    if (cls === 'media') {
+      const ok = tool === 'machado' || tool === 'martelo' || tool === 'picareta';
+      return {
+        ok,
+        hint: ok ? 'Quebrar pedra' : 'Pedra média — equipe uma ferramenta de impacto (machado ou martelo)',
+      };
+    }
+    const ok = tool === 'picareta';
+    return { ok, hint: ok ? 'Quebrar matacão' : 'Matacão — precisa de uma picareta' };
+  }
+
+  private refreshPrompt(): void {
+    const touch = document.body.classList.contains('touch');
+    let label: string | null = null;
+    if (this.aimed) label = `Coletar ${META[this.aimed.type].label.toLowerCase()}`;
+    else if (this.aimedExtra) {
+      label = this.aimedExtra.labelFor
+        ? this.aimedExtra.labelFor(this.equipped()?.kind ?? null)
+        : this.aimedExtra.label;
+    } else if (this.aimedRock !== null) label = this.rockRequirement(this.aimedRock).hint;
+    else if (this.aimedTree !== null) label = 'Cortar árvore';
+    else if (this.waterAction === 'encher') label = 'Encher a concha de água';
+    else if (this.waterAction === 'beber') label = 'Beber a água da concha';
+    if (this.promptEl) {
+      // Desktop: clique também usa a ferramenta — o prompt diz isso
+      // (o Thiago não achou o botão de usar no desktop). Com
+      // ferramenta equipada e sem alvo, o prompt ensina o golpe.
+      const tool = this.equipped();
+      if (!label && tool && !touch) {
+        label = `usar ${TOOL_META[tool.kind].label.toLowerCase()}`;
+      }
+      if (label) {
+        const text = touch ? label : tool ? `Clique ou E — ${label}` : `E — ${label}`;
+        if (this.promptEl.textContent !== text) this.promptEl.textContent = text;
+        this.promptEl.classList.add('visible');
+      } else {
+        this.promptEl.classList.remove('visible');
+      }
+    }
+    this.collectBtn?.classList.toggle('visible', label !== null);
+    if (this.collectBtn) {
+      const rockCls = this.aimedRock !== null
+        ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
+        : null;
+      this.collectBtn.textContent = this.aimedTree !== null
+        ? 'CORTAR'
+        : rockCls && rockCls !== 'pequena'
+          ? 'QUEBRAR'
+          : this.waterAction
+            ? (this.waterAction === 'encher' ? 'ENCHER' : 'BEBER')
+            : 'COLETAR';
+    }
+    this.useBtn?.classList.toggle('visible', this.equipped() !== null);
+  }
+
+  private setAimed(item: ResourceItem | null): void {
+    if (this.aimed === item) return;
+    if (this.aimed) this.refreshInstance(this.aimed, false);
+    this.aimed = item;
+    if (item) this.refreshInstance(item, true);
+    this.ring.visible = item !== null;
+    if (item) this.ring.position.set(item.x, item.y + 0.06, item.z);
+    this.refreshPrompt();
+  }
+
+  private setAimedExtra(extra: Interactable | null): void {
+    if (this.aimedExtra === extra) return;
+    this.aimedExtra = extra;
+    this.refreshPrompt();
+  }
+
+  private setAimedTree(index: number | null): void {
+    if (this.aimedTree === index) return;
+    this.aimedTree = index;
+    this.refreshPrompt();
+  }
+
+  private setAimedRock(index: number | null): void {
+    if (this.aimedRock === index) return;
+    this.aimedRock = index;
+    if (index !== null) {
+      const rock = this.vegetation.rockSpots[index];
+      this.ring.visible = true;
+      this.ring.position.set(rock.x, rock.y + 0.06, rock.z);
+      this.ring.scale.setScalar(Math.max(0.7, rock.scale));
+    } else if (!this.aimed) {
+      this.ring.visible = false;
+    }
+    this.refreshPrompt();
+  }
+
+  /**
+   * Coleta da pedra do cenário: rende 1 pedra por vez, a fonte
+   * encolhe e só some ao esgotar; renasce devagar longe do jogador.
+   * Sem a ferramenta certa, só a pista — nada é consumido.
+   */
+  private collectRock(index: number): void {
+    const rock = this.vegetation.rockSpots[index];
+    if (!rock) return;
+    const req = this.rockRequirement(index);
+    if (!req.ok) {
+      this.showTextPopup(req.hint);
+      return;
+    }
+    const total = rockYield(rock.scale);
+    const remaining = this.rockRemaining(index);
+    if (remaining <= 0) return;
+    const next = remaining - 1;
+    const jitter = ((index * 41 + 17) % 100) / 100;
+    this.rockState.set(index, {
+      remaining: next,
+      // Pedra renasce mais devagar que recurso solto: 6–10 min.
+      respawnAt: next <= 0 ? Date.now() + lerp(360, 600, jitter) * 1000 : 0,
+    });
+    this.vegetation.setRockFraction(index, next / total);
+    const tool = this.equipped();
+    const cls = rockClass(rock.scale);
+    if (tool && cls !== 'pequena') {
+      this.swingT = 0;
+      this.wearTool(tool, cls === 'grande' ? 0.045 : 0.035);
+    }
+    this.gainItem('pedra', 1);
+    if (next <= 0) {
+      this.showTextPopup('A pedra se esgotou — ela renasce devagar');
+      this.setAimedRock(null);
+    }
+    this.save();
+  }
+
+  /** Concha como recipiente: encher na água (sem sede ainda, só a ação). */
+  private fillShellWater(): void {
+    if (!fillShell(this.inventory)) return;
+    this.showTextPopup('💧 Concha com água');
+    this.refreshCounts('concha_agua');
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Beber esvazia a concha, que volta a ser concha comum. */
+  private drinkShellWater(): void {
+    if (!drinkShell(this.inventory)) return;
+    this.showTextPopup('Você bebeu a água da concha');
+    this.refreshCounts('concha');
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** E / botão COLETAR: recurso, exploração, pedra, árvore ou água. */
+  private interact(): void {
+    if (this.aimed) this.collectAimed();
+    else if (this.aimedExtra) this.aimedExtra.action();
+    else if (this.aimedRock !== null) this.collectRock(this.aimedRock);
+    else if (this.aimedTree !== null) this.useTool();
+    else if (this.waterAction === 'encher') this.fillShellWater();
+    else if (this.waterAction === 'beber') this.drinkShellWater();
+  }
+
+  private collectAimed(): void {
+    const item = this.aimed;
+    if (!item || !item.available) return;
+    const { respawnMinSeconds, respawnMaxSeconds } = CONFIG.resources;
+    if (isSource(item.type)) {
+      const b = item.portionPresent!.indexOf(true);
+      if (b < 0) return;
+      item.portionPresent![b] = false;
+      const jitter = ((item.index * 37 + b * 53 + item.type.length * 13) % 100) / 100;
+      const delay = lerp(respawnMinSeconds, respawnMaxSeconds, jitter);
+      item.portionRespawnAt![b] = Date.now() + delay * 1000;
+      this.syncSource(item);
+    } else {
+      item.available = false;
+      const jitter = ((item.index * 37 + item.type.length * 13) % 100) / 100;
+      const delay = lerp(respawnMinSeconds, respawnMaxSeconds, jitter);
+      item.respawnAt = Date.now() + delay * 1000;
+    }
+    this.refreshInstance(item, item.available);
+    // Adaga de pedra colhe melhor: +1 extra a cada 4 colheitas de
+    // fonte. Faca curta de concha corta fonte também, mas a lâmina
+    // de concha desgasta rápido e não rende extra.
+    let gained = 1;
+    const tool = this.equipped();
+    if (tool?.kind === 'adaga' && isSource(item.type)) {
+      this.daggerCounter++;
+      if (this.daggerCounter % 4 === 0) gained = 2;
+      this.wearTool(tool, 0.02);
+    } else if (tool?.kind === 'faca' && isSource(item.type)) {
+      this.wearTool(tool, 0.02);
+    }
+    this.gainItem(item.type, gained);
+    if (!item.available) this.setAimed(null);
+  }
+
+  // --- Ferramentas: equipar, usar, desgastar, desmontar -------------------
+
+  private equipped(): CraftedItem | null {
+    return this.crafted.find((c) => c.id === this.equippedId) ?? null;
+  }
+
+  private equip(id: string): void {
+    this.equippedId = this.equippedId === id ? null : id;
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshCraftedUi();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Desmonta devolvendo todas as partes COM o desgaste atual. */
+  private dismantle(id: string): void {
+    const tool = this.crafted.find((c) => c.id === id);
+    if (!tool) return;
+    const parts = disassemble(this.inventory, tool, this.looseParts);
+    this.crafted = this.crafted.filter((c) => c.id !== id);
+    if (this.equippedId === id) this.equippedId = this.crafted[0]?.id ?? null;
+    this.showTextPopup(
+      `Desmontado: ${parts.map((p) => `+${p.qty} ${ITEM_META[p.item].label} (${Math.round(p.condition * 100)}%)`).join(', ')}`,
+    );
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /**
+   * Desgaste por parte: fio/ponta sofre mais, cabo menos, material
+   * melhor dura mais. Parte que zera quebra SÓ ela (vira resto menor);
+   * as outras voltam com o desgaste atual. Aviso antes de quebrar.
+   */
+  private wearTool(tool: CraftedItem, amount: number): void {
+    const { broken, becameCritical } = wearToolParts(tool, amount);
+    if (broken.length > 0) {
+      const { scraps } = breakTool(this.inventory, this.looseParts, tool, broken);
+      this.crafted = this.crafted.filter((c) => c.id !== tool.id);
+      if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
+      const brokenNames = broken.map((p) => p.origin).join(', ');
+      this.showTextPopup(
+        `💥 Quebrou: ${brokenNames} — resto e demais partes recuperados (${scraps.map((p) => ITEM_META[p.item].label).join(', ')})`,
+      );
+      this.refreshCounts();
+      this.refreshPanel();
+      this.refreshHand();
+      this.refreshPrompt();
+    } else if (becameCritical) {
+      this.showTextPopup(`⚠️ ${TOOL_META[tool.kind].label} quase quebrando (componente a ${Math.round(weakestPartCondition(tool) * 100)}%)`);
+    }
+    this.refreshHotbar();
+    this.save();
+  }
+
+  private refreshHotbar(): void {
+    const bar = document.getElementById('hotbar');
+    if (!bar) return;
+    bar.innerHTML = '';
+    bar.classList.toggle('visible', this.crafted.length > 0);
+    this.crafted.slice(0, 6).forEach((tool, i) => {
+      const slot = document.createElement('div');
+      slot.className = `hot-slot${tool.id === this.equippedId ? ' equipped' : ''}`;
+      const cond = toolIntegrity(tool);
+      slot.title = `${TOOL_META[tool.kind].label} · integridade ${Math.round(cond * 100)}%`;
+      slot.innerHTML = `<span class="hot-key">${i + 1}</span>${TOOL_META[tool.kind].icon}`
+        + `<span class="hot-cond"><span class="hot-cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}" style="width:${Math.round(cond * 100)}%"></span></span>`;
+      slot.addEventListener('click', () => this.equip(tool.id));
+      bar.appendChild(slot);
+    });
+  }
+
+  /**
+   * Viewmodel em primeira pessoa: MÃO + antebraço low poly procedural
+   * segurando a ferramenta (dedos envolvendo o cabo), no canto
+   * inferior direito. Correção do defeito visto pelo Thiago: a posição
+   * antiga (x=0,42 a 0,75 m) ficava FORA do frustum horizontal no
+   * celular em pé (meia-largura visível ≈0,33 m nesse aspecto), então
+   * a adaga equipada não aparecia. Agora a posição é calculada do
+   * frustum real (fov/aspecto): sempre dentro da tela, sem cobrir o
+   * centro, no celular e no PC. depthTest desligado + renderOrder
+   * alto: a mão não atravessa parede de forma gritante (padrão FPS).
+   */
+  private layoutHand(camera: THREE.PerspectiveCamera): void {
+    const dist = 0.68;
+    const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * dist;
+    const halfW = halfH * camera.aspect;
+    const x = Math.min(0.34, Math.max(0.13, halfW * 0.56));
+    const y = -halfH * 0.64;
+    this.handGroup.position.set(x, y, -dist);
+    // Inclinação da lâmina para cima/esquerda, menor no celular em pé
+    // (tela estreita): a ponta fica no quadrante inferior direito,
+    // sem cobrir a mira nem sair do frustum.
+    this.handTiltZ = camera.aspect < 0.8 ? 0.1 : camera.aspect < 1.2 ? 0.18 : 0.3;
+    this.handGroup.rotation.set(0.18, -0.22, this.handTiltZ);
+    const scale = camera.aspect < 0.8 ? 0.8 : 1.0;
+    this.handGroup.scale.setScalar(scale);
+    this.handBase = { x, y, z: -dist };
+  }
+
+  private handBase = { x: 0.3, y: -0.31, z: -0.68 };
+  private handTiltZ = 0.3;
+
+  private buildHandModels(): void {
+    const wood = new THREE.MeshStandardMaterial({ color: 0x8a6238, flatShading: true, roughness: 1, emissive: 0x1c1005 });
+    const stone = new THREE.MeshStandardMaterial({ color: 0x9a9284, flatShading: true, roughness: 1, emissive: 0x141210 });
+    const shell = new THREE.MeshStandardMaterial({ color: 0xf6e3d3, flatShading: true, roughness: 0.65, emissive: 0x2a1a14 });
+    const rope = new THREE.MeshStandardMaterial({ color: 0xc2a878, flatShading: true, roughness: 1, emissive: 0x1a1206 });
+    const skin = new THREE.MeshStandardMaterial({ color: 0xb97a52, flatShading: true, roughness: 0.9, emissive: 0x2a1408 });
+    const skinDark = new THREE.MeshStandardMaterial({ color: 0xa06844, flatShading: true, roughness: 0.9, emissive: 0x221006 });
+    const sleeve = new THREE.MeshStandardMaterial({ color: 0x2e6f6a, flatShading: true, roughness: 1, emissive: 0x061414 });
+    const allMats = [wood, stone, shell, rope, skin, skinDark, sleeve];
+    for (const mat of allMats) {
+      // Viewmodel sempre por cima do mundo: sem teste de profundidade
+      // e na fila dos transparentes com renderOrder altíssimo — a
+      // água e as nuvens (transparentes, desenhadas depois dos
+      // opacos) não cobrem mais a mão/ferramenta, nem de longe.
+      // Névoa desligada: distância não lava o viewmodel.
+      mat.depthTest = false;
+      mat.depthWrite = false;
+      mat.transparent = true;
+      mat.fog = false;
+    }
+
+    const add = (g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material,
+      x: number, y: number, z: number, rx = 0, ry = 0, rz = 0,
+      sx = 1, sy = 1, sz = 1, order = 995): THREE.Mesh => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      mesh.rotation.set(rx, ry, rz);
+      mesh.scale.set(sx, sy, sz);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = order;
+      g.add(mesh);
+      return mesh;
+    };
+
+    /** Segmento cilíndrico entre dois pontos (antebraço alinhado). */
+    const limb = (
+      g: THREE.Group,
+      from: THREE.Vector3,
+      to: THREE.Vector3,
+      radiusFrom: number,
+      radiusTo: number,
+      mat: THREE.Material,
+      order: number,
+    ): THREE.Mesh => {
+      const dir = to.clone().sub(from);
+      const length = dir.length();
+      const mesh = add(
+        g,
+        new THREE.CylinderGeometry(radiusTo, radiusFrom, length, 7),
+        mat,
+        (from.x + to.x) / 2,
+        (from.y + to.y) / 2,
+        (from.z + to.z) / 2,
+        0, 0, 0, 1, 1, 1, order,
+      );
+      mesh.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        dir.normalize(),
+      );
+      return mesh;
+    };
+
+    /**
+     * Mão segurando um cabo vertical (eixo Y) com empunhadura na
+     * origem: antebraço vindo do canto inferior direito, palma atrás
+     * do cabo, quatro dedos enrolados ao redor dele e polegar na
+     * frente. `gripRadius` acompanha a grossura do cabo.
+     */
+    const buildHand = (gripRadius: number): THREE.Group => {
+      const hand = new THREE.Group();
+      // Antebraço ALINHADO: segmento do cotovelo (canto inferior
+      // direito) até o pulso encostado na palma/cabo. Antes era um
+      // cilindro solto girado no chute: em repouso disfarçava, no
+      // golpe o braço ficava ortogonal, sem encostar na mão
+      // (defeito visto pelo Thiago). Mão, braço e ferramenta são um
+      // conjunto rígido só — o golpe gira o grupo inteiro.
+      const wrist = new THREE.Vector3(gripRadius + 0.03, -0.085, 0.045);
+      const elbow = new THREE.Vector3(0.37, -0.55, 0.21);
+      limb(hand, elbow, wrist, 0.075, 0.05, skin, 990);
+      // Manga no trecho do cotovelo, no mesmo eixo do antebraço.
+      const sleeveFrom = elbow.clone();
+      const sleeveTo = elbow.clone().lerp(wrist, 0.3);
+      limb(hand, sleeveFrom, sleeveTo, 0.09, 0.082, sleeve, 990);
+      // Palma atrás do cabo (lado da câmera/direita), ligada ao pulso.
+      add(hand, new THREE.DodecahedronGeometry(0.085, 0), skin,
+        gripRadius + 0.045, -0.02, 0.035, 0.2, 0.3, -0.25, 0.85, 1.25, 0.75, 996);
+      // Quatro dedos enrolados ao redor do cabo (arcos de toro).
+      const fingerY = [0.055, 0.018, -0.019, -0.056];
+      fingerY.forEach((fy, i) => {
+        const r = gripRadius + 0.017 - i * 0.0015;
+        add(hand, new THREE.TorusGeometry(r, 0.0165, 6, 14, Math.PI * 1.45),
+          i % 2 === 0 ? skin : skinDark,
+          0, fy, 0, Math.PI / 2, 0, 2.35, 1, 1, 1, 997);
+        // Ponta do dedo fechando a volta, do lado da palma.
+        const tipAngle = 2.35 + Math.PI * 1.45;
+        add(hand, new THREE.SphereGeometry(0.0165, 6, 5), skin,
+          Math.cos(tipAngle) * r, fy, -Math.sin(tipAngle) * r, 0, 0, 0, 1, 1, 1, 997);
+      });
+      // Polegar cruzando a frente do cabo, na diagonal.
+      add(hand, new THREE.CapsuleGeometry(0.017, 0.075, 3, 6), skin,
+        -gripRadius - 0.012, 0.045, -0.028, 0.5, 0, 0.95, 1, 1, 1, 997);
+      return hand;
+    };
+
+    // Machado: cabo grosso, cabeça de pedra no topo.
+    const axe = new THREE.Group();
+    add(axe, new THREE.CylinderGeometry(0.026, 0.032, 0.66, 7), wood, 0, 0.1, 0);
+    add(axe, new THREE.DodecahedronGeometry(0.15, 0), stone, -0.07, 0.42, -0.02, 0.4, 0.3, 0.35, 1.25, 0.85, 0.55);
+    add(axe, new THREE.TorusGeometry(0.042, 0.02, 6, 12), rope, 0, 0.36, 0, Math.PI / 2, 0, 0);
+    axe.add(buildHand(0.03));
+    this.handModels.set('machado', axe);
+
+    // Adaga: cabo curto, lâmina de concha/pedra apontando para cima.
+    const dagger = new THREE.Group();
+    add(dagger, new THREE.CylinderGeometry(0.024, 0.029, 0.26, 7), wood, 0, -0.01, 0);
+    add(dagger, new THREE.TorusGeometry(0.038, 0.018, 6, 12), rope, 0, 0.11, 0, Math.PI / 2, 0, 0);
+    add(dagger, new THREE.ConeGeometry(0.062, 0.42, 6), stone, -0.015, 0.36, -0.01, 0, 0, 0.1, 1, 1, 0.42);
+    dagger.add(buildHand(0.027));
+    this.handModels.set('adaga', dagger);
+
+    // Faca curta: cabo curto, lâmina de concha menor e mais larga.
+    const knife = new THREE.Group();
+    add(knife, new THREE.CylinderGeometry(0.022, 0.027, 0.22, 7), wood, 0, -0.02, 0);
+    add(knife, new THREE.TorusGeometry(0.036, 0.017, 6, 12), rope, 0, 0.09, 0, Math.PI / 2, 0, 0);
+    add(knife, new THREE.ConeGeometry(0.075, 0.3, 6), shell, -0.012, 0.27, -0.01, 0, 0, 0.14, 1, 1, 0.38);
+    knife.add(buildHand(0.025));
+    this.handModels.set('faca', knife);
+
+    // Lança: haste longa na diagonal, ponta de pedra no alto.
+    const spear = new THREE.Group();
+    add(spear, new THREE.CylinderGeometry(0.02, 0.026, 1.3, 7), wood, 0, 0.22, 0);
+    add(spear, new THREE.TorusGeometry(0.034, 0.016, 6, 12), rope, 0, 0.82, 0, Math.PI / 2, 0, 0);
+    add(spear, new THREE.ConeGeometry(0.055, 0.34, 6), stone, 0, 1.0, 0, 0, 0, 0, 1, 1, 0.5);
+    spear.scale.setScalar(0.68);
+    spear.add(buildHand(0.024));
+    this.handModels.set('lanca', spear);
+
+    // Picareta: cabo longo, ponta curva de pedra atravessada no topo.
+    const pick = new THREE.Group();
+    add(pick, new THREE.CylinderGeometry(0.024, 0.03, 0.78, 7), wood, 0, 0.16, 0);
+    add(pick, new THREE.TorusGeometry(0.04, 0.019, 6, 12), rope, 0, 0.48, 0, Math.PI / 2, 0, 0);
+    add(pick, new THREE.ConeGeometry(0.07, 0.44, 6), stone, -0.16, 0.52, -0.02, 0, 0, 1.85, 1, 1, 0.5);
+    add(pick, new THREE.ConeGeometry(0.06, 0.3, 6), stone, 0.12, 0.54, -0.02, 0, 0, -1.7, 1, 1, 0.5);
+    pick.add(buildHand(0.028));
+    this.handModels.set('picareta', pick);
+
+    // Martelo: cabo curto, cabeça pesada de pedra dos dois lados.
+    const hammer = new THREE.Group();
+    add(hammer, new THREE.CylinderGeometry(0.026, 0.032, 0.56, 7), wood, 0, 0.08, 0);
+    add(hammer, new THREE.TorusGeometry(0.042, 0.02, 6, 12), rope, 0, 0.32, 0, Math.PI / 2, 0, 0);
+    add(hammer, new THREE.DodecahedronGeometry(0.14, 0), stone, -0.1, 0.4, -0.02, 0.3, 0.5, 0.2, 1.1, 0.9, 0.8);
+    add(hammer, new THREE.DodecahedronGeometry(0.12, 0), stone, 0.1, 0.41, -0.02, 0.7, 0.2, 0.4, 1.05, 0.9, 0.8);
+    hammer.add(buildHand(0.03));
+    this.handModels.set('martelo', hammer);
+
+    for (const model of this.handModels.values()) {
+      model.visible = false;
+      this.handGroup.add(model);
+    }
+  }
+
+  private refreshHand(): void {
+    const tool = this.equipped();
+    for (const [kind, model] of this.handModels) {
+      model.visible = tool?.kind === kind;
+    }
+  }
+
+  /** Golpe com a ferramenta equipada (clique / USAR / E na árvore). */
+  private useTool(): void {
+    const tool = this.equipped();
+    if (!tool) return;
+    this.swingT = 0;
+    if (this.aimedRock !== null) {
+      this.collectRock(this.aimedRock);
+    } else if (this.aimedExtra
+      && (this.aimedExtra.id.startsWith('naufragio-') || this.aimedExtra.id.startsWith('cabana-'))) {
+      this.aimedExtra.action();
+    } else if (tool.kind === 'machado' && this.aimedTree !== null) {
+      this.chopTree(this.aimedTree, tool);
+    } else if ((tool.kind === 'adaga' || tool.kind === 'faca') && this.aimed && isSource(this.aimed.type)) {
+      this.collectAimed();
+    } else {
+      // Golpe no ar desgasta pouco; lança já preparada para o uso
+      // futuro (caça) com o mesmo desgaste por parte.
+      this.wearTool(tool, 0.004);
+    }
+  }
+
+  private chopTree(index: number, tool: CraftedItem): void {
+    const state = this.treeState.get(index) ?? { hits: 0, felledUntil: 0 };
+    if (state.felledUntil > Date.now()) return;
+    state.hits++;
+    this.treeShake.set(index, 0.09);
+    this.vegetation.shakeTree(index, 0.09);
+    this.gainItem('madeira', 1);
+    const hitsNeeded = 5 - tool.quality; // ferramenta melhor derruba antes
+    if (state.hits >= hitsNeeded) {
+      state.hits = 0;
+      // Renasce devagar (10 min) e só longe do jogador — fonte no ciclo.
+      state.felledUntil = Date.now() + 10 * 60 * 1000;
+      this.vegetation.setTreeFelled(index, true);
+      this.showTextPopup('🌳 Árvore derrubada — ficou o toco');
+      this.setAimedTree(null);
+    }
+    this.treeState.set(index, state);
+    this.wearTool(tool, 0.045);
+    this.save();
+  }
+
+  // --- Fogueira / abrigo colocáveis ----------------------------------------
+
+  private placeStructure(kind: 'fogueira' | 'abrigo' | 'mesa'): void {
+    if (this.inventory[kind] <= 0) return;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
+    const x = this.lastPlayerPos.x + dir.x * 2.3;
+    const z = this.lastPlayerPos.z + dir.z * 2.3;
+    const y = terrainHeight(x, z);
+    if (y < 0.15) {
+      this.fusionMsg = CONSTRUCTION_FAIL_MESSAGE;
+      this.refreshFusionUi();
+      return;
+    }
+    this.inventory[kind]--;
+    this.placed.push({ kind, x, y, z, rot: Math.atan2(dir.x, dir.z) });
+    this.rebuildPlaced();
+    this.togglePanel(false);
+    this.showTextPopup(kind === 'fogueira' ? '🔥 Fogueira colocada' : kind === 'mesa' ? '🪑 Mesa de trabalho colocada' : '⛺ Abrigo colocado');
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
+  }
+
+  private rebuildPlaced(): void {
+    this.placedGroup.clear();
+    this.fireLights = [];
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
+    for (const pl of this.placed) {
+      const g = new THREE.Group();
+      g.position.set(pl.x, pl.y, pl.z);
+      g.rotation.y = pl.rot;
+      if (pl.kind === 'fogueira') {
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.19, 0), stoneMat);
+          stone.position.set(Math.cos(a) * 0.62, 0.1, Math.sin(a) * 0.62);
+          stone.castShadow = true;
+          g.add(stone);
+        }
+        for (let i = 0; i < 4; i++) {
+          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.95, 6), woodMat);
+          const a = (i / 4) * Math.PI * 2 + 0.4;
+          log.position.set(Math.cos(a) * 0.18, 0.16, Math.sin(a) * 0.18);
+          log.rotation.set(Math.PI / 2.6, 0, a);
+          log.castShadow = true;
+          g.add(log);
+        }
+        const flames = new THREE.Group();
+        const flameMats = [
+          new THREE.MeshBasicMaterial({ color: 0xff7a26 }),
+          new THREE.MeshBasicMaterial({ color: 0xffb03a }),
+          new THREE.MeshBasicMaterial({ color: 0xffe08a }),
+        ];
+        flameMats.forEach((mat, i) => {
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.34 - i * 0.09, 0.95 - i * 0.18, 6), mat);
+          cone.position.y = 0.55 + i * 0.12;
+          flames.add(cone);
+        });
+        g.add(flames);
+        const light = new THREE.PointLight(0xff9a3c, 14, 13, 1.8);
+        light.position.y = 1.0;
+        g.add(light);
+        this.fireLights.push({ light, flames, phase: Math.random() * 10 });
+      } else if (pl.kind === 'mesa') {
+        // Mesa de trabalho: tampo de tábuas, pernas e travessas.
+        const topMat = new THREE.MeshStandardMaterial({ color: 0xa97c4c, flatShading: true, roughness: 1 });
+        for (let i = 0; i < 3; i++) {
+          const plank = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.1, 0.34), topMat);
+          plank.position.set(0, 0.8, -0.36 + i * 0.36);
+          plank.castShadow = true;
+          plank.receiveShadow = true;
+          g.add(plank);
+        }
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const leg = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.8, 0.13), woodMat);
+            leg.position.set(sx * 0.8, 0.4, sz * 0.42);
+            leg.castShadow = true;
+            g.add(leg);
+          }
+          const brace = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), woodMat);
+          brace.position.set(sx * 0.8, 0.28, 0);
+          g.add(brace);
+        }
+        const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.07, 0.8), woodMat);
+        shelf.position.y = 0.24;
+        shelf.castShadow = true;
+        g.add(shelf);
+        // Ferramentinha sobre o tampo: lê como lugar de trabalho.
+        const mini = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11, 0), stoneMat);
+        mini.position.set(-0.55, 0.92, 0.1);
+        mini.castShadow = true;
+        g.add(mini);
+      } else {
+        // Abrigo em A: duas águas de galhos/folhas + fundo.
+        for (const side of [-1, 1]) {
+          const roof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 2.5), leafMat);
+          roof.position.set(side * 0.82, 1.05, 0);
+          roof.rotation.z = side * -0.82;
+          roof.castShadow = true;
+          roof.receiveShadow = true;
+          g.add(roof);
+          for (let i = 0; i < 3; i++) {
+            const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.3, 6), woodMat);
+            pole.position.set(side * 0.85, 1.0, -1.0 + i * 1.0);
+            pole.rotation.z = side * -0.82;
+            pole.castShadow = true;
+            g.add(pole);
+          }
+        }
+        const back = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.7, 0.12), leafMat);
+        back.position.set(0, 0.85, -1.15);
+        back.castShadow = true;
+        g.add(back);
+        const ridge = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.7, 6), woodMat);
+        ridge.rotation.x = Math.PI / 2;
+        ridge.position.y = 1.78;
+        g.add(ridge);
+      }
+      this.placedGroup.add(g);
+    }
+  }
+
+  /** Chamado a cada quadro: mira, destaque, respawn longe do jogador. */
+  update(dt: number, camera: THREE.PerspectiveCamera, playerPos: THREE.Vector3): void {
+    camera.getWorldDirection(tmpDir);
+    this.lastPlayerPos.copy(playerPos);
+    this.lastCamDir.copy(tmpDir);
+    const touch = document.body.classList.contains('touch');
+    const reach = CONFIG.resources.interactRadius;
+
+    // Candidatos: recursos, exploração e árvores (com machado na mão).
+    type Candidate =
+      | { kind: 'resource'; item: ResourceItem; score: number }
+      | { kind: 'extra'; extra: Interactable; score: number }
+      | { kind: 'tree'; index: number; score: number }
+      | { kind: 'rock'; index: number; score: number };
+    let best: Candidate | null = null;
+    // Mira precisa (regra do Thiago): tolerância diminuída — antes
+    // dot > 0,86 (ou perto < 1,3 m) e celular aceitava dist < 2,6 com
+    // dot > 0,15; agora dot > 0,94 (ou < 0,9 m) e celular dist < 1,7
+    // com dot > 0,55. Alvo grande (componente do casco) usa o raio
+    // angular dele, com piso de precisão. Apontar de verdade coleta.
+    const consider = (
+      pos: THREE.Vector3,
+      make: (score: number) => Candidate,
+      aimRadius = 0,
+    ): void => {
+      tmpVec.copy(pos).sub(playerPos);
+      const dist = tmpVec.length();
+      if (dist > reach + aimRadius) return;
+      const dot = tmpVec.normalize().dot(tmpDir);
+      const angular = aimRadius > 0
+        ? Math.max(0.9, Math.cos(Math.atan2(aimRadius, Math.max(dist, 0.01))))
+        : 0.94;
+      const aimedOk = dot > angular || dist < 0.9;
+      const nearOk = touch && dist < 1.7 && dot > 0.55;
+      if (!aimedOk && !nearOk) return;
+      const score = dist - dot * 1.2;
+      if (!best || score < best.score) best = make(score);
+    };
+
+    for (const item of this.items) {
+      if (!item.available) continue;
+      consider(tmpVec.set(item.x, item.y + 0.45, item.z).clone(), (score) => ({ kind: 'resource', item, score }));
+    }
+    for (const extra of this.interactables) {
+      if (!extra.available()) continue;
+      consider(extra.position, (score) => ({ kind: 'extra', extra, score }), extra.aimRadius ?? 0);
+    }
+    // Pedras do cenário: todas miráveis (o prompt diz o requisito).
+    // Alcance medido até a borda da pedra, não até o centro.
+    this.vegetation.rockSpots.forEach((rock, index) => {
+      if (this.rockRemaining(index) <= 0) return;
+      tmpVec.set(rock.x, rock.y + rock.scale * 0.45, rock.z).sub(playerPos);
+      const dist = Math.max(0, tmpVec.length() - rock.scale * 0.7);
+      if (dist > reach) return;
+      const dot = tmpVec.normalize().dot(tmpDir);
+      const aimedOk = dot > 0.92 || dist < 0.9;
+      const nearOk = touch && dist < 1.7 && dot > 0.55;
+      if (!aimedOk && !nearOk) return;
+      const score = dist - dot * 1.2 + 0.15;
+      if (!best || score < best.score) best = { kind: 'rock', index, score };
+    });
+    if (this.equipped()?.kind === 'machado') {
+      this.vegetation.treeSpots.forEach((tree, index) => {
+        const state = this.treeState.get(index);
+        if (state && state.felledUntil > Date.now()) return;
+        consider(
+          new THREE.Vector3(tree.x, tree.y + 1.3 * tree.scale, tree.z),
+          (score) => ({ kind: 'tree', index, score: score + 0.25 }),
+        );
+      });
+    }
+
+    const chosen = best as Candidate | null;
+    this.setAimed(chosen?.kind === 'resource' ? chosen.item : null);
+    this.setAimedExtra(chosen?.kind === 'extra' ? chosen.extra : null);
+    this.setAimedTree(chosen?.kind === 'tree' ? chosen.index : null);
+    this.setAimedRock(chosen?.kind === 'rock' ? chosen.index : null);
+
+    // Concha-recipiente: na água (vadear/nadar), encher; com água e
+    // sem concha vazia, beber. Prompt só sem alvo mirado.
+    const inWater = terrainHeight(playerPos.x, playerPos.z) < -0.05;
+    const nextWater = inWater && this.inventory.concha > 0
+      ? 'encher'
+      : inWater && this.inventory.concha_agua > 0
+        ? 'beber'
+        : null;
+    if (nextWater !== this.waterAction) this.waterAction = nextWater;
+    this.refreshPrompt();
+
+    if (this.aimed) {
+      this.ringPhase += dt * 3.2;
+      const pulse = 1 + Math.sin(this.ringPhase) * 0.1;
+      this.ring.scale.setScalar(pulse * this.aimed.scale);
+      this.ring.position.y = this.aimed.y + 0.06;
+    } else if (this.aimedRock !== null) {
+      const rock = this.vegetation.rockSpots[this.aimedRock];
+      this.ringPhase += dt * 3.2;
+      const pulse = 1 + Math.sin(this.ringPhase) * 0.08;
+      const frac = this.rockRemaining(this.aimedRock) / rockYield(rock.scale);
+      this.ring.scale.setScalar(pulse * Math.max(0.7, rock.scale * (0.32 + 0.68 * frac)));
+      this.ring.position.set(rock.x, rock.y + 0.06, rock.z);
+    }
+
+    // Viewmodel: posição pelo frustum (celular em pé incluso),
+    // balanço ao andar e golpe ao usar — mão e ferramenta juntas.
+    this.layoutHand(camera);
+    if (this.hasPrevPos && dt > 0) {
+      const speed = Math.hypot(
+        playerPos.x - this.prevPlayerPos.x,
+        playerPos.z - this.prevPlayerPos.z,
+      ) / dt;
+      this.lastSpeed = speed;
+      const target = Math.min(1, speed / 4.6);
+      this.bobAmount += (target - this.bobAmount) * Math.min(1, dt * 6);
+      this.bobPhase += dt * (4 + speed * 1.1) * (speed > 0.3 ? 1 : 0);
+    }
+    this.prevPlayerPos.copy(playerPos);
+    this.hasPrevPos = true;
+    const bobY = Math.sin(this.bobPhase * 2) * 0.014 * this.bobAmount;
+    const bobX = Math.cos(this.bobPhase) * 0.01 * this.bobAmount;
+    let swing = 0;
+    if (this.swingT < 1) {
+      this.swingT = Math.min(1, this.swingT + dt * 3.4);
+      swing = Math.sin(this.swingT * Math.PI);
+    }
+    this.handGroup.position.set(
+      this.handBase.x + bobX - swing * 0.05,
+      this.handBase.y + bobY + swing * 0.07,
+      this.handBase.z - swing * 0.16,
+    );
+    this.handGroup.rotation.set(
+      0.18 - swing * 0.85 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount,
+      -0.22 - swing * 0.25,
+      this.handTiltZ - swing * 0.4 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount,
+    );
+
+    // Fogo tremulando.
+    const now = Date.now();
+    for (const fire of this.fireLights) {
+      const t = now * 0.008 + fire.phase;
+      fire.light.intensity = 13 + Math.sin(t * 2.7) * 2.4 + Math.sin(t * 6.1) * 1.4;
+      fire.flames.scale.set(1 + Math.sin(t * 3.3) * 0.08, 1 + Math.sin(t * 4.7) * 0.16, 1);
+      fire.flames.rotation.y = t * 0.35;
+    }
+
+    // Arbusto/tufo balança quando o jogador atravessa (resistência
+    // visual); ao sair, a instância volta ao repouso uma vez.
+    for (const item of this.items) {
+      if (item.type !== 'fruta' && item.type !== 'fibra') continue;
+      const radius = (item.type === 'fruta' ? 0.85 : 0.5) * item.scale;
+      const inside = Math.hypot(item.x - playerPos.x, item.z - playerPos.z) < radius
+        && Math.abs(playerPos.y - CONFIG.player.eyeHeight - item.y) < 1.6;
+      if (inside && this.lastSpeed > 0.2) {
+        this.activeBrush.add(item.id);
+        const sway = Math.sin(now * 0.018 + item.index * 1.7) * 0.07
+          * Math.min(1, this.lastSpeed / 4);
+        this.refreshInstance(item, this.aimed === item, sway);
+      } else if (this.activeBrush.has(item.id)) {
+        this.activeBrush.delete(item.id);
+        this.refreshInstance(item, this.aimed === item);
+      }
+    }
+
+    // Balanço das árvores acertadas volta ao normal.
+    for (const [index, amount] of this.treeShake) {
+      const next = amount * Math.exp(-9 * dt);
+      if (next < 0.004) {
+        this.treeShake.delete(index);
+        this.vegetation.shakeTree(index, 0);
+      } else {
+        this.treeShake.set(index, next);
+        this.vegetation.shakeTree(index, next * Math.sin(now * 0.045));
+      }
+    }
+
+    // Árvores derrubadas renascem devagar, longe do jogador.
+    let changed = false;
+    for (const [index, state] of this.treeState) {
+      if (state.felledUntil > 0 && now >= state.felledUntil) {
+        const tree = this.vegetation.treeSpots[index];
+        if (tree && Math.hypot(tree.x - playerPos.x, tree.z - playerPos.z) >= RESPAWN_MIN_PLAYER_DIST) {
+          state.felledUntil = 0;
+          state.hits = 0;
+          this.vegetation.setTreeFelled(index, false);
+          changed = true;
+        }
+      }
+    }
+
+    // Pedras esgotadas renascem devagar, só longe do jogador.
+    for (const [index, state] of this.rockState) {
+      if (state.remaining > 0 || state.respawnAt <= 0 || now < state.respawnAt) continue;
+      const rock = this.vegetation.rockSpots[index];
+      if (!rock) continue;
+      if (Math.hypot(rock.x - playerPos.x, rock.z - playerPos.z) < RESPAWN_MIN_PLAYER_DIST) continue;
+      state.remaining = rockYield(rock.scale);
+      state.respawnAt = 0;
+      this.vegetation.setRockFraction(index, 1);
+      changed = true;
+    }
+
+    // Respawn lento, e só com o jogador longe do ponto (nada surge na
+    // frente dele). Porções de fonte renascem uma a uma pelos seus
+    // horários individuais.
+    for (const item of this.items) {
+      const far = Math.hypot(item.x - playerPos.x, item.z - playerPos.z) >= RESPAWN_MIN_PLAYER_DIST;
+      if (!far) continue;
+      if (isSource(item.type)) {
+        let regrew = false;
+        for (let b = 0; b < PORTIONS[item.type]!; b++) {
+          const at = item.portionRespawnAt![b];
+          if (!item.portionPresent![b] && at > 0 && now >= at) {
+            item.portionPresent![b] = true;
+            item.portionRespawnAt![b] = 0;
+            regrew = true;
+          }
+        }
+        if (regrew) {
+          this.syncSource(item);
+          this.refreshInstance(item);
+          changed = true;
+        }
+      } else if (!item.available && item.respawnAt > 0 && now >= item.respawnAt) {
+        item.available = true;
+        item.respawnAt = 0;
+        this.refreshInstance(item);
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+}

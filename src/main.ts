@@ -1,0 +1,85 @@
+import * as THREE from 'three';
+import { CONFIG } from './config';
+import { buildTerrain, buildVegetation } from './island';
+import { buildSky } from './sky';
+import { Player } from './player';
+import { ResourceSystem } from './resources';
+
+/**
+ * Ponto de entrada: monta a ilha, o céu/oceano, os recursos coletáveis
+ * (Camadas 2–3) e o jogador. Camadas futuras entram como módulos novos
+ * ligados aqui, sem reescrever a base.
+ */
+const container = document.getElementById('game');
+if (!container) throw new Error('Elemento #game não encontrado');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xcfe0ea, CONFIG.render.fogNear, CONFIG.render.fogFar);
+
+const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 1400);
+
+scene.add(buildTerrain());
+const vegetation = buildVegetation();
+scene.add(vegetation.group);
+const sky = buildSky();
+scene.add(sky.group);
+
+const resources = new ResourceSystem(vegetation, camera);
+scene.add(camera); // ferramenta na mão presa à câmera
+scene.add(resources.group);
+
+const player = new Player(
+  camera,
+  renderer.domElement,
+  [...vegetation.colliders, ...resources.colliders],
+  (x, z, feetY) => resources.platformHeightAt(x, z, feetY),
+  () => resources.dynamicColliders(),
+  (x, z, feetY) => resources.brushSlowFactorAt(x, z, feetY),
+);
+
+// A dica de controles some depois da primeira interação (ou sozinha).
+const hint = document.getElementById('hint');
+const fadeHint = () => hint?.classList.add('faded');
+player.onFirstInteract = () => window.setTimeout(fadeHint, 3500);
+window.setTimeout(fadeHint, 12000);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const clock = new THREE.Clock();
+let elapsed = 0;
+
+// Névoa acima e abaixo d'água; a submersão do jogador mistura as duas.
+const fogAbove = { color: new THREE.Color(0xcfe0ea), near: CONFIG.render.fogNear, far: CONFIG.render.fogFar };
+const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
+
+function animate(): void {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+  player.update(dt);
+  vegetation.updateGrass(player.position, elapsed);
+  resources.update(dt, camera, player.position);
+  sky.update(elapsed, player.position);
+  sky.setUnderwater(player.submersion);
+  const fog = scene.fog as THREE.Fog;
+  fog.color.copy(fogAbove.color).lerp(fogBelow.color, player.submersion);
+  fog.near = fogAbove.near + (fogBelow.near - fogAbove.near) * player.submersion;
+  fog.far = fogAbove.far + (fogBelow.far - fogAbove.far) * player.submersion;
+  renderer.render(scene, camera);
+}
+animate();

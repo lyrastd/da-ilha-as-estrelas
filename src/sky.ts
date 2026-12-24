@@ -1,0 +1,388 @@
+import * as THREE from 'three';
+import { CONFIG } from './config';
+import { clamp, lerp, makeRng, smoothstep } from './noise';
+
+/**
+ * Céu, oceano, nuvens e luz da Camada 1.
+ * Luz de fim de tarde com um ciclo lento e sutil do sol (nunca escurece
+ * a ponto de atrapalhar a exploração nesta camada).
+ */
+export interface SkyRig {
+  group: THREE.Group;
+  sun: THREE.DirectionalLight;
+  update: (elapsed: number, focus: THREE.Vector3) => void;
+  /** 0 = fora d'água, 1 = câmera totalmente submersa. */
+  setUnderwater: (amount: number) => void;
+}
+
+const SKY_VERT = /* glsl */ `
+  varying vec3 vDir;
+  void main() {
+    vDir = normalize(position);
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
+const SKY_FRAG = /* glsl */ `
+  varying vec3 vDir;
+  uniform vec3 uSunDir;
+  uniform float uUnderwater;
+  void main() {
+    float h = clamp(vDir.y, -0.08, 1.0);
+    vec3 horizon = vec3(0.98, 0.83, 0.62);
+    vec3 mid = vec3(0.55, 0.75, 0.92);
+    vec3 zenith = vec3(0.24, 0.5, 0.85);
+    vec3 col = mix(horizon, mid, smoothstep(0.0, 0.22, h));
+    col = mix(col, zenith, smoothstep(0.18, 0.75, h));
+    float sunAmount = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
+    col += vec3(1.0, 0.72, 0.42) * pow(sunAmount, 90.0) * 0.85;
+    col += vec3(1.0, 0.85, 0.6) * pow(sunAmount, 700.0) * 1.6;
+    // Debaixo d'água o domo vira azul profundo (a névoa da cena cuida do resto).
+    vec3 under = mix(vec3(0.02, 0.16, 0.28), vec3(0.1, 0.42, 0.58), smoothstep(-0.2, 0.9, vDir.y));
+    col = mix(col, under, uUnderwater);
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+const OCEAN_VERT = /* glsl */ `
+  uniform float uTime;
+  varying vec3 vWorld;
+  varying float vWave;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    float w = sin(wp.x * 0.11 + uTime * 1.15) * 0.14
+            + cos(wp.z * 0.09 + uTime * 0.85) * 0.14
+            + sin((wp.x + wp.z) * 0.045 + uTime * 0.5) * 0.1;
+    wp.y += w;
+    vWave = w;
+    vWorld = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const OCEAN_FRAG = /* glsl */ `
+  uniform float uTime;
+  varying vec3 vWorld;
+  varying float vWave;
+  void main() {
+    float dist = length(vWorld.xz);
+    vec3 shallow = vec3(0.2, 0.68, 0.72);
+    vec3 deep = vec3(0.05, 0.32, 0.55);
+    vec3 col = mix(shallow, deep, smoothstep(70.0, 230.0, dist));
+    float sparkle = smoothstep(0.24, 0.38, vWave) * 0.22;
+    col += sparkle;
+    float foam = smoothstep(0.3, 0.38, vWave) * smoothstep(150.0, 95.0, dist) * 0.35;
+    col = mix(col, vec3(0.95, 0.99, 1.0), foam);
+    gl_FragColor = vec4(col, 0.88);
+  }
+`;
+
+export function buildSky(): SkyRig {
+  const group = new THREE.Group();
+  group.name = 'ceu-e-oceano';
+
+  const sunDir = new THREE.Vector3(-0.55, 0.42, -0.35).normalize();
+
+  // Domo do céu.
+  const skyMat = new THREE.ShaderMaterial({
+    vertexShader: SKY_VERT,
+    fragmentShader: SKY_FRAG,
+    uniforms: { uSunDir: { value: sunDir.clone() }, uUnderwater: { value: 0 } },
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+  });
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(620, 24, 14), skyMat);
+  skyDome.name = 'ceu';
+  group.add(skyDome);
+
+  // Oceano.
+  const oceanMat = new THREE.ShaderMaterial({
+    vertexShader: OCEAN_VERT,
+    fragmentShader: OCEAN_FRAG,
+    uniforms: { uTime: { value: 0 } },
+    transparent: true,
+    // DoubleSide: a superfície também é visível de baixo, ao mergulhar.
+    side: THREE.DoubleSide,
+    fog: false,
+  });
+  const ocean = new THREE.Mesh(new THREE.CircleGeometry(600, 48), oceanMat);
+  ocean.rotation.x = -Math.PI / 2;
+  ocean.position.y = 0;
+  ocean.name = 'oceano';
+  group.add(ocean);
+
+  // --- Sistema de nuvens volumétricas -----------------------------------
+  // Aglomerados de lóbulos 3D low poly (icosaedros achatados) num único
+  // InstancedMesh; cada nuvem tem forma aleatória própria (lóbulos com
+  // deslocamento/raio sorteados) e estado leve: posição, velocidade,
+  // coesão. Vento com direção/velocidade mudando devagar; paralaxe por
+  // altura (altas mais lentas = cisalhamento natural entre camadas).
+  //
+  // Fusão: nuvens que se encostam (centros a menos da soma dos raios)
+  // alinham a velocidade, atraem-se devagar e a coesão sobe — os lóbulos
+  // se aproximam e o conjunto passa a se mover como um só.
+  // Dispersão: rajadas/cisalhamento derrubam a coesão — os lóbulos se
+  // afastam, a nuvem estica ao longo do vento e, com coesão bem baixa,
+  // os lóbulos se separam em dois subaglomerados (separação visual).
+  //
+  // Nascimento/reciclagem SOMENTE além da névoa: coordenada ao longo do
+  // vento de -FIELD_RADIUS (520 m, fogFar é 340) do lado de onde o vento
+  // vem; atravessam o céu e só reciclam após sair pelo outro lado.
+  const rng = makeRng(CONFIG.seed ^ 0xc10d);
+  const cloudMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    flatShading: true,
+    roughness: 1,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+  });
+  const FIELD_RADIUS = CONFIG.render.fogFar + 180; // 520
+  const RECYCLE_ALONG = CONFIG.render.fogFar + 160; // 500
+  const FIELD_HALF_WIDTH = 430;
+  const CLOUD_COUNT = 26;
+  const LOBES_PER_CLOUD = 6;
+
+  interface Lobe {
+    /** Deslocamento local sorteado (forma aleatória da nuvem). */
+    offset: THREE.Vector3;
+    radius: number;
+    rotation: number;
+    /** Subaglomerado (-1/+1) para a separação ao dispersar. */
+    side: number;
+  }
+  interface Cloud {
+    pos: THREE.Vector3;
+    vel: THREE.Vector2;
+    height: number;
+    speedFactor: number;
+    baseScale: number;
+    /** Raio aproximado do aglomerado, para o teste de encostar/fundir. */
+    radius: number;
+    yaw: number;
+    /** 0 = dispersa, 1 = fundida/compacta. */
+    cohesion: number;
+    phase: number;
+    growthPeriod: number;
+    lobes: Lobe[];
+  }
+  const clouds: Cloud[] = [];
+
+  let windAngle = 0.7;
+  const windDir = new THREE.Vector2(Math.cos(windAngle), Math.sin(windAngle));
+
+  const placeCloud = (cloud: Cloud, focus: THREE.Vector3, along: number) => {
+    const lateral = (rng() * 2 - 1) * FIELD_HALF_WIDTH;
+    cloud.pos.set(
+      focus.x + windDir.x * along - windDir.y * lateral,
+      cloud.height,
+      focus.z + windDir.y * along + windDir.x * lateral,
+    );
+    cloud.vel.copy(windDir).multiplyScalar(3.2 * cloud.speedFactor);
+    cloud.cohesion = 0.35 + rng() * 0.45;
+  };
+
+  for (let i = 0; i < CLOUD_COUNT; i++) {
+    const height = 48 + rng() * 40;
+    const baseScale = 1.5 + rng() * 1.9;
+    const lobes: Lobe[] = [];
+    let maxReach = 0;
+    for (let l = 0; l < LOBES_PER_CLOUD; l++) {
+      // Lóbulos em camadas: base larga, topo menor (forma de cúmulo low poly).
+      const layer = l === 0 ? 0 : rng();
+      const spread = (1 - layer * 0.55) * 5.2;
+      const offset = new THREE.Vector3(
+        (rng() * 2 - 1) * spread,
+        layer * 2.6 + rng() * 0.8,
+        (rng() * 2 - 1) * spread * 0.62,
+      );
+      const radius = (2.4 + rng() * 3.2) * (1 - layer * 0.35);
+      maxReach = Math.max(maxReach, Math.hypot(offset.x, offset.z) + radius);
+      lobes.push({ offset, radius, rotation: rng() * Math.PI * 2, side: offset.x >= 0 ? 1 : -1 });
+    }
+    const cloud: Cloud = {
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector2(),
+      height,
+      // Paralaxe/cisalhamento: baixa (48 m) a 1,15× o vento; alta (88 m), 0,55×.
+      speedFactor: lerp(1.15, 0.55, (height - 48) / 40),
+      baseScale,
+      radius: maxReach * baseScale,
+      yaw: rng() * Math.PI * 2,
+      cohesion: 0.5,
+      phase: rng() * Math.PI * 2,
+      growthPeriod: 90 + rng() * 90,
+      lobes,
+    };
+    // População inicial já espalhada pelo campo (não "nascendo" na vista).
+    placeCloud(cloud, new THREE.Vector3(0, 0, 0), (rng() * 2 - 1) * FIELD_RADIUS);
+    clouds.push(cloud);
+  }
+
+  const lobeGeo = new THREE.IcosahedronGeometry(1, 0);
+  const lobeMesh = new THREE.InstancedMesh(lobeGeo, cloudMat, CLOUD_COUNT * LOBES_PER_CLOUD);
+  lobeMesh.name = 'nuvens';
+  lobeMesh.frustumCulled = false;
+  group.add(lobeMesh);
+  const lobeDummy = new THREE.Object3D();
+
+  // Luzes: hemisfério suave + sol direcional com sombra econômica.
+  const hemi = new THREE.HemisphereLight(0xbfdcff, 0x6d7a52, 0.85);
+  group.add(hemi);
+
+  const sun = new THREE.DirectionalLight(0xffe3b3, 2.1);
+  sun.castShadow = true;
+  const isSmallScreen = Math.min(window.innerWidth, window.innerHeight) < 700;
+  sun.shadow.mapSize.set(isSmallScreen ? 1024 : 2048, isSmallScreen ? 1024 : 2048);
+  sun.shadow.camera.left = -70;
+  sun.shadow.camera.right = 70;
+  sun.shadow.camera.top = 70;
+  sun.shadow.camera.bottom = -70;
+  sun.shadow.camera.near = 10;
+  sun.shadow.camera.far = 320;
+  sun.shadow.bias = -0.0006;
+  group.add(sun);
+  group.add(sun.target);
+
+  let lastElapsed = 0;
+  const update = (elapsed: number, focus: THREE.Vector3) => {
+    const dt = clamp(elapsed - lastElapsed, 0, 0.05);
+    lastElapsed = elapsed;
+    oceanMat.uniforms.uTime.value = elapsed;
+
+    // Ciclo lento: o sol oscila em torno do fim de tarde (período ~6 min).
+    const phase = Math.sin(elapsed * (Math.PI * 2) / 360);
+    const azimuth = -0.95 + phase * 0.22;
+    const elevation = 0.46 + phase * 0.13;
+    sunDir.set(
+      Math.cos(elevation) * Math.sin(azimuth),
+      Math.sin(elevation),
+      Math.cos(elevation) * Math.cos(azimuth) * -0.6,
+    ).normalize();
+    skyMat.uniforms.uSunDir.value.copy(sunDir);
+    sun.intensity = 1.95 + phase * 0.25;
+
+    // Sombra acompanha o jogador para manter resolução onde importa.
+    sun.position.copy(focus).addScaledVector(sunDir, 150);
+    sun.target.position.copy(focus);
+
+    // Domo e oceano centrados no jogador: horizonte nunca "acaba".
+    skyDome.position.set(focus.x, 0, focus.z);
+    ocean.position.set(focus.x, 0, focus.z);
+
+    // Vento: direção gira devagar (±0,5 rad em ~4 min) e a velocidade
+    // oscila entre ~2,2 e ~4,2 m/s — deriva visível sem pressa.
+    windAngle = 0.7 + Math.sin(elapsed * (Math.PI * 2) / 240) * 0.5;
+    windDir.set(Math.cos(windAngle), Math.sin(windAngle));
+    const windSpeed = 3.2 + Math.sin(elapsed * (Math.PI * 2) / 170 + 1.3) * 1.0;
+
+    // Rajada global: variação lenta que cisalha as camadas e dispersa.
+    const gust = Math.sin(elapsed * (Math.PI * 2) / 95) * 0.5 + Math.sin(elapsed * (Math.PI * 2) / 37 + 2.1) * 0.5;
+
+    // Fusão: pares que se encostam alinham velocidade, atraem-se e ganham
+    // coesão. 26 nuvens = 325 pares, barato. Altura parecida funde mais
+    // fácil; camadas distantes cisalham em vez de fundir.
+    for (let i = 0; i < clouds.length; i++) {
+      for (let j = i + 1; j < clouds.length; j++) {
+        const a = clouds[i];
+        const b = clouds[j];
+        const dx = b.pos.x - a.pos.x;
+        const dz = b.pos.z - a.pos.z;
+        const touchDist = (a.radius + b.radius) * 0.95;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > touchDist * touchDist || distSq < 1e-6) continue;
+        const heightGap = Math.abs(a.height - b.height);
+        if (heightGap > 22) continue; // camadas diferentes: cisalham, não fundem
+        const dist = Math.sqrt(distSq);
+        const strength = (1 - dist / touchDist) * (1 - heightGap / 22);
+        // Velocidades convergem: passam a se mover como um conjunto.
+        const avgX = (a.vel.x + b.vel.x) / 2;
+        const avgY = (a.vel.y + b.vel.y) / 2;
+        const blend = Math.min(1, dt * 0.25 * (0.4 + strength));
+        a.vel.x += (avgX - a.vel.x) * blend;
+        a.vel.y += (avgY - a.vel.y) * blend;
+        b.vel.x += (avgX - b.vel.x) * blend;
+        b.vel.y += (avgY - b.vel.y) * blend;
+        // Atração lenta dos centros (lóbulos se mesclam visualmente).
+        const pull = 0.35 * strength * dt;
+        a.pos.x += (dx / dist) * pull;
+        a.pos.z += (dz / dist) * pull;
+        b.pos.x -= (dx / dist) * pull;
+        b.pos.z -= (dz / dist) * pull;
+        a.cohesion = clamp(a.cohesion + dt * 0.03 * (0.4 + strength), 0, 1);
+        b.cohesion = clamp(b.cohesion + dt * 0.03 * (0.4 + strength), 0, 1);
+      }
+    }
+
+    let instance = 0;
+    for (const cloud of clouds) {
+      // Velocidade própria relaxando para o vento da sua camada (paralaxe);
+      // a rajada afeta mais as nuvens baixas — cisalhamento entre camadas.
+      const layerWind = windSpeed * cloud.speedFactor * (1 + gust * 0.22 * cloud.speedFactor);
+      const relax = 1 - Math.exp(-dt * 0.08);
+      cloud.vel.x += (windDir.x * layerWind - cloud.vel.x) * relax;
+      cloud.vel.y += (windDir.y * layerWind - cloud.vel.y) * relax;
+      cloud.pos.x += cloud.vel.x * dt;
+      cloud.pos.z += cloud.vel.y * dt;
+
+      // Dispersão: rajada forte derruba a coesão; calmaria deixa recompor.
+      const shear = Math.max(0, Math.abs(gust) - 0.45) * cloud.speedFactor;
+      cloud.cohesion = clamp(cloud.cohesion + dt * (0.006 - shear * 0.05), 0, 1);
+
+      // Coordenada ao longo do vento em relação ao jogador.
+      const along = (cloud.pos.x - focus.x) * windDir.x + (cloud.pos.z - focus.z) * windDir.y;
+      if (along > RECYCLE_ALONG) {
+        // Saiu pelo lado de lá, já além da névoa: renasce do lado de onde
+        // o vento vem, também além da névoa. Nunca surge na vista.
+        placeCloud(cloud, focus, -FIELD_RADIUS);
+      }
+
+      // Escala: respiração lenta + formação/dissipação fora da névoa.
+      const breathe = 0.88 + 0.14 * Math.sin(elapsed * (Math.PI * 2) / cloud.growthPeriod + cloud.phase);
+      const form = smoothstep(-FIELD_RADIUS, -CONFIG.render.fogFar - 40, along);
+      const dissipate = 1 - smoothstep(CONFIG.render.fogFar + 40, FIELD_RADIUS, along);
+      const s = cloud.baseScale * breathe * Math.max(0.05, Math.min(form, dissipate));
+
+      // Coesão vira geometria: fundida = lóbulos juntos; dispersa = lóbulos
+      // afastados, esticados ao longo do vento e separados em dois lados.
+      const spread = lerp(1.65, 0.72, cloud.cohesion);
+      const stretch = 1 + (1 - cloud.cohesion) * 0.85;
+      const split = smoothstep(0.3, 0.05, cloud.cohesion) * 7; // metros por lado
+      const cosYaw = Math.cos(cloud.yaw);
+      const sinYaw = Math.sin(cloud.yaw);
+
+      for (const lobe of cloud.lobes) {
+        // Deslocamento local rodado pelo yaw da nuvem e aberto pela dispersão.
+        let ox = (lobe.offset.x * cosYaw - lobe.offset.z * sinYaw) * spread;
+        let oz = (lobe.offset.x * sinYaw + lobe.offset.z * cosYaw) * spread;
+        // Estica a componente ao longo do vento.
+        const alongWind = ox * windDir.x + oz * windDir.y;
+        ox += windDir.x * alongWind * (stretch - 1);
+        oz += windDir.y * alongWind * (stretch - 1);
+        // Separação em dois subaglomerados ao longo do vento.
+        ox += windDir.x * lobe.side * split;
+        oz += windDir.y * lobe.side * split;
+
+        lobeDummy.position.set(
+          cloud.pos.x + ox * s,
+          cloud.height + lobe.offset.y * s * lerp(0.7, 1, cloud.cohesion),
+          cloud.pos.z + oz * s,
+        );
+        lobeDummy.rotation.set(0, lobe.rotation, 0);
+        const r = lobe.radius * s;
+        lobeDummy.scale.set(r, r * 0.52, r);
+        lobeDummy.updateMatrix();
+        lobeMesh.setMatrixAt(instance++, lobeDummy.matrix);
+      }
+    }
+    lobeMesh.instanceMatrix.needsUpdate = true;
+  };
+
+  const setUnderwater = (amount: number) => {
+    skyMat.uniforms.uUnderwater.value = clamp(amount, 0, 1);
+  };
+
+  return { group, sun, update, setUnderwater };
+}

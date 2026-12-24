@@ -1,0 +1,754 @@
+import * as THREE from 'three';
+import { CONFIG } from './config';
+import { mergeGeometries } from './geometry';
+import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
+
+/**
+ * A ilha da Camada 1: altura analítica determinística, malha facetada
+ * colorida por altura/inclinação e vegetação instanciada.
+ * `terrainHeight` é a fonte única da verdade: malha, vegetação e
+ * colisão do jogador leem a mesma função.
+ */
+export function terrainHeight(x: number, z: number): number {
+  const { radius } = CONFIG.island;
+  const dist = Math.hypot(x, z);
+  const r = dist / radius;
+
+  // Queda radial: 1 no centro, 0 no mar aberto.
+  const falloff = 1 - smoothstep(0.45, 1.05, r);
+  // Colina central deslocada, para a ilha não ser um cone perfeito.
+  const hillDist = Math.hypot(x + 14, z + 10);
+  const hill = 15 * Math.exp(-(hillDist * hillDist) / (2 * 42 * 42));
+  // Relevo orgânico.
+  const detail = (fbm(x * 0.016 + 7.3, z * 0.016 - 2.1, CONFIG.seed) - 0.5) * 11;
+  const fine = (fbm(x * 0.07, z * 0.07, CONFIG.seed + 77, 3) - 0.5) * 1.6;
+
+  const land = 7.5 + hill + detail + fine;
+  // Fundo do mar em -5, praia cruzando o zero perto da borda.
+  return lerp(-5, land, Math.pow(falloff, 1.25));
+}
+
+/** Inclinação aproximada (0 = plano, cresce com a rampa). */
+export function terrainSlope(x: number, z: number): number {
+  const e = 1.4;
+  const dx = terrainHeight(x + e, z) - terrainHeight(x - e, z);
+  const dz = terrainHeight(x, z + e) - terrainHeight(x, z - e);
+  return Math.hypot(dx, dz) / (2 * e);
+}
+
+const PALETTE = {
+  deepSand: new THREE.Color(0xc9b083),
+  sand: new THREE.Color(0xe8d29a),
+  grassLow: new THREE.Color(0x6fae4e),
+  grassHigh: new THREE.Color(0x4c8a3d),
+  dryGrass: new THREE.Color(0x9aa854),
+  rock: new THREE.Color(0x8d8578),
+  peak: new THREE.Color(0xa79c8c),
+};
+
+function terrainColor(h: number, slope: number, variation: number): THREE.Color {
+  const c = new THREE.Color();
+  if (h < 0.35) {
+    c.copy(PALETTE.deepSand).lerp(PALETTE.sand, smoothstep(-2.5, 0.35, h));
+  } else if (h < 1.4) {
+    c.copy(PALETTE.sand).lerp(PALETTE.grassLow, smoothstep(0.35, 1.4, h));
+  } else if (h < 9) {
+    c.copy(PALETTE.grassLow).lerp(PALETTE.grassHigh, smoothstep(1.4, 9, h));
+    c.lerp(PALETTE.dryGrass, variation * 0.35);
+  } else {
+    c.copy(PALETTE.grassHigh).lerp(PALETTE.peak, smoothstep(9, 20, h));
+  }
+  // Rampas fortes viram pedra, independente da altura.
+  c.lerp(PALETTE.rock, smoothstep(0.55, 1.05, slope) * 0.85);
+  // Variação sutil por face para o facetado respirar.
+  const shade = 0.94 + variation * 0.12;
+  c.multiplyScalar(shade);
+  return c;
+}
+
+export function buildTerrain(): THREE.Mesh {
+  const { terrainSize, terrainSegments } = CONFIG.island;
+  const geo = new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegments, terrainSegments);
+  geo.rotateX(-Math.PI / 2);
+
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    pos.setY(i, terrainHeight(pos.getX(i), pos.getZ(i)));
+  }
+
+  // Malha não-indexada: cada triângulo com cor e normal próprias (facetado).
+  const flat = geo.toNonIndexed();
+  geo.dispose();
+  const fpos = flat.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(fpos.count * 3);
+  const rng = makeRng(CONFIG.seed ^ 0x51ab);
+
+  for (let f = 0; f < fpos.count; f += 3) {
+    const cx = (fpos.getX(f) + fpos.getX(f + 1) + fpos.getX(f + 2)) / 3;
+    const cz = (fpos.getZ(f) + fpos.getZ(f + 1) + fpos.getZ(f + 2)) / 3;
+    const cy = (fpos.getY(f) + fpos.getY(f + 1) + fpos.getY(f + 2)) / 3;
+    const color = terrainColor(cy, terrainSlope(cx, cz), rng());
+    for (let v = 0; v < 3; v++) {
+      colors[(f + v) * 3] = color.r;
+      colors[(f + v) * 3 + 1] = color.g;
+      colors[(f + v) * 3 + 2] = color.b;
+    }
+  }
+  flat.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  flat.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 });
+  const mesh = new THREE.Mesh(flat, mat);
+  mesh.receiveShadow = true;
+  mesh.name = 'terreno';
+  return mesh;
+}
+
+/** Colisor circular no plano XZ (troncos e pedras grandes). */
+export interface CircleCollider {
+  x: number;
+  z: number;
+  radius: number;
+  /** Só colide se os pés do jogador estiverem abaixo desta altura
+   *  (paredes do naufrágio/mesa: em cima da plataforma, não empurra). */
+  topY?: number;
+  /** Colisor esférico (copa): centro e raio vertical; o raio XZ
+   *  efetivo encolhe perto do topo/base da esfera. */
+  centerY?: number;
+  verticalRadius?: number;
+}
+
+/**
+ * Raio XZ efetivo de um colisor para um corpo entre feetY e
+ * feetY+bodyHeight. Colisor comum devolve o próprio raio; o esférico
+ * (copa) só empurra na faixa vertical da esfera, com raio menor nas
+ * bordas — andar no chão sob a copa não vira parede, pular/subir
+ * pedra para dentro dela colide.
+ */
+export function colliderRadiusAt(
+  c: CircleCollider,
+  feetY: number,
+  bodyHeight = 1.7,
+): number {
+  if (c.centerY === undefined || c.verticalRadius === undefined) return c.radius;
+  const nearestY = clamp(c.centerY, feetY, feetY + bodyHeight);
+  const dy = nearestY - c.centerY;
+  const vr = c.verticalRadius;
+  if (Math.abs(dy) >= vr) return 0;
+  return c.radius * Math.sqrt(1 - (dy / vr) * (dy / vr));
+}
+
+export interface TreeSpot {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotation: number;
+}
+
+export interface RockSpot {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotation: number;
+  tint: number;
+}
+
+/** Classe da pedra do cenário pelo tamanho (regra do Thiago). */
+export type RockClass = 'pequena' | 'media' | 'grande';
+
+/**
+ * Todas as pedras do cenário são coletáveis: pequena à mão, média
+ * com ferramenta de impacto, grande/matacão só com picareta.
+ */
+export function rockClass(scale: number): RockClass {
+  if (scale < 0.8) return 'pequena';
+  if (scale < 1.35) return 'media';
+  return 'grande';
+}
+
+/** Quantas pedras a fonte rende até esgotar, pelo tamanho. */
+export function rockYield(scale: number): number {
+  const cls = rockClass(scale);
+  if (cls === 'pequena') return scale < 0.55 ? 1 : 2;
+  if (cls === 'media') return 3 + Math.round((scale - 0.8) * 4);
+  return 6 + Math.round((scale - 1.35) * 6);
+}
+
+/**
+ * Raio do colisor de uma pedra conforme o que resta dela.
+ * Média e grande SEMPRE colidem (a média começa em escala 0,8 — o
+ * limiar antigo de 1,0 deixava as médias menores sem colisor, defeito
+ * observado pelo Thiago); pequena segue sem colisor. O raio acompanha
+ * o encolhimento visual e zera ao esgotar.
+ */
+export function rockColliderRadius(scale: number, fraction = 1): number {
+  if (rockClass(scale) === 'pequena') return 0;
+  const f = Math.max(0, Math.min(1, fraction));
+  if (f <= 0) return 0;
+  return 0.68 * rockVisualScale(scale, f);
+}
+
+/** Escala visual atual da pedra conforme o que resta dela. */
+export function rockVisualScale(scale: number, fraction = 1): number {
+  const f = Math.max(0, Math.min(1, fraction));
+  if (f <= 0) return 0;
+  return scale * (0.32 + 0.68 * Math.pow(f, 0.6));
+}
+
+/**
+ * Altura do topo de uma pedra média/grande: plataforma para pousar
+ * e ficar sobre ela (pular sobre pedras). Acompanha o encolhimento
+ * da coleta; esgotada ou pequena, não é plataforma (null).
+ * Geometria: dodecaedro raio 0,8, centro em y + visual*0,18,
+ * escala Y visual*(0,65+tint*0,4) — topo um pouco abaixo do
+ * máximo geométrico, onde os pés assentam sem flutuar.
+ */
+export function rockTopHeight(rock: RockSpot, fraction = 1): number | null {
+  if (rockClass(rock.scale) === 'pequena') return null;
+  const visual = rockVisualScale(rock.scale, fraction);
+  if (visual <= 0) return null;
+  return rock.y + visual * (0.18 + 0.8 * (0.65 + rock.tint * 0.4) * 0.92);
+}
+
+/** Colisor esférico da copa de uma árvore (some ao derrubar). */
+export function canopyCollider(tree: TreeSpot): CircleCollider {
+  return {
+    x: tree.x,
+    z: tree.z,
+    radius: 1.5 * tree.scale,
+    centerY: tree.y - 0.15 + 2.75 * tree.scale,
+    verticalRadius: 1.63 * tree.scale,
+  };
+}
+
+/**
+ * Empurra um ponto para fora das pedras do cenário (matos não
+ * atravessam pedra): se (x,z) cai dentro da pegada de uma pedra,
+ * sai radialmente até a borda + folga. Determinístico e sem
+ * consumir RNG — o resto do sorteio não muda.
+ */
+export function pushOutOfRocks(
+  x: number,
+  z: number,
+  rocks: readonly RockSpot[],
+  clearance = 0.12,
+): { x: number; z: number } {
+  let px = x;
+  let pz = z;
+  for (const rock of rocks) {
+    const footprint = 0.8 * rock.scale + clearance;
+    const dx = px - rock.x;
+    const dz = pz - rock.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist >= footprint) continue;
+    if (dist < 1e-6) {
+      px = rock.x + footprint;
+      continue;
+    }
+    px = rock.x + (dx / dist) * footprint;
+    pz = rock.z + (dz / dist) * footprint;
+  }
+  return { x: px, z: pz };
+}
+
+/** Zona de resistência (arbusto/tufo): atravessar desacelera, sem bloquear. */
+export interface SlowZone {
+  x: number;
+  z: number;
+  radius: number;
+  /** Fator de velocidade no centro (0–1); na borda volta a 1 suave. */
+  factor: number;
+}
+
+/**
+ * Fator de velocidade do jogador em (x,z) dentro das zonas de
+ * resistência: 1 fora, `factor` no centro, transição suave na borda.
+ * Zonas sobrepostas valem pela mais forte (menor fator).
+ */
+export function brushSlowFactorAt(zones: readonly SlowZone[], x: number, z: number): number {
+  let result = 1;
+  for (const zone of zones) {
+    const dist = Math.hypot(x - zone.x, z - zone.z);
+    if (dist >= zone.radius) continue;
+    const edge = smoothstep(0.55, 1, dist / zone.radius);
+    const factor = zone.factor + (1 - zone.factor) * edge;
+    if (factor < result) result = factor;
+  }
+  return result;
+}
+
+export interface Vegetation {
+  group: THREE.Group;
+  /** Posições/raios dos mesmos sorteios usados nas malhas instanciadas. */
+  colliders: CircleCollider[];
+  /** Árvores com índice estável (galhos da Camada 2, corte da Camada 3). */
+  treeSpots: TreeSpot[];
+  /**
+   * Camada 3: derrubar/renascer uma árvore pelo índice. Derrubada, a
+   * copa/tronco/galhos somem, fica o toco e o colisor encolhe; ao
+   * renascer, tudo volta ao tamanho sorteado.
+   */
+  setTreeFelled: (index: number, felled: boolean) => void;
+  /** Balanço rápido ao acertar o machado (feedback do golpe). */
+  shakeTree: (index: number, amount: number) => void;
+  /** Pedras do cenário com índice estável (todas coletáveis). */
+  rockSpots: RockSpot[];
+  /** Colisor de cada pedra pelo índice (null só nas pequenas). */
+  rockColliders: ReadonlyArray<CircleCollider | null>;
+  /**
+   * Encolhe uma pedra conforme o que resta dela (1 = inteira,
+   * 0 = esgotada/escondida). O colisor acompanha o encolhimento.
+   */
+  setRockFraction: (index: number, fraction: number) => void;
+  /** Grama maleável: dobra perto do jogador (uniform do shader). */
+  updateGrass: (playerPos: THREE.Vector3, time: number) => void;
+}
+
+/** Raio da clareira ao redor do nascimento: nada grande bloqueando a vista. */
+const SPAWN_CLEAR_RADIUS = 4.5;
+/**
+ * Filtro da clareira do spawn (escala >= 1 sai de perto do nascimento).
+ * NÃO é o limiar de colisor: média (desde 0,8) e grande colidem sempre.
+ * O filtro fica como está para os índices das pedras — e o save que
+ * guarda estado por índice — não mudarem.
+ */
+const SPAWN_ROCK_SCALE = 1;
+
+function farFromSpawn(p: Placement): boolean {
+  const { spawn } = CONFIG.player;
+  return Math.hypot(p.x - spawn.x, p.z - spawn.z) >= SPAWN_CLEAR_RADIUS;
+}
+
+interface Placement {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotation: number;
+  tint: number;
+}
+
+/** Sorteia pontos válidos na ilha por altura/inclinação, de forma determinística. */
+function scatter(
+  count: number,
+  rng: () => number,
+  accept: (h: number, slope: number) => boolean,
+  scaleRange: [number, number],
+): Placement[] {
+  const out: Placement[] = [];
+  const { radius } = CONFIG.island;
+  let guard = count * 40;
+  while (out.length < count && guard-- > 0) {
+    const angle = rng() * Math.PI * 2;
+    const dist = Math.sqrt(rng()) * radius * 1.02;
+    const x = Math.cos(angle) * dist;
+    const z = Math.sin(angle) * dist;
+    const h = terrainHeight(x, z);
+    if (!accept(h, terrainSlope(x, z))) continue;
+    out.push({
+      x,
+      y: h,
+      z,
+      scale: lerp(scaleRange[0], scaleRange[1], rng()),
+      rotation: rng() * Math.PI * 2,
+      tint: rng(),
+    });
+  }
+  return out;
+}
+
+const dummy = new THREE.Object3D();
+const tmpColor = new THREE.Color();
+
+function fillInstances(
+  mesh: THREE.InstancedMesh,
+  placements: Placement[],
+  compose: (p: Placement) => void,
+  colorOf?: (p: Placement) => THREE.Color,
+): void {
+  placements.forEach((p, i) => {
+    compose(p);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+    if (colorOf) mesh.setColorAt(i, colorOf(p));
+  });
+  mesh.count = placements.length;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}
+
+/** Variantes de tufo: lâminas, altura, largura e inclinação. */
+export const GRASS_VARIANTS = [
+  { blades: 3, height: 0.85, width: 0.09, tilt: 0.38 },
+  { blades: 5, height: 0.58, width: 0.11, tilt: 0.55 },
+  { blades: 7, height: 1.18, width: 0.07, tilt: 0.24 },
+  { blades: 4, height: 0.72, width: 0.13, tilt: 0.68 },
+] as const;
+
+/** Variante determinística do tufo pelo índice (seed estável). */
+export function grassVariant(index: number): number {
+  return ((index * 2654435761) >>> 0) % GRASS_VARIANTS.length;
+}
+
+/**
+ * Tom do mato pelo bioma (altura do terreno): verde vivo no baixo,
+ * verde fechado na mata, seco/amarelado no alto. `tint` varia dentro
+ * do bioma sem apagar a leitura dele.
+ */
+export function grassColor(height: number, tint: number): THREE.Color {
+  const c = new THREE.Color();
+  if (height < 3) c.setHSL(0.29 + tint * 0.03, 0.58, 0.34 + tint * 0.1);
+  else if (height < 8) c.setHSL(0.31 + tint * 0.03, 0.52, 0.27 + tint * 0.09);
+  else c.setHSL(0.19 + tint * 0.04, 0.45, 0.34 + tint * 0.1);
+  return c;
+}
+
+export function buildVegetation(): Vegetation {
+  const group = new THREE.Group();
+  group.name = 'vegetacao';
+  const colliders: CircleCollider[] = [];
+  const rng = makeRng(CONFIG.seed ^ 0x9e37);
+  const { trees, rocks, grassTufts } = CONFIG.island;
+
+  // --- Árvores: tronco + copa em dois InstancedMesh com as mesmas posições.
+  // Clareira no nascimento: filtra o sorteio (mesma seed, sem res-sortear).
+  const treeSpots = scatter(trees, rng, (h, s) => h > 1.1 && h < 15 && s < 0.62, [0.8, 1.7]).filter(farFromSpawn);
+  for (const p of treeSpots) {
+    colliders.push({ x: p.x, z: p.z, radius: 0.28 * p.scale });
+  }
+  // Copas colidem (esfera por árvore): pular/subir pedra para dentro
+  // da copa não atravessa; no chão, o raio efetivo some sob ela.
+  const canopyColliders: CircleCollider[] = treeSpots.map((p) =>
+    canopyCollider({ x: p.x, y: p.y, z: p.z, scale: p.scale, rotation: p.rotation }),
+  );
+  colliders.push(...canopyColliders);
+  // Tronco alto e grosso, copa baixa: a base da copa (centro 2,75 menos
+  // raio vertical ~1,63 = ~1,12) fica bem abaixo do topo do tronco (2,6),
+  // então a copa encaixa no tronco em vez de flutuar acima dele.
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 2.6, 6);
+  trunkGeo.translate(0, 1.3, 0);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeSpots.length);
+  const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
+  canopyGeo.scale(1, 1.05, 1);
+  canopyGeo.translate(0, 2.75, 0);
+  const canopies = new THREE.InstancedMesh(
+    canopyGeo,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
+    treeSpots.length,
+  );
+  const composeTree = (p: Placement) => {
+    dummy.position.set(p.x, p.y - 0.15, p.z);
+    dummy.rotation.set(0, p.rotation, 0);
+    dummy.scale.setScalar(p.scale);
+  };
+  fillInstances(trunks, treeSpots, composeTree);
+  fillInstances(canopies, treeSpots, composeTree, (p) =>
+    tmpColor.setHSL(0.29 + p.tint * 0.05, 0.52, 0.3 + p.tint * 0.14).clone(),
+  );
+  trunks.castShadow = true;
+  canopies.castShadow = true;
+  group.add(trunks, canopies);
+
+  // Galhos: 3 por árvore, saindo do tronco (~1,7) inclinados para dentro
+  // da copa — a ligação visual tronco→copa fica explícita de qualquer ângulo.
+  const BRANCHES_PER_TREE = 3;
+  const branchGeo = new THREE.CylinderGeometry(0.045, 0.09, 1.35, 5);
+  branchGeo.translate(0, 0.675, 0);
+  const branches = new THREE.InstancedMesh(branchGeo, trunkMat, treeSpots.length * BRANCHES_PER_TREE);
+  const branchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  treeSpots.forEach((p, i) => {
+    for (let b = 0; b < BRANCHES_PER_TREE; b++) {
+      const angle = p.rotation + b * ((Math.PI * 2) / BRANCHES_PER_TREE) + p.tint * 0.7;
+      branchEuler.set(0.72, angle, 0);
+      dummy.position.set(p.x, p.y - 0.15 + 1.7 * p.scale, p.z);
+      dummy.quaternion.setFromEuler(branchEuler);
+      dummy.scale.setScalar(p.scale);
+      dummy.updateMatrix();
+      branches.setMatrixAt(i * BRANCHES_PER_TREE + b, dummy.matrix);
+    }
+  });
+  branches.instanceMatrix.needsUpdate = true;
+  branches.castShadow = true;
+  group.add(branches);
+  dummy.quaternion.identity();
+
+  // Toco que fica quando a árvore é derrubada (Camada 3), escondido
+  // até lá. Fonte permanece no ciclo: toco -> árvore de novo.
+  const stumpGeo = new THREE.CylinderGeometry(0.3, 0.38, 0.55, 7);
+  stumpGeo.translate(0, 0.27, 0);
+  const stumps = new THREE.InstancedMesh(stumpGeo, trunkMat, treeSpots.length);
+  treeSpots.forEach((p, i) => {
+    dummy.position.set(p.x, p.y - 0.15, p.z);
+    dummy.rotation.set(0, p.rotation, 0);
+    dummy.scale.setScalar(0.0001);
+    dummy.updateMatrix();
+    stumps.setMatrixAt(i, dummy.matrix);
+  });
+  stumps.instanceMatrix.needsUpdate = true;
+  stumps.castShadow = true;
+  group.add(stumps);
+  dummy.quaternion.identity();
+
+  const felledTrees = new Set<number>();
+  const writeTree = (index: number, shake = 0): void => {
+    const p = treeSpots[index];
+    if (!p) return;
+    const felled = felledTrees.has(index);
+    dummy.position.set(p.x + shake, p.y - 0.15, p.z);
+    dummy.rotation.set(0, p.rotation, shake * 0.6);
+    dummy.scale.setScalar(felled ? 0.0001 : p.scale);
+    dummy.updateMatrix();
+    trunks.setMatrixAt(index, dummy.matrix);
+    canopies.setMatrixAt(index, dummy.matrix);
+    dummy.position.set(p.x, p.y - 0.15, p.z);
+    dummy.rotation.set(0, p.rotation, 0);
+    dummy.scale.setScalar(felled ? p.scale : 0.0001);
+    dummy.updateMatrix();
+    stumps.setMatrixAt(index, dummy.matrix);
+    for (let b = 0; b < BRANCHES_PER_TREE; b++) {
+      const angle = p.rotation + b * ((Math.PI * 2) / BRANCHES_PER_TREE) + p.tint * 0.7;
+      branchEuler.set(0.72, angle, 0);
+      dummy.position.set(p.x + shake, p.y - 0.15 + 1.7 * p.scale, p.z);
+      dummy.quaternion.setFromEuler(branchEuler);
+      dummy.scale.setScalar(felled ? 0.0001 : p.scale);
+      dummy.updateMatrix();
+      branches.setMatrixAt(index * BRANCHES_PER_TREE + b, dummy.matrix);
+    }
+    dummy.quaternion.identity();
+    trunks.instanceMatrix.needsUpdate = true;
+    canopies.instanceMatrix.needsUpdate = true;
+    branches.instanceMatrix.needsUpdate = true;
+    stumps.instanceMatrix.needsUpdate = true;
+    const collider = colliders[index];
+    if (collider) collider.radius = (felled ? 0.34 : 0.28) * p.scale;
+    const canopy = canopyColliders[index];
+    if (canopy) canopy.radius = felled ? 0 : 1.5 * p.scale;
+  };
+  const setTreeFelled = (index: number, felled: boolean): void => {
+    if (felled) felledTrees.add(index);
+    else felledTrees.delete(index);
+    writeTree(index);
+  };
+  const shakeTree = (index: number, amount: number): void => writeTree(index, amount);
+
+  // --- Pedras: TODAS coletáveis (pequena à mão, média com impacto,
+  // grande só com picareta). Média e grande colidem conforme o
+  // tamanho (pequena não); o colisor de cada uma é guardado para
+  // acompanhar o encolhimento ao coletar.
+  const rockSpots = scatter(rocks, rng, (h, s) => h > -0.4 && s < 1.1, [0.35, 1.9]).filter(
+    (p) => p.scale < SPAWN_ROCK_SCALE || farFromSpawn(p),
+  );
+  const rockColliders: Array<CircleCollider | null> = rockSpots.map((p) => {
+    const radius = rockColliderRadius(p.scale);
+    if (radius <= 0) return null;
+    // topY: em cima da pedra (plataforma) o colisor não empurra.
+    const collider: CircleCollider = {
+      x: p.x, z: p.z, radius,
+      topY: rockTopHeight(p) ?? undefined,
+    };
+    colliders.push(collider);
+    return collider;
+  });
+  const rockGeo = new THREE.DodecahedronGeometry(0.8, 0);
+  const rockMesh = new THREE.InstancedMesh(
+    rockGeo,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
+    rockSpots.length,
+  );
+  fillInstances(
+    rockMesh,
+    rockSpots,
+    (p) => {
+      dummy.position.set(p.x, p.y + p.scale * 0.18, p.z);
+      dummy.rotation.set(p.tint * 0.8, p.rotation, p.tint * 0.5);
+      dummy.scale.set(p.scale, p.scale * (0.65 + p.tint * 0.4), p.scale);
+    },
+    (p) => tmpColor.setHSL(0.09, 0.08 + p.tint * 0.06, 0.42 + p.tint * 0.16).clone(),
+  );
+  rockMesh.castShadow = true;
+  rockMesh.receiveShadow = true;
+  group.add(rockMesh);
+
+  // Encolhimento da pedra-fonte: rende aos poucos, perde pedaços e
+  // só some ao esgotar; o colisor encolhe junto (fonte ≠ rendimento).
+  const writeRock = (index: number, fraction: number): void => {
+    const p = rockSpots[index];
+    if (!p) return;
+    const f = Math.max(0, Math.min(1, fraction));
+    // Mesmo esgotando, mantém um resto visível até o último pedaço.
+    const visual = f <= 0 ? 0.0001 : p.scale * (0.32 + 0.68 * Math.pow(f, 0.6));
+    dummy.position.set(p.x, p.y + visual * 0.18, p.z);
+    dummy.rotation.set(p.tint * 0.8, p.rotation, p.tint * 0.5);
+    dummy.scale.set(visual, visual * (0.65 + p.tint * 0.4), visual);
+    dummy.updateMatrix();
+    rockMesh.setMatrixAt(index, dummy.matrix);
+    rockMesh.instanceMatrix.needsUpdate = true;
+    const collider = rockColliders[index];
+    if (collider) {
+      collider.radius = rockColliderRadius(p.scale, f);
+      collider.topY = rockTopHeight(p, f) ?? undefined;
+    }
+  };
+  const setRockFraction = (index: number, fraction: number): void => writeRock(index, fraction);
+
+  // --- Tufos de grama: 3 lâminas finas inclinadas em direções diferentes,
+  // mescladas numa geometria só (continua um InstancedMesh, sem sombra).
+  // Lê como tufo de grama low poly, não como pirâmide.
+  // Mato não atravessa pedra: tufo que cairia dentro de uma pedra é
+  // empurrado para a borda dela (sem consumir RNG; resto igual).
+  const grassSpots = scatter(grassTufts, rng, (h, s) => h > 0.8 && h < 16 && s < 0.7, [0.7, 1.5])
+    .map((p) => {
+      const out = pushOutOfRocks(p.x, p.z, rockSpots);
+      return out.x === p.x && out.z === p.z
+        ? p
+        : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
+    });
+  // Variedade de tufos (pedido do Thiago): 4 formas — número de
+  // lâminas, altura, largura e inclinação diferentes — cada uma um
+  // InstancedMesh com o mesmo material maleável. Escala por
+  // instância também varia largura × altura separadas.
+  const grassGeos = GRASS_VARIANTS.map((variant) => {
+    const bladeGeos: THREE.BufferGeometry[] = [];
+    for (let b = 0; b < variant.blades; b++) {
+      const angle = b * ((Math.PI * 2) / variant.blades) + 0.5 + variant.height;
+      const bladeHeight = variant.height * (0.82 + ((b * 37) % 10) / 28);
+      const blade = new THREE.ConeGeometry(variant.width, bladeHeight, 4);
+      blade.translate(0, bladeHeight / 2 - 0.03, 0);
+      const m = new THREE.Matrix4().makeRotationFromEuler(
+        new THREE.Euler(
+          Math.sin(angle) * variant.tilt,
+          0,
+          -Math.cos(angle) * variant.tilt,
+        ),
+      );
+      m.setPosition(Math.cos(angle) * 0.09, 0, Math.sin(angle) * 0.09);
+      blade.applyMatrix4(m);
+      bladeGeos.push(blade);
+    }
+    return mergeGeometries(bladeGeos);
+  });
+  // Grama MALEÁVEL: shader dobra a ponta das lâminas para longe do
+  // jogador num raio curto (uniform atualizado por quadro). Custo
+  // zero de CPU por instância; continua um InstancedMesh só.
+  const grassUniforms = {
+    uPlayerPos: { value: new THREE.Vector3(0, -100, 0) },
+    uTime: { value: 0 },
+  };
+  const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
+  grassMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPlayerPos = grassUniforms.uPlayerPos;
+    shader.uniforms.uTime = grassUniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform vec3 uPlayerPos;\nuniform float uTime;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec3 grassWorld = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+          vec2 grassAway = grassWorld.xz - uPlayerPos.xz;
+          float grassDist = length(grassAway);
+          float grassBend = smoothstep(1.25, 0.12, grassDist)
+            * clamp(position.y / 0.85, 0.0, 1.0);
+          vec2 grassDir = grassDist > 0.001 ? grassAway / grassDist : vec2(1.0, 0.0);
+          transformed.xz += grassDir * grassBend * 0.42;
+          transformed.y -= grassBend * 0.16;
+          transformed.x += sin(uTime * 1.7 + grassWorld.x * 0.8 + grassWorld.z * 0.6)
+            * 0.02 * clamp(position.y / 0.85, 0.0, 1.0);
+        #endif`,
+      );
+  };
+  GRASS_VARIANTS.forEach((_, variant) => {
+    const spots = grassSpots.filter((_, i) => grassVariant(i) === variant);
+    const mesh = new THREE.InstancedMesh(grassGeos[variant], grassMat, spots.length);
+    mesh.name = `grama-${variant}`;
+    fillInstances(
+      mesh,
+      spots,
+      (p) => {
+        dummy.position.set(p.x, p.y - 0.05, p.z);
+        dummy.rotation.set((p.tint - 0.5) * 0.25, p.rotation, (p.tint - 0.5) * 0.25);
+        // Largura e altura variam separadas por tufo.
+        dummy.scale.set(
+          p.scale * (0.8 + p.tint * 0.55),
+          p.scale * (0.75 + ((p.tint * 7) % 1) * 0.7),
+          p.scale * (0.8 + ((p.tint * 13) % 1) * 0.55),
+        );
+      },
+      (p) => grassColor(p.y, p.tint),
+    );
+    group.add(mesh);
+  });
+
+  // Mato baixo rasteiro: camada abundante e de tamanho uniforme
+  // cobrindo o chão (manchinhas baixas), mesmo material maleável,
+  // fora das pedras, RNG próprio para não mexer no resto do sorteio.
+  const coverRng = makeRng(CONFIG.seed ^ 0x6a55);
+  const coverSpots = scatter(
+    CONFIG.island.groundCover,
+    coverRng,
+    (h, s) => h > 0.7 && h < 16 && s < 0.75,
+    [0.85, 1.1],
+  ).map((p) => {
+    const out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
+    return out.x === p.x && out.z === p.z
+      ? p
+      : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
+  });
+  const coverGeos: THREE.BufferGeometry[] = [];
+  for (let b = 0; b < 6; b++) {
+    const angle = b * ((Math.PI * 2) / 6) + 0.3;
+    const blade = new THREE.ConeGeometry(0.1, 0.3, 4);
+    blade.translate(0, 0.12, 0);
+    const m = new THREE.Matrix4().makeRotationFromEuler(
+      new THREE.Euler(Math.sin(angle) * 0.62, 0, -Math.cos(angle) * 0.62),
+    );
+    m.setPosition(Math.cos(angle) * 0.16, 0, Math.sin(angle) * 0.16);
+    blade.applyMatrix4(m);
+    coverGeos.push(blade);
+  }
+  const coverMesh = new THREE.InstancedMesh(
+    mergeGeometries(coverGeos),
+    grassMat,
+    coverSpots.length,
+  );
+  coverMesh.name = 'mato-baixo';
+  fillInstances(
+    coverMesh,
+    coverSpots,
+    (p) => {
+      dummy.position.set(p.x, p.y - 0.03, p.z);
+      dummy.rotation.set(0, p.rotation, 0);
+      dummy.scale.setScalar(p.scale);
+    },
+    (p) => grassColor(p.y, p.tint).multiplyScalar(0.92),
+  );
+  group.add(coverMesh);
+
+  return {
+    group,
+    colliders,
+    treeSpots: treeSpots.map((p) => ({ x: p.x, y: p.y, z: p.z, scale: p.scale, rotation: p.rotation })),
+    setTreeFelled,
+    shakeTree,
+    rockSpots: rockSpots.map((p) => ({
+      x: p.x, y: p.y, z: p.z, scale: p.scale, rotation: p.rotation, tint: p.tint,
+    })),
+    rockColliders,
+    setRockFraction,
+    updateGrass: (playerPos: THREE.Vector3, time: number): void => {
+      grassUniforms.uPlayerPos.value.copy(playerPos);
+      grassUniforms.uTime.value = time;
+    },
+  };
+}
+
+/** Altura do chão para colisão, já limitada ao fundo do mar. */
+export function groundHeight(x: number, z: number): number {
+  return clamp(terrainHeight(x, z), -5, 60);
+}
