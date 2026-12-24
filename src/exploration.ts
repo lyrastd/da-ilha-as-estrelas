@@ -259,6 +259,19 @@ function findSpot(
   throw new Error('Sem ponto válido para exploração');
 }
 
+/**
+ * Pontos dos três lugares, determinísticos pela seed. Exportado para
+ * a vegetação nascer com clareira legível ao redor de cada um (a
+ * mata não engole a cabana nem a boca da caverna).
+ */
+export function explorationSpots(): Record<BookSpot, { x: number; z: number }> {
+  const rng = makeRng(CONFIG.seed ^ 0xe901);
+  const wreck = findSpot(rng, (_x, _z, h, s) => h > -0.35 && h < 0.75 && s < 0.42, [], 0);
+  const cabin = findSpot(rng, (_x, _z, h, s) => h > 1.8 && h < 11 && s < 0.62, [wreck], 30);
+  const cave = findSpot(rng, (_x, _z, h, s) => h > 5.5 && s > 0.3, [wreck, cabin], 28);
+  return { naufragio: wreck, cabana: cabin, caverna: cave };
+}
+
 export class Exploration {
   readonly group = new THREE.Group();
   readonly colliders: CircleCollider[] = [];
@@ -298,10 +311,7 @@ export class Exploration {
   constructor() {
     this.group.name = 'exploracao';
     this.bookSpot = drawBookSpot(CONFIG.seed);
-    const rng = makeRng(CONFIG.seed ^ 0xe901);
-    const wreck = findSpot(rng, (_x, _z, h, s) => h > -0.35 && h < 0.75 && s < 0.42, [], 0);
-    const cabin = findSpot(rng, (_x, _z, h, s) => h > 1.8 && h < 11 && s < 0.62, [wreck], 30);
-    const cave = findSpot(rng, (_x, _z, h, s) => h > 5.5 && s > 0.3, [wreck, cabin], 28);
+    const { naufragio: wreck, cabana: cabin, caverna: cave } = explorationSpots();
     this.spots = { naufragio: wreck, cabana: cabin, caverna: cave };
 
     this.buildWreck(wreck);

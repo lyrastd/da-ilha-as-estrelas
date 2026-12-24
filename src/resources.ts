@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
 import { BookView, buildBookPages, buildLoosePage } from './book';
+import { sourceDensity, type Clearing } from './density';
+import { iconSvg } from './icons';
 import {
   Exploration, cabinSpec, fullCabinComponents, fullWreckComponents,
   migrateLegacyWreck, wreckSpec,
@@ -57,20 +59,31 @@ const TYPES: ResourceType[] = [
   'fruta_dourada', 'erva', 'bambu', 'flor',
 ];
 
-const META: Record<ResourceType, { label: string; plural: string; icon: string }> = {
-  galho: { label: 'Galho', plural: 'Galhos', icon: '🪵' },
-  pedra: { label: 'Pedra', plural: 'Pedras', icon: '🪨' },
-  fibra: { label: 'Fibra', plural: 'Fibras', icon: '🌿' },
-  fruta: { label: 'Fruta', plural: 'Frutas', icon: '🍎' },
-  concha: { label: 'Concha', plural: 'Conchas', icon: '🐚' },
-  fruta_dourada: { label: 'Fruta dourada', plural: 'Frutas douradas', icon: '🍊' },
-  erva: { label: 'Erva', plural: 'Ervas', icon: '🌱' },
-  bambu: { label: 'Bambu', plural: 'Bambus', icon: '🎋' },
-  flor: { label: 'Flor', plural: 'Flores', icon: '🌸' },
+const META: Record<ResourceType, { label: string; plural: string }> = {
+  galho: { label: 'Galho', plural: 'Galhos' },
+  pedra: { label: 'Pedra', plural: 'Pedras' },
+  fibra: { label: 'Fibra', plural: 'Fibras' },
+  fruta: { label: 'Fruta', plural: 'Frutas' },
+  concha: { label: 'Concha', plural: 'Conchas' },
+  fruta_dourada: { label: 'Fruta dourada', plural: 'Frutas douradas' },
+  erva: { label: 'Erva', plural: 'Ervas' },
+  bambu: { label: 'Bambu', plural: 'Bambus' },
+  flor: { label: 'Flor', plural: 'Flores' },
 };
 
 const SAVE_KEY = 'da-ilha-as-estrelas-camada3-v1';
 const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
+/**
+ * Versão do layout do mundo (posições de árvores/pedras/fontes).
+ * 2 = regiões de densidade (orla limpa, mata densa, clareiras):
+ * as posições mudaram, então o estado de esgotamento guardado por
+ * índice/id do layout antigo é descartado na migração — fonte,
+ * árvore e pedra voltam inteiras no lugar novo, em vez de o estado
+ * cair numa fonte diferente da que o jogador colheu. Inventário,
+ * itens construídos, livro, naufrágio, cabana e estruturas
+ * colocadas são preservados como estão.
+ */
+const WORLD_LAYOUT_VERSION = 2;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -131,6 +144,8 @@ const FIRE_DURATION_MS: Partial<Record<PlacedKind, number>> = {
 };
 
 interface SaveData {
+  /** Layout do mundo em que o estado por índice/id foi guardado. */
+  layoutVersion?: number;
   inventory: Partial<Record<ItemId, number>>;
   collected: Record<string, number>;
   /** Estado das fontes não cheias: máscara de porções + renascimento. */
@@ -622,7 +637,7 @@ export class ResourceSystem {
       this.exploration.refresh();
       this.setAimedExtra(null);
       this.discoveries.add('livro');
-      this.showTextPopup('📖 Livro de receitas!');
+      this.showTextPopup('Livro de receitas!', 'livro');
       this.openBook();
       this.updateObjective();
       this.save();
@@ -633,7 +648,7 @@ export class ResourceSystem {
       }
       this.exploration.refresh();
       this.setAimedExtra(null);
-      this.showTextPopup('📄 Página solta!');
+      this.showTextPopup('Página solta!', 'pagina');
       this.openBook(spot);
       this.save();
     };
@@ -815,6 +830,21 @@ export class ResourceSystem {
           z = out.z;
         }
         if (!accept(type, x, z) || !farEnough(type, x, z)) continue;
+        // Regiões de densidade: fonte da flora acompanha o mato
+        // (orla limpa, interior concentrado, clareira espaçada mas
+        // com recurso). O primeiro de cada tipo, perto do spawn, é
+        // isento — começo jogável garantido. Galho segue as árvores,
+        // pedra/concha/bambu seguem costa/encosta como já era.
+        if (!nearSpawn && isSource(type) && type !== 'bambu') {
+          const spots = this.exploration.spots;
+          const clearings: Clearing[] = [
+            { x: spawn.x, z: spawn.z, radius: 5, feather: 7 },
+            { x: spots.naufragio.x, z: spots.naufragio.z, radius: 7, feather: 6 },
+            { x: spots.cabana.x, z: spots.cabana.z, radius: 6.5, feather: 7 },
+            { x: spots.caverna.x, z: spots.caverna.z, radius: 6, feather: 6 },
+          ];
+          if (rng() >= sourceDensity(x, z, terrainHeight(x, z), clearings)) continue;
+        }
         const item: ResourceItem = {
           id: `${type}-${placed}`,
           type,
@@ -1060,6 +1090,10 @@ export class ResourceSystem {
       const raw = window.localStorage.getItem(SAVE_KEY) ?? window.localStorage.getItem(OLD_SAVE_KEY);
       if (!raw) return;
       const data = JSON.parse(raw) as Partial<SaveData>;
+      // Layout do mundo mudou (regiões de densidade): estado de
+      // esgotamento por índice/id não corresponde mais às posições
+      // novas — descarta só isso, preservando o resto do save.
+      const sameLayout = data.layoutVersion === WORLD_LAYOUT_VERSION;
       if (data.inventory) {
         for (const id of ITEM_IDS) {
           const v = data.inventory[id];
@@ -1069,6 +1103,7 @@ export class ResourceSystem {
         }
       }
       for (const item of this.items) {
+        if (!sameLayout) break;
         if (isSource(item.type)) {
           const saved = data.sources?.[item.id];
           if (saved && typeof saved.mask === 'number' && Array.isArray(saved.at)) {
@@ -1157,7 +1192,7 @@ export class ResourceSystem {
               : pl.kind === 'abrigo_reforcado' ? 2 : 1,
           }));
       }
-      if (data.rocks) {
+      if (sameLayout && data.rocks) {
         for (const [key, value] of Object.entries(data.rocks)) {
           const index = Number(key);
           const rock = this.vegetation.rockSpots[index];
@@ -1169,7 +1204,7 @@ export class ResourceSystem {
           }
         }
       }
-      if (data.trees) {
+      if (sameLayout && data.trees) {
         for (const [key, value] of Object.entries(data.trees)) {
           const index = Number(key);
           if (Number.isInteger(index) && value && typeof value === 'object') {
@@ -1211,6 +1246,7 @@ export class ResourceSystem {
         if (rock && state.remaining < rockYield(rock.scale)) rocks[String(index)] = { ...state };
       }
       const data: SaveData = {
+        layoutVersion: WORLD_LAYOUT_VERSION,
         inventory: { ...this.inventory },
         collected,
         sources,
@@ -1244,7 +1280,7 @@ export class ResourceSystem {
         chip.className = 'inv-chip';
         chip.title = ITEM_META[id].plural;
         const icon = document.createElement('span');
-        icon.textContent = ITEM_META[id].icon;
+        icon.innerHTML = iconSvg(id, 22);
         const count = document.createElement('span');
         count.className = 'inv-count';
         count.textContent = String(this.inventory[id]);
@@ -1288,7 +1324,7 @@ export class ResourceSystem {
   private gainItem(id: ItemId, qty: number, silent = false): void {
     this.inventory[id] += qty;
     this.refreshCounts(id);
-    if (!silent) this.showTextPopup(`+${qty} ${ITEM_META[id].label}`);
+    if (!silent) this.showTextPopup(`+${qty} ${ITEM_META[id].label}`, id);
     this.updateObjective();
     this.save();
   }
@@ -1324,7 +1360,7 @@ export class ResourceSystem {
         cell.title = `${ITEM_META[id].plural}${wornNote ? ` (${wornNote})` : ''}`;
         const icon = document.createElement('span');
         icon.className = 'cell-icon';
-        icon.textContent = ITEM_META[id].icon;
+        icon.innerHTML = iconSvg(id);
         const name = document.createElement('span');
         name.className = 'cell-name';
         name.textContent = ITEM_META[id].label;
@@ -1403,7 +1439,7 @@ export class ResourceSystem {
       btn.title = `${ITEM_META[id].label} ×${have}${wornLabel}`;
       const icon = document.createElement('span');
       icon.className = 'cell-icon';
-      icon.textContent = ITEM_META[id].icon;
+      icon.innerHTML = iconSvg(id, 22);
       const name = document.createElement('span');
       name.className = 'cell-name';
       name.textContent = ITEM_META[id].label;
@@ -1436,7 +1472,7 @@ export class ResourceSystem {
       const row = document.createElement('div');
       row.className = 'fusion-slot';
       const label = document.createElement('span');
-      label.textContent = `${ITEM_META[id].icon} ${ITEM_META[id].label}`;
+      label.innerHTML = `${iconSvg(id, 20)} ${ITEM_META[id].label}`;
       label.style.flex = '1';
       const minus = document.createElement('button');
       minus.type = 'button'; minus.className = 'qty-btn'; minus.textContent = '−';
@@ -1495,7 +1531,7 @@ export class ResourceSystem {
       } else {
         this.inventory[result.product.item]++;
       }
-      this.showTextPopup(`${ITEM_META[result.product.item].icon} ${ITEM_META[result.product.item].label}!`);
+      this.showTextPopup(`${ITEM_META[result.product.item].label}!`, result.product.item);
     } else {
       const tool: CraftedItem = {
         id: `tool-${Date.now()}-${this.craftSeq++}`,
@@ -1506,7 +1542,7 @@ export class ResourceSystem {
       };
       this.crafted.push(tool);
       if (!this.equippedId) this.equippedId = tool.id;
-      this.showTextPopup(`${TOOL_META[tool.kind].icon} ${toolDisplayName(tool)}!`);
+      this.showTextPopup(`${toolDisplayName(tool)}!`, tool.kind);
     }
     if (result.discovery) this.discoveries.add(result.discovery);
     // A ferramenta de auxílio trabalha junto e desgasta um pouco.
@@ -1547,7 +1583,7 @@ export class ResourceSystem {
         + ` (${toolComponentUnits(tool)} componentes · força ${toolPower(tool).toFixed(1)}) — ${partsText}`;
       const icon = document.createElement('span');
       icon.className = 'cell-icon';
-      icon.textContent = TOOL_META[tool.kind].icon;
+      icon.innerHTML = iconSvg(tool.kind);
       const name = document.createElement('span');
       name.className = 'cell-name';
       name.textContent = toolDisplayName(tool);
@@ -1601,7 +1637,8 @@ export class ResourceSystem {
       const el = document.createElement('div');
       el.className = 'diary-entry';
       const discovered = this.discoveries.has(key);
-      el.textContent = `${RECIPE_TEXT[key].title} — ${recipeLine(key)}${discovered ? ' · descoberto por você' : ' · lido no livro/página'}`;
+      el.innerHTML = `${iconSvg(key, 26)}<span></span>`;
+      el.lastElementChild!.textContent = `${RECIPE_TEXT[key].title} — ${recipeLine(key)}${discovered ? ' · descoberto por você' : ' · lido no livro/página'}`;
       list.appendChild(el);
     }
   }
@@ -1638,14 +1675,15 @@ export class ResourceSystem {
   }
 
   private showPopup(type: ResourceType): void {
-    this.showTextPopup(`+1 ${META[type].label}`);
+    this.showTextPopup(`+1 ${META[type].label}`, type);
   }
 
-  private showTextPopup(text: string): void {
+  private showTextPopup(text: string, iconKey?: string): void {
     if (!this.popupsEl) return;
     const el = document.createElement('div');
     el.className = 'popup';
-    el.textContent = text;
+    if (iconKey) el.innerHTML = `${iconSvg(iconKey, 22)}<span></span>`;
+    (el.lastElementChild ?? el).textContent = text;
     this.popupsEl.appendChild(el);
     while (this.popupsEl.children.length > 4) this.popupsEl.firstChild?.remove();
     window.setTimeout(() => el.remove(), 1700);
@@ -1955,7 +1993,7 @@ export class ResourceSystem {
     if (!fillShell(this.inventory)) return;
     this.shellAnim = { kind: 'encher', t: 0 };
     this.refreshHand();
-    this.showTextPopup('💧 Concha com água');
+    this.showTextPopup('Concha com água', 'concha_agua');
     this.refreshHotbar();
     this.refreshCounts('concha_agua');
     this.refreshPanel();
@@ -2093,14 +2131,14 @@ export class ResourceSystem {
       if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
       const brokenNames = broken.map((p) => p.origin).join(', ');
       this.showTextPopup(
-        `💥 Quebrou: ${brokenNames} — resto e demais partes recuperados (${scraps.map((p) => ITEM_META[p.item].label).join(', ')})`,
+        `Quebrou: ${brokenNames} — resto e demais partes recuperados (${scraps.map((p) => ITEM_META[p.item].label).join(', ')})`, 'quebra',
       );
       this.refreshCounts();
       this.refreshPanel();
       this.refreshHand();
       this.refreshPrompt();
     } else if (becameCritical) {
-      this.showTextPopup(`⚠️ ${toolDisplayName(tool)} quase quebrando (componente a ${Math.round(weakestPartCondition(tool) * 100)}%)`);
+      this.showTextPopup(`${toolDisplayName(tool)} quase quebrando (componente a ${Math.round(weakestPartCondition(tool) * 100)}%)`, 'alerta');
     }
     this.refreshHotbar();
     this.save();
@@ -2117,7 +2155,7 @@ export class ResourceSystem {
       slot.className = `hot-slot${tool.id === this.equippedId ? ' equipped' : ''}`;
       const cond = toolIntegrity(tool);
       slot.title = `${toolDisplayName(tool)} · integridade ${Math.round(cond * 100)}%`;
-      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>${TOOL_META[tool.kind].icon}`
+      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>${iconSvg(tool.kind, 30)}`
         + `<span class="hot-cond"><span class="hot-cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}" style="width:${Math.round(cond * 100)}%"></span></span>`;
       slot.addEventListener('click', () => this.equip(tool.id));
       bar.appendChild(slot);
@@ -2130,8 +2168,7 @@ export class ResourceSystem {
       const slot = document.createElement('div');
       slot.className = `hot-slot${this.shellEquipped ? ' equipped' : ''}`;
       slot.title = this.inventory.concha_agua > 0 ? 'Concha com água' : 'Concha (recipiente)';
-      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>🐚`
-        + (this.inventory.concha_agua > 0 ? '<span class="hot-key" style="left:auto;right:5px">💧</span>' : '');
+      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>${iconSvg(this.inventory.concha_agua > 0 ? 'concha_agua' : 'concha', 30)}`;
       slot.addEventListener('click', () => this.equipShell());
       bar.appendChild(slot);
     }
@@ -2161,11 +2198,13 @@ export class ResourceSystem {
     this.handTiltZ = camera.aspect < 0.8 ? 0.1 : camera.aspect < 1.2 ? 0.18 : 0.3;
     this.handGroup.rotation.set(0.18, -0.22, this.handTiltZ);
     const scale = camera.aspect < 0.8 ? 0.8 : 1.0;
+    this.handScale = scale;
     this.handGroup.scale.setScalar(scale);
     this.handBase = { x, y, z: -dist };
   }
 
   private handBase = { x: 0.3, y: -0.31, z: -0.68 };
+  private handScale = 1;
   private handTiltZ = 0.3;
 
   private buildHandModels(): void {
@@ -2177,10 +2216,14 @@ export class ResourceSystem {
     // Pele com sombreamento SUAVE e um tom só: flat shading +
     // tons alternados por dedo caía no vale da estranheza
     // (observação do Thiago). Forma limpa e legível > detalhe.
-    const skin = new THREE.MeshStandardMaterial({ color: 0xc0835c, flatShading: false, roughness: 0.85, emissive: 0x2a1408 });
-    const skinDark = skin;
+    const skin = new THREE.MeshStandardMaterial({ color: 0xc0835c, flatShading: false, roughness: 0.82, emissive: 0x2a1408 });
+    // Variação sutil de tom: palma/eminência um pouco mais clara,
+    // dorso dos dedos um pouco mais fundo — pele, não plástico.
+    const skinPalm = new THREE.MeshStandardMaterial({ color: 0xcb9168, flatShading: false, roughness: 0.88, emissive: 0x2a1408 });
+    const skinDark = new THREE.MeshStandardMaterial({ color: 0xb57850, flatShading: false, roughness: 0.85, emissive: 0x241106 });
+    const nail = new THREE.MeshStandardMaterial({ color: 0xe8c8b0, flatShading: false, roughness: 0.45, emissive: 0x201209 });
     const sleeve = new THREE.MeshStandardMaterial({ color: 0x2e6f6a, flatShading: true, roughness: 1, emissive: 0x061414 });
-    const allMats = [wood, stone, shell, rope, metal, skin, skinDark, sleeve];
+    const allMats = [wood, stone, shell, rope, metal, skin, skinPalm, skinDark, nail, sleeve];
     for (const mat of allMats) {
       // Viewmodel sempre por cima do mundo: sem teste de profundidade
       // e na fila dos transparentes com renderOrder altíssimo — a
@@ -2266,94 +2309,135 @@ export class ResourceSystem {
      */
     const buildHand = (gripRadius: number): THREE.Group => {
       const hand = new THREE.Group();
-      // Antebraço ALINHADO (aprovado): cotovelo no canto inferior
-      // direito até o pulso encostado na palma. Conjunto rígido só.
-      const wrist = new THREE.Vector3(gripRadius + 0.035, -0.09, 0.04);
+      // Proporções conferidas contra mão humana real, em escala do
+      // viewmodel: palma ~0,19 de comprimento, dedo médio ~0,85 da
+      // palma, mínimo bem mais curto, polegar nascendo baixo na
+      // eminência (lado do indicador) e cruzando a frente.
+      const wrist = new THREE.Vector3(gripRadius + 0.038, -0.1, 0.045);
       const elbow = new THREE.Vector3(0.37, -0.55, 0.21);
-      limb(hand, elbow, wrist, 0.072, 0.047, skin, 990);
+      limb(hand, elbow, wrist, 0.07, 0.045, skin, 990);
       const sleeveFrom = elbow.clone();
       const sleeveTo = elbow.clone().lerp(wrist, 0.3);
-      limb(hand, sleeveFrom, sleeveTo, 0.088, 0.08, sleeve, 990);
-      // Palma como forma única arredondada (esfera achatada), dorso
-      // para a câmera e eminência do polegar fundida — nada de
-      // poliedro facetado solto, que lia como pedra, não como mão.
-      add(hand, new THREE.SphereGeometry(0.082, 18, 14), skin,
-        gripRadius + 0.042, -0.012, 0.032, 0.15, 0.25, -0.2, 0.72, 1.18, 0.62, 996);
-      add(hand, new THREE.SphereGeometry(0.055, 16, 12), skin,
-        gripRadius + 0.038, 0.045, 0.045, 0.3, 0.2, -0.5, 0.8, 1.25, 0.7, 996);
-      // Quatro dedos enrolando o cabo, grossos e próximos, em
-      // cápsulas contínuas (sem bolinha de articulação): saem da
-      // palma, cruzam a FRENTE do cabo e as pontas fecham atrás,
-      // apontando de volta para a palma.
-      const fingerY = [0.052, 0.017, -0.018, -0.053];
-      const fingerSweep = [4.05, 4.35, 4.2, 3.65];
-      const fingerR = [0.0195, 0.0205, 0.0195, 0.0175];
+      limb(hand, sleeveFrom, sleeveTo, 0.086, 0.078, sleeve, 990);
+      // Palma: forma única arredondada, mais longa que larga, dorso
+      // para a câmera; eminência do polegar fundida no lado certo.
+      add(hand, new THREE.SphereGeometry(0.082, 20, 16), skin,
+        gripRadius + 0.044, -0.014, 0.034, 0.15, 0.25, -0.18, 0.7, 1.16, 0.6, 996);
+      add(hand, new THREE.SphereGeometry(0.052, 18, 14), skinPalm,
+        gripRadius + 0.04, 0.038, 0.05, 0.35, 0.2, -0.55, 0.78, 1.3, 0.68, 996);
+      // Quatro dedos enrolando o cabo: comprimento por dedo (médio
+      // maior, mínimo menor), nós suaves nas juntas (esfera achatada
+      // só um fio mais larga que o dedo), ponta afinando com unha
+      // discreta no dorso da falange final.
+      const fingerY = [0.054, 0.019, -0.016, -0.05];
+      const fingerSweep = [3.75, 4.0, 3.85, 3.3];
+      const fingerR = [0.0185, 0.0195, 0.0185, 0.016];
       fingerY.forEach((fy, i) => {
-        const r = gripRadius + 0.014;
-        const start = -0.35;
+        const r = gripRadius + 0.0135;
+        const start = -0.3;
         const end = start + fingerSweep[i];
         const segments = 4;
         let prev = new THREE.Vector3(Math.cos(start) * r, fy, Math.sin(start) * r);
         for (let seg = 1; seg <= segments; seg++) {
           const a = start + ((end - start) * seg) / segments;
           const point = new THREE.Vector3(Math.cos(a) * r, fy, Math.sin(a) * r);
-          const taper = 1 - (seg / segments) * 0.22;
-          capsule(hand, prev, point, fingerR[i] * taper, skin, 997);
+          const taper = 1 - (seg / segments) * 0.26;
+          capsule(hand, prev, point, fingerR[i] * taper, i % 2 ? skinDark : skin, 997);
+          if (seg < segments) {
+            // Nó suave: volume discreto na junta, sem bolinha solta.
+            add(hand, new THREE.SphereGeometry(fingerR[i] * taper * 1.06, 12, 10), skin,
+              point.x, point.y, point.z, 0, 0, 0, 1, 0.92, 1, 997);
+          }
           prev = point;
         }
+        // Unha: elipsoide achatado no dorso da ponta, virado para fora.
+        const tipDir = new THREE.Vector3(Math.cos(end), 0, Math.sin(end));
+        const nailMesh = add(hand, new THREE.SphereGeometry(0.011, 12, 10), nail,
+          prev.x + tipDir.x * 0.012, prev.y + 0.004, prev.z + tipDir.z * 0.012,
+          0, 0, 0, 0.85, 0.42, 1.25, 998);
+        nailMesh.lookAt(
+          nailMesh.position.clone().add(tipDir).add(new THREE.Vector3(0, 0.35, 0)),
+        );
       });
-      // Polegar grosso do outro lado: base na eminência, cruza a
-      // frente dos dedos na diagonal e fecha sobre o indicador.
-      const thumbBase = new THREE.Vector3(gripRadius + 0.04, 0.08, 0.035);
-      const thumbMid = new THREE.Vector3(0.014, 0.062, gripRadius + 0.042);
-      const thumbTip = new THREE.Vector3(-gripRadius - 0.024, 0.03, gripRadius + 0.02);
-      capsule(hand, thumbBase, thumbMid, 0.021, skin, 998);
+      // Polegar: nasce baixo na eminência, sobe cruzando a frente
+      // dos dedos na diagonal e fecha sobre o indicador/médio,
+      // com unha própria. É o que marca a mão como DIREITA.
+      const thumbBase = new THREE.Vector3(gripRadius + 0.042, 0.062, 0.04);
+      const thumbMid = new THREE.Vector3(0.016, 0.066, gripRadius + 0.044);
+      const thumbTip = new THREE.Vector3(-gripRadius - 0.026, 0.034, gripRadius + 0.022);
+      capsule(hand, thumbBase, thumbMid, 0.0215, skinPalm, 998);
       capsule(hand, thumbMid, thumbTip, 0.018, skin, 998);
+      add(hand, new THREE.SphereGeometry(0.019, 12, 10), skin,
+        thumbMid.x, thumbMid.y, thumbMid.z, 0, 0, 0, 1, 0.92, 1, 998);
+      add(hand, new THREE.SphereGeometry(0.012, 12, 10), nail,
+        thumbTip.x - 0.004, thumbTip.y + 0.01, thumbTip.z + 0.012,
+        -0.5, 0.3, 0.4, 0.9, 0.42, 1.25, 998);
       return hand;
     };
 
     /**
-     * Mão em concha segurando a concha-recipiente por baixo: palma
-     * aberta para cima, dedos curvados na borda da frente e polegar
-     * na lateral — a mesma mão limpa, outra pose.
+     * Mão DIREITA em concha segurando a concha-recipiente por baixo:
+     * palma para cima, dedos apontando para longe da câmera e
+     * curvando na borda da frente, polegar do lado ESQUERDO de quem
+     * olha (é assim que a mão direita fica com a palma para cima —
+     * a versão anterior estava espelhada, observação do Thiago).
      */
     const buildCupHand = (): THREE.Group => {
       const hand = new THREE.Group();
-      const wrist = new THREE.Vector3(0.1, -0.1, 0.05);
-      const elbow = new THREE.Vector3(0.4, -0.55, 0.22);
-      limb(hand, elbow, wrist, 0.072, 0.047, skin, 990);
-      limb(hand, elbow.clone(), elbow.clone().lerp(wrist, 0.3), 0.088, 0.08, sleeve, 990);
-      // Palma aberta sob a concha, dorso para baixo/câmera.
-      add(hand, new THREE.SphereGeometry(0.085, 18, 14), skin,
-        0.01, -0.045, 0.01, 0.5, 0.15, -0.35, 1.05, 0.55, 0.95, 996);
-      add(hand, new THREE.SphereGeometry(0.052, 16, 12), skin,
-        0.075, -0.02, 0.03, 0.4, 0.2, -0.6, 0.8, 1.2, 0.7, 996);
-      // Dedos curvados para cima na borda da frente da concha.
-      const fingerX = [-0.055, -0.02, 0.015, 0.05];
+      const wrist = new THREE.Vector3(0.055, -0.1, 0.115);
+      const elbow = new THREE.Vector3(0.4, -0.55, 0.24);
+      limb(hand, elbow, wrist, 0.07, 0.045, skin, 990);
+      limb(hand, elbow.clone(), elbow.clone().lerp(wrist, 0.3), 0.086, 0.078, sleeve, 990);
+      // Palma aberta sob a concha, oca de leve (concha de verdade):
+      // dorso arredondado embaixo, eminência do polegar à esquerda.
+      add(hand, new THREE.SphereGeometry(0.085, 20, 16), skin,
+        0.005, -0.062, 0.005, 0.45, 0.1, -0.3, 1.02, 0.52, 1.0, 996);
+      add(hand, new THREE.SphereGeometry(0.05, 18, 14), skinPalm,
+        -0.058, -0.045, 0.045, 0.5, -0.2, 0.65, 0.78, 1.25, 0.7, 996);
+      // Dedos na borda da frente (longe da câmera), comprimentos
+      // reais: médio mais longo, mínimo mais curto, nós suaves e
+      // unhas no dorso das pontas.
+      const fingerX = [-0.052, -0.018, 0.016, 0.048];
+      const fingerLen = [1.0, 1.12, 1.04, 0.82];
       fingerX.forEach((fx, i) => {
-        const base = new THREE.Vector3(fx, -0.045, 0.075);
-        const mid = new THREE.Vector3(fx * 1.05, -0.005, 0.105);
-        const tip = new THREE.Vector3(fx * 1.02, 0.035 - Math.abs(i - 1.5) * 0.008, 0.085);
-        capsule(hand, base, mid, 0.0185, skin, 997);
-        capsule(hand, mid, tip, 0.016, skin, 997);
+        const len = fingerLen[i];
+        const base = new THREE.Vector3(fx, -0.055, -0.062);
+        const mid = new THREE.Vector3(fx * 1.04, -0.032, -0.062 - 0.038 * len);
+        const tip = new THREE.Vector3(fx * 1.02, 0.002 + (len - 0.82) * 0.02, -0.062 - 0.052 * len);
+        capsule(hand, base, mid, 0.018, i % 2 ? skinDark : skin, 997);
+        capsule(hand, mid, tip, 0.0155, skin, 997);
+        add(hand, new THREE.SphereGeometry(0.0175, 12, 10), skin,
+          mid.x, mid.y, mid.z, 0, 0, 0, 1, 0.9, 1, 997);
+        add(hand, new THREE.SphereGeometry(0.0105, 12, 10), nail,
+          tip.x, tip.y + 0.011, tip.z + 0.004, -0.7, 0, 0, 0.85, 0.42, 1.2, 998);
       });
-      // Polegar na lateral direita da concha.
-      capsule(hand, new THREE.Vector3(0.085, -0.03, 0.02),
-        new THREE.Vector3(0.1, 0.015, 0.055), 0.02, skin, 998);
-      capsule(hand, new THREE.Vector3(0.1, 0.015, 0.055),
-        new THREE.Vector3(0.088, 0.05, 0.075), 0.017, skin, 998);
+      // Polegar do lado certo (esquerdo de quem olha): nasce na
+      // eminência, sobe pela lateral da concha e apoia na borda.
+      const thumbBase = new THREE.Vector3(-0.07, -0.05, 0.055);
+      const thumbMid = new THREE.Vector3(-0.105, -0.012, 0.005);
+      const thumbTip = new THREE.Vector3(-0.098, 0.028, -0.042);
+      capsule(hand, thumbBase, thumbMid, 0.021, skinPalm, 998);
+      capsule(hand, thumbMid, thumbTip, 0.0175, skin, 998);
+      add(hand, new THREE.SphereGeometry(0.0185, 12, 10), skin,
+        thumbMid.x, thumbMid.y, thumbMid.z, 0, 0, 0, 1, 0.92, 1, 998);
+      add(hand, new THREE.SphereGeometry(0.0115, 12, 10), nail,
+        thumbTip.x - 0.008, thumbTip.y + 0.008, thumbTip.z - 0.002,
+        -0.4, 0, 0.7, 0.9, 0.42, 1.2, 998);
       return hand;
     };
 
-    // Concha-recipiente na mão: leque/vieira aberta para cima, com
-    // sulcos, interior claro e disco de água quando cheia.
+    // Concha-recipiente de verdade: leque/vieira com charneira
+    // perto do pulso, sulcos radiais, borda ondulada e interior
+    // perolado côncavo segurando a água. Geometria em grade polar:
+    // raio e ângulo a partir da charneira, altura de tigela rasa.
     const shellCup = new THREE.Group();
     const shellInner = new THREE.MeshStandardMaterial({
-      color: 0xf9e8d8, flatShading: false, roughness: 0.5,
-      emissive: 0x2a1a14, side: THREE.DoubleSide,
+      color: 0xf7e3d2, flatShading: false, roughness: 0.32,
+      emissive: 0x2e1c16, side: THREE.DoubleSide,
     });
     const shellOuter = new THREE.MeshStandardMaterial({
-      color: 0xe8b48f, flatShading: false, roughness: 0.65, emissive: 0x241208,
+      color: 0xe0a37e, flatShading: false, roughness: 0.6,
+      emissive: 0x241208, side: THREE.DoubleSide,
     });
     const waterMat = new THREE.MeshStandardMaterial({
       color: 0x3f9fd8, flatShading: false, roughness: 0.15,
@@ -2365,23 +2449,64 @@ export class ResourceSystem {
       mat.transparent = true;
       mat.fog = false;
     }
-    // Tigela da concha: esfera parcial achatada e alongada.
-    add(shellCup, new THREE.SphereGeometry(0.105, 24, 12, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
-      shellOuter, 0, 0.045, 0, 0, 0, 0, 1.05, 0.72, 0.92, 994);
-    add(shellCup, new THREE.SphereGeometry(0.098, 24, 12, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
-      shellInner, 0, 0.048, 0, 0, 0, 0, 1.05, 0.72, 0.92, 995);
-    // Sulcos radiais do leque, da charneira para a borda.
-    for (let i = 0; i < 7; i++) {
-      const a = -0.9 + i * 0.3;
-      const from = new THREE.Vector3(Math.sin(a) * 0.02, -0.005, -0.055);
-      const to = new THREE.Vector3(Math.sin(a) * 0.1, 0.038, Math.cos(a) * 0.082 - 0.01);
-      capsule(shellCup, from, to, 0.0045, shellOuter, 996);
+    const SHELL_R = 0.165;
+    const shellPoint = (radiusFrac: number, angle: number): THREE.Vector3 => {
+      // Borda ondulada: o raio final varia com o ângulo (vieira).
+      const edge = 1 + Math.sin(angle * 9) * 0.035;
+      const r = SHELL_R * radiusFrac * edge;
+      // Charneira atrás (+Z, perto do pulso), leque abrindo p/ -Z.
+      const x = Math.sin(angle) * r;
+      const z = 0.082 - Math.cos(angle) * r;
+      // Tigela côncava + ondulação dos sulcos radiais.
+      const y = -0.028 + radiusFrac * radiusFrac * 0.062
+        + Math.sin(angle * 9) * 0.0055 * radiusFrac;
+      return new THREE.Vector3(x, y, z);
+    };
+    const shellGeometry = (): THREE.BufferGeometry => {
+      const rings = 9;
+      const spokes = 28;
+      const positions: number[] = [];
+      const indices: number[] = [];
+      for (let ring = 0; ring <= rings; ring++) {
+        for (let spoke = 0; spoke <= spokes; spoke++) {
+          const angle = -1.08 + (spoke / spokes) * 2.16;
+          const p = shellPoint(ring / rings, angle);
+          positions.push(p.x, p.y, p.z);
+        }
+      }
+      for (let ring = 0; ring < rings; ring++) {
+        for (let spoke = 0; spoke < spokes; spoke++) {
+          const a = ring * (spokes + 1) + spoke;
+          const b = a + spokes + 1;
+          indices.push(a, b, a + 1, b, b + 1, a + 1);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return geo;
+    };
+    // Fora rosada um fio abaixo, dentro perolado por cima.
+    const shellOuterMesh = add(shellCup, shellGeometry(), shellOuter, 0, -0.007, 0, 0, 0, 0, 1.01, 1, 1.01, 994);
+    shellOuterMesh.frustumCulled = false;
+    const shellInnerMesh = add(shellCup, shellGeometry(), shellInner, 0, 0, 0, 0, 0, 0, 1, 1, 1, 995);
+    shellInnerMesh.frustumCulled = false;
+    // Sulcos radiais em relevo, da charneira até a borda ondulada.
+    for (let i = 0; i <= 10; i++) {
+      const angle = -1.0 + i * 0.2;
+      capsule(shellCup, shellPoint(0.12, angle).add(new THREE.Vector3(0, -0.004, 0)),
+        shellPoint(0.99, angle).add(new THREE.Vector3(0, -0.004, 0)),
+        0.0042, shellOuter, 996);
     }
-    // Charneira atrás e água dentro (visível só com concha cheia).
-    add(shellCup, new THREE.SphereGeometry(0.028, 12, 10), shellOuter,
-      0, -0.01, -0.07, 0, 0, 0, 1.3, 0.7, 0.8, 995);
-    this.shellWaterMesh = add(shellCup, new THREE.CircleGeometry(0.082, 24), waterMat,
-      0, 0.032, 0.002, -Math.PI / 2, 0, 0, 1.08, 0.9, 1, 996);
+    // Charneira (orelhas da vieira) atrás, perto do pulso.
+    add(shellCup, new THREE.SphereGeometry(0.026, 14, 10), shellOuter,
+      -0.045, -0.018, 0.082, 0, 0.4, 0, 1.5, 0.65, 0.8, 995);
+    add(shellCup, new THREE.SphereGeometry(0.026, 14, 10), shellOuter,
+      0.045, -0.018, 0.082, 0, -0.4, 0, 1.5, 0.65, 0.8, 995);
+    // Água dentro da tigela: disco elíptico no fundo do leque.
+    this.shellWaterMesh = add(shellCup, new THREE.CircleGeometry(0.088, 28), waterMat,
+      0, 0.012, -0.018, -Math.PI / 2, 0, 0, 1.12, 0.92, 1, 996);
     shellCup.add(buildCupHand());
     shellCup.visible = false;
     this.shellModel = shellCup;
@@ -2560,8 +2685,8 @@ export class ResourceSystem {
       this.vegetation.setTreeFelled(index, true);
       if (tool.kind === 'machado_grande') this.gainItem('madeira', 2, true);
       this.showTextPopup(tool.kind === 'machado_grande'
-        ? '🌳 Árvore derrubada — +2 madeiras do tronco'
-        : '🌳 Árvore derrubada — ficou o toco');
+        ? 'Árvore derrubada — +2 madeiras do tronco'
+        : 'Árvore derrubada — ficou o toco', 'arvore');
       this.setAimedTree(null);
     }
     this.treeState.set(index, state);
@@ -2592,11 +2717,11 @@ export class ResourceSystem {
     this.rebuildPlaced();
     this.togglePanel(false);
     this.showTextPopup(
-      kind === 'fogueira' ? '🔥 Fogueira colocada'
-        : kind === 'fogueira_grande' ? '🔥 Fogueira grande colocada — luz maior, dura bem mais'
-          : kind === 'mesa' ? '🪑 Mesa de trabalho colocada'
-            : kind === 'abrigo_reforcado' ? '⛺ Abrigo reforçado colocado'
-              : '⛺ Abrigo colocado',
+      kind === 'fogueira' ? 'Fogueira colocada'
+        : kind === 'fogueira_grande' ? 'Fogueira grande colocada — luz maior, dura bem mais'
+          : kind === 'mesa' ? 'Mesa de trabalho colocada'
+            : kind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
+              : 'Abrigo colocado', kind,
     );
     this.refreshCounts();
     this.refreshPanel();
@@ -2871,6 +2996,15 @@ export class ResourceSystem {
       this.handBase.y + bobY + swing * 0.07 - shellDip * 0.16 + shellSip * 0.24,
       this.handBase.z - swing * 0.16 - shellDip * 0.1 + shellSip * 0.3,
     );
+    // Aperto da empunhadura: no golpe (e ao levar a concha à boca)
+    // a mão fecha de leve ao redor do cabo — escala sutil, sem
+    // deformar a ferramenta a ponto de ler como erro.
+    const squeeze = Math.max(swing, shellSip * 0.7);
+    this.handGroup.scale.set(
+      this.handScale * (1 + squeeze * 0.035),
+      this.handScale * (1 - squeeze * 0.02),
+      this.handScale * (1 + squeeze * 0.035),
+    );
     this.handGroup.rotation.set(
       0.18 - swing * 0.85 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
         + shellDip * 0.55 - shellSip * 0.85,
@@ -2888,7 +3022,7 @@ export class ResourceSystem {
         && !pl.expired && pl.until !== undefined && now >= pl.until) {
         pl.expired = true;
         fireExpired = true;
-        this.showTextPopup(pl.kind === 'fogueira_grande' ? '🔥 A fogueira grande apagou' : '🔥 A fogueira apagou');
+        this.showTextPopup(pl.kind === 'fogueira_grande' ? 'A fogueira grande apagou' : 'A fogueira apagou', pl.kind);
       }
     }
     if (fireExpired) {

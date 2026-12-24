@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
+import { explorationSpots } from './exploration';
+import { iconSvg } from './icons';
 import { buildTerrain, buildVegetation } from './island';
 import { buildSky } from './sky';
 import { Player } from './player';
@@ -10,6 +12,11 @@ import { ResourceSystem } from './resources';
  * (Camadas 2–3) e o jogador. Camadas futuras entram como módulos novos
  * ligados aqui, sem reescrever a base.
  */
+// Ícones desenhados da interface estática (sem emoji em lugar nenhum).
+document.querySelectorAll<HTMLElement>('[data-ui-icon]').forEach((el) => {
+  el.innerHTML = iconSvg(el.dataset.uiIcon ?? '', Number(el.dataset.uiSize ?? 22));
+});
+
 const container = document.getElementById('game');
 if (!container) throw new Error('Elemento #game não encontrado');
 
@@ -29,7 +36,15 @@ scene.fog = new THREE.Fog(0xcfe0ea, CONFIG.render.fogNear, CONFIG.render.fogFar)
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 1400);
 
 scene.add(buildTerrain());
-const vegetation = buildVegetation();
+// Clareiras legíveis: spawn e os três pontos de exploração nascem
+// livres de mata fechada, com a borda voltando suave (density.ts).
+const spots = explorationSpots();
+const vegetation = buildVegetation([
+  { x: CONFIG.player.spawn.x, z: CONFIG.player.spawn.z, radius: 5, feather: 7 },
+  { x: spots.naufragio.x, z: spots.naufragio.z, radius: 7, feather: 6 },
+  { x: spots.cabana.x, z: spots.cabana.z, radius: 6.5, feather: 7 },
+  { x: spots.caverna.x, z: spots.caverna.z, radius: 6, feather: 6 },
+]);
 scene.add(vegetation.group);
 const sky = buildSky();
 scene.add(sky.group);

@@ -1,3 +1,4 @@
+import { iconSvg } from './icons';
 import {
   BOOK_RECIPES, PAGE_RECIPES, RECIPE_TEXT,
   type BookSpot,
@@ -481,7 +482,7 @@ function diagramHtml(recipeKey: string): string {
   const parts = diagram.ingredients.map(item).join('<span class="sketch-op">+</span>');
   return (
     `<div class="recipe-diagram">${parts}` +
-    `<span class="sketch-op sketch-arrow">➜</span>${item(diagram.result)}</div>`
+    `<span class="sketch-op sketch-arrow">${iconSvg('seta', 26)}</span>${item(diagram.result)}</div>`
   );
 }
 
@@ -1147,7 +1148,7 @@ export class BookView {
       case 'cover':
         el.innerHTML =
           `<div class="cover-frame">` +
-          `<div class="cover-compass" aria-hidden="true">✦</div>` +
+          `<div class="cover-compass" aria-hidden="true">${iconSvg('bussola', 54)}</div>` +
           `<h2 class="cover-title">Diário de<br>um náufrago</h2>` +
           `<p class="cover-sub">o que aprendi nesta ilha,<br>para quem vier depois</p>` +
           `<div class="cover-rule" aria-hidden="true"></div>` +

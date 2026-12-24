@@ -295,5 +295,15 @@ cisalhamento/rajadas.
 - `src/resources.ts` — coleta (incl. pedras do cenário), inventário,
   construção (UI), ferramentas,
   colocáveis, HUD e persistência.
+- `src/density.ts` — campo de densidade da vegetação: orla limpa de
+  mato, transição suave, interior com manchas densas de mata e
+  clareiras (ruído de baixa frequência + altura/costa, determinístico).
+  Fontes coletáveis acompanham com piso (clareira tem recurso, só
+  espaçado); spawn/naufrágio/cabana/caverna com clareira legível.
+  Layout do mundo versão 2: save antigo descarta só o estado de
+  esgotamento por índice/id (posições mudaram) e preserva o resto.
+- `src/icons.ts` — ícones desenhados da interface (SVG inline por
+  item/ferramenta/símbolo). Nenhum emoji na interface: emoji novo
+  (galho/pedra) nem glifo tinha em aparelho antigo.
 - `src/geometry.ts` — mescla de geometrias simples.
 - `src/main.ts` — montagem da cena e laço principal.

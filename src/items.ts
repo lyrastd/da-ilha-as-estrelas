@@ -88,28 +88,28 @@ export const ITEM_IDS: ItemId[] = [
   'tecido', 'mesa', 'concha_agua',
 ];
 
-export const ITEM_META: Record<ItemId, { label: string; plural: string; icon: string }> = {
-  galho: { label: 'Galho', plural: 'Galhos', icon: '🪵' },
-  pedra: { label: 'Pedra', plural: 'Pedras', icon: '🪨' },
-  fibra: { label: 'Fibra', plural: 'Fibras', icon: '🌿' },
-  fruta: { label: 'Fruta', plural: 'Frutas', icon: '🍎' },
-  concha: { label: 'Concha', plural: 'Conchas', icon: '🐚' },
-  fruta_dourada: { label: 'Fruta dourada', plural: 'Frutas douradas', icon: '🍊' },
-  erva: { label: 'Erva', plural: 'Ervas', icon: '🌱' },
-  bambu: { label: 'Bambu', plural: 'Bambus', icon: '🎋' },
-  flor: { label: 'Flor', plural: 'Flores', icon: '🌸' },
-  madeira: { label: 'Madeira', plural: 'Madeiras', icon: '🪓' },
-  tabua: { label: 'Tábua', plural: 'Tábuas', icon: '🟫' },
-  metal: { label: 'Metal', plural: 'Metais', icon: '🔩' },
-  corda: { label: 'Corda', plural: 'Cordas', icon: '🪢' },
-  corda_grossa: { label: 'Corda grossa', plural: 'Cordas grossas', icon: '🧶' },
-  fogueira: { label: 'Fogueira', plural: 'Fogueiras', icon: '🔥' },
-  fogueira_grande: { label: 'Fogueira grande', plural: 'Fogueiras grandes', icon: '🔥' },
-  abrigo: { label: 'Abrigo', plural: 'Abrigos', icon: '⛺' },
-  abrigo_reforcado: { label: 'Abrigo reforçado', plural: 'Abrigos reforçados', icon: '⛺' },
-  tecido: { label: 'Tecido', plural: 'Tecidos', icon: '🧵' },
-  mesa: { label: 'Mesa de trabalho', plural: 'Mesas de trabalho', icon: '🪑' },
-  concha_agua: { label: 'Concha com água', plural: 'Conchas com água', icon: '💧' },
+export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
+  galho: { label: 'Galho', plural: 'Galhos' },
+  pedra: { label: 'Pedra', plural: 'Pedras' },
+  fibra: { label: 'Fibra', plural: 'Fibras' },
+  fruta: { label: 'Fruta', plural: 'Frutas' },
+  concha: { label: 'Concha', plural: 'Conchas' },
+  fruta_dourada: { label: 'Fruta dourada', plural: 'Frutas douradas' },
+  erva: { label: 'Erva', plural: 'Ervas' },
+  bambu: { label: 'Bambu', plural: 'Bambus' },
+  flor: { label: 'Flor', plural: 'Flores' },
+  madeira: { label: 'Madeira', plural: 'Madeiras' },
+  tabua: { label: 'Tábua', plural: 'Tábuas' },
+  metal: { label: 'Metal', plural: 'Metais' },
+  corda: { label: 'Corda', plural: 'Cordas' },
+  corda_grossa: { label: 'Corda grossa', plural: 'Cordas grossas' },
+  fogueira: { label: 'Fogueira', plural: 'Fogueiras' },
+  fogueira_grande: { label: 'Fogueira grande', plural: 'Fogueiras grandes' },
+  abrigo: { label: 'Abrigo', plural: 'Abrigos' },
+  abrigo_reforcado: { label: 'Abrigo reforçado', plural: 'Abrigos reforçados' },
+  tecido: { label: 'Tecido', plural: 'Tecidos' },
+  mesa: { label: 'Mesa de trabalho', plural: 'Mesas de trabalho' },
+  concha_agua: { label: 'Concha com água', plural: 'Conchas com água' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -167,19 +167,19 @@ export type ToolKind =
   | 'picareta' | 'picareta_reforcada'
   | 'martelo' | 'martelo_pedra';
 
-export const TOOL_META: Record<ToolKind, { label: string; icon: string }> = {
-  machado: { label: 'Machado de pedra', icon: '🪓' },
-  machado_grande: { label: 'Machado grande', icon: '🪓' },
-  adaga: { label: 'Adaga de pedra', icon: '🗡️' },
-  faca: { label: 'Faca curta de concha', icon: '🔪' },
-  faca_pedra: { label: 'Faca de pedra', icon: '🔪' },
-  espada: { label: 'Espada de pedra', icon: '⚔️' },
-  lanca: { label: 'Lança', icon: '🔱' },
-  lanca_longa: { label: 'Lança longa', icon: '🔱' },
-  picareta: { label: 'Picareta de pedra', icon: '⛏️' },
-  picareta_reforcada: { label: 'Picareta reforçada', icon: '⛏️' },
-  martelo: { label: 'Martelo', icon: '🔨' },
-  martelo_pedra: { label: 'Martelo de pedra maciça', icon: '🔨' },
+export const TOOL_META: Record<ToolKind, { label: string }> = {
+  machado: { label: 'Machado de pedra' },
+  machado_grande: { label: 'Machado grande' },
+  adaga: { label: 'Adaga de pedra' },
+  faca: { label: 'Faca curta de concha' },
+  faca_pedra: { label: 'Faca de pedra' },
+  espada: { label: 'Espada de pedra' },
+  lanca: { label: 'Lança' },
+  lanca_longa: { label: 'Lança longa' },
+  picareta: { label: 'Picareta de pedra' },
+  picareta_reforcada: { label: 'Picareta reforçada' },
+  martelo: { label: 'Martelo' },
+  martelo_pedra: { label: 'Martelo de pedra maciça' },
 };
 
 /** Teto de unidades por tipo no painel de construção. */
@@ -1350,79 +1350,79 @@ export const PAGE_RECIPES: Record<BookSpot, string[]> = {
 
 export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   corda: {
-    title: '🪢 Corda',
+    title: 'Corda',
     body: 'Trance 3 fibras juntas, torcendo sempre para o mesmo lado. Fibra sozinha arrebenta; trançada, segura um machado.',
   },
   machado: {
-    title: '🪓 Machado de pedra',
+    title: 'Machado de pedra',
     body: 'Duas pedras de lâmina, dois galhos de cabo e uma fibra amarrando. A proporção manda: uma pedra a mais e vira picareta. À mão não sai: talhe o cabo com faca, adaga ou espada, ou trabalhe numa mesa. Pedra a mais reforça a lâmina; galho a mais, o cabo.',
   },
   fogueira: {
-    title: '🔥 Fogueira',
+    title: 'Fogueira',
     body: 'Círculo de 3 pedras segurando 3 galhos. A pedra guarda o fogo, a lenha alimenta. Longe da mata seca, pelo amor.',
   },
   adaga: {
-    title: '🗡️ Adaga de pedra',
+    title: 'Adaga de pedra',
     body: 'Uma pedra, um galho, uma fibra. Adaga é só de pedra: concha não aguenta esse serviço. Colhe fruta e fibra num instante. Duas pedras no mesmo cabo já é espada.',
   },
   espada: {
-    title: '⚔️ Espada de pedra',
+    title: 'Espada de pedra',
     body: 'Duas pedras de lâmina longa num galho só, amarradas com fibra. Corta melhor que a adaga e colhe mais rápido. Talhe com faca ou adaga, ou numa mesa. Concha no lugar da pedra faz espada fraca; metal faz espada de verdade.',
   },
   faca: {
-    title: '🔪 Faca curta de concha',
+    title: 'Faca curta de concha',
     body: 'Concha afiada num cabo curto, amarrada com fibra. Corta fibra, corda e vela, mas a lâmina de concha gasta rápido. Sozinha, a concha também serve de recipiente para beber água.',
   },
   mesa: {
-    title: '🪑 Mesa de trabalho',
+    title: 'Mesa de trabalho',
     body: 'Duas tábuas ou madeiras de tampo, dois galhos de perna e uma amarra. Perto dela dá para construir o que à mão não sai. Coloque no chão e trabalhe ao lado dela.',
   },
   lanca: {
-    title: '🔱 Lança',
+    title: 'Lança',
     body: 'Uma ponta de pedra e três galhos emendados de haste, amarrados com fibra. Talhe a haste com faca, adaga ou machado, ou numa mesa; à mão ela entorta. Quatro galhos e a lança fica longa.',
   },
   picareta: {
-    title: '⛏️ Picareta de pedra',
+    title: 'Picareta de pedra',
     body: 'Três pedras de ponta, dois galhos de cabo e uma fibra. Molde a ponta batendo com machado ou martelo, ou numa mesa de trabalho. É ela que quebra os matacões grandes. Metal no lugar da pedra dura bem mais.',
   },
   martelo: {
-    title: '🔨 Martelo de pedra',
+    title: 'Martelo de pedra',
     body: 'Cabeça de duas pedras num galho, amarrada com duas cordas. Fibra solta arrebenta no impacto. Quebra pedra média. Três pedras na cabeça e vira martelo maciço.',
   },
   abrigo: {
-    title: '⛺ Abrigo simples',
+    title: 'Abrigo simples',
     body: 'Seis peças de estrutura — galho, madeira ou tábua — amarradas com uma corda de verdade. Talhe os troncos com faca, adaga ou machado, ou trabalhe numa mesa. Não é casa, mas a chuva respeita.',
   },
   faca_pedra: {
-    title: '🔪 Faca de pedra',
+    title: 'Faca de pedra',
     body: 'Uma pedra encaixada num galho, sem amarra nenhuma. Corta melhor que a de concha e dura mais; pior que a adaga, que vai amarrada. O que você põe a mais reforça: pedra a mais, lâmina mais forte.',
   },
   corda_grossa: {
-    title: '🧶 Corda grossa',
+    title: 'Corda grossa',
     body: 'Cinco fibras trançadas, ou duas cordas torcidas juntas, ou uma corda reforçada com fibra. É a amarra das construções grandes: segura o que a corda comum não segura e gasta bem mais devagar.',
   },
   fogueira_grande: {
-    title: '🔥 Fogueira grande',
+    title: 'Fogueira grande',
     body: 'Círculo de 5 pedras e 5 lenhas. Luz maior, calor de verdade e dura a noite quase toda. A simples, com 3 e 3, apaga bem antes.',
   },
   martelo_pedra: {
-    title: '🔨 Martelo de pedra maciça',
+    title: 'Martelo de pedra maciça',
     body: 'Cabeça de três pedras num galho, amarrada com duas cordas. Molde batendo com outro martelo ou numa mesa. Impacto de outro nível: pedra média racha de uma vez.',
   },
   machado_grande: {
-    title: '🪓 Machado grande',
+    title: 'Machado grande',
     body: 'Descoberto por experimento: duas pedras de lâmina, três galhos de cabo grosso e corda grossa amarrando. Derruba árvore bem mais rápido — mas o golpe é lento, pelo peso.',
   },
   picareta_reforcada: {
-    title: '⛏️ Picareta reforçada',
+    title: 'Picareta reforçada',
     body: 'Descoberta por experimento: quatro pedras de ponta, dois galhos de cabo e corda grossa. Matacão grande quebra em metade dos golpes. Com metal na ponta, dura ainda mais.',
   },
   lanca_longa: {
-    title: '🔱 Lança longa',
+    title: 'Lança longa',
     body: 'Descoberta por experimento: haste de quatro galhos emendados com ponta amarrada. Alcança bem mais longe que a lança comum, de três.',
   },
   abrigo_reforcado: {
-    title: '⛺ Abrigo reforçado',
+    title: 'Abrigo reforçado',
     body: 'Descoberto por experimento: dez peças de estrutura amarradas com corda grossa. Integridade de casa de verdade, não de acampamento.',
   },
 };

@@ -1,0 +1,123 @@
+/**
+ * Ícones desenhados da interface (SVG inline, sem imagem externa e
+ * sem emoji — pedido do Thiago: emoji novo nem glifo tem em aparelho
+ * antigo, galho e pedra apareciam em branco nas células).
+ *
+ * Um desenho por item/ferramenta/construção e pelos símbolos da
+ * interface, coerente com o objeto no mundo: galho marrom com
+ * raminhos, pedra facetada cinza, concha em leque rosada, bambu
+ * verde com nós, e assim por diante. Variações grandes ganham
+ * desenho próprio (maior/reforçado), não o mesmo ícone repetido.
+ */
+
+const PATHS: Record<string, string> = {
+  // --- Recursos ------------------------------------------------------
+  galho:
+    '<path d="M14 54 L48 12" stroke="#7a5230" stroke-width="7"/><path d="M30 34 L18 24 M39 23 L46 11 M23 43 L11 39" stroke="#7a5230" stroke-width="4"/><circle cx="48" cy="12" r="3.4" fill="#a97c4c"/>',
+  pedra:
+    '<path d="M9 45 L17 20 L38 11 L55 25 L51 47 L28 53 Z" fill="#8d8578"/><path d="M17 20 L34 33 L51 47 M34 33 L38 11 M9 45 L34 33" stroke="#6e675c" stroke-width="2.4" fill="none"/><path d="M17 20 L38 11 L34 33 Z" fill="#a79c8c"/>',
+  fibra:
+    '<path d="M32 57 C30 39 25 24 13 11 M32 57 C32 37 32 20 32 7 M32 57 C34 39 40 24 51 13" stroke="#5d8a3d" stroke-width="4" fill="none"/><path d="M13 11 q-7 1 -8 9 q8 1 11 -4 Z" fill="#7fae4e"/><path d="M51 13 q7 0 8 8 q-8 2 -12 -3 Z" fill="#7fae4e"/>',
+  fruta:
+    '<circle cx="32" cy="38" r="17" fill="#c93b2e"/><path d="M32 22 C32 15 35 11 40 8" stroke="#7a5230" stroke-width="4" fill="none"/><path d="M40 8 q10 -3 12 5 q-9 4 -12 -5 Z" fill="#5d8a3d"/><ellipse cx="25" cy="31" rx="5" ry="7" fill="#e0685a"/>',
+  fruta_dourada:
+    '<circle cx="32" cy="38" r="17" fill="#e8a33d"/><path d="M32 22 C32 15 35 11 40 8" stroke="#7a5230" stroke-width="4" fill="none"/><path d="M40 8 q10 -3 12 5 q-9 4 -12 -5 Z" fill="#5d8a3d"/><ellipse cx="25" cy="31" rx="5" ry="7" fill="#f4c46a"/>',
+  concha:
+    '<path d="M32 55 L11 31 A25 25 0 0 1 53 31 Z" fill="#f2c9b8"/><path d="M32 55 L17 22 M32 55 L32 13 M32 55 L47 22 M32 55 L12 38 M32 55 L52 38" stroke="#d99a82" stroke-width="2.6" fill="none"/><path d="M11 31 A25 25 0 0 1 53 31" stroke="#e8b09a" stroke-width="3" fill="none"/>',
+  concha_agua:
+    '<path d="M32 55 L11 31 A25 25 0 0 1 53 31 Z" fill="#f2c9b8"/><path d="M32 55 L17 22 M32 55 L47 22" stroke="#d99a82" stroke-width="2.6" fill="none"/><ellipse cx="32" cy="30" rx="17" ry="6" fill="#5aa7c9"/><path d="M48 8 q6 8 0 12 q-6 -4 0 -12 Z" fill="#5aa7c9"/>',
+  erva:
+    '<path d="M32 57 L32 30" stroke="#4c7a38" stroke-width="4"/><path d="M32 38 q-14 1 -18 -12 q13 -2 18 8 Z" fill="#6fae4e"/><path d="M32 32 q14 1 18 -12 q-13 -2 -18 8 Z" fill="#87c25e"/><path d="M32 30 q-3 -13 4 -20 q7 9 -1 19 Z" fill="#5d9a44"/>',
+  bambu:
+    '<path d="M24 58 L28 8" stroke="#7fae4e" stroke-width="8"/><path d="M40 58 L43 14" stroke="#6a9a42" stroke-width="7"/><path d="M25 40 L30 40 M27 22 L32 22 M41 36 L46 36" stroke="#4c7a38" stroke-width="3"/><path d="M30 14 q12 -8 20 -4 q-6 9 -20 4 Z" fill="#87c25e"/>',
+  flor:
+    '<path d="M32 58 L32 36" stroke="#4c7a38" stroke-width="4"/><circle cx="32" cy="18" r="7" fill="#e87aa8"/><circle cx="19" cy="26" r="7" fill="#f0a0c0"/><circle cx="45" cy="26" r="7" fill="#f0a0c0"/><circle cx="23" cy="37" r="6" fill="#e87aa8"/><circle cx="41" cy="37" r="6" fill="#e87aa8"/><circle cx="32" cy="28" r="6" fill="#f4c46a"/>',
+  madeira:
+    '<path d="M12 46 L44 14" stroke="#8a6238" stroke-width="13"/><ellipse cx="46" cy="12" rx="8" ry="6" fill="#c9a06a" transform="rotate(-45 46 12)"/><ellipse cx="46" cy="12" rx="4" ry="3" fill="none" stroke="#a97c4c" stroke-width="2" transform="rotate(-45 46 12)"/><path d="M18 50 L38 30" stroke="#6e4c28" stroke-width="2.4"/>',
+  tabua:
+    '<path d="M8 22 L52 14 L56 34 L12 42 Z" fill="#b0824e"/><path d="M12 42 L56 34 L54 44 L10 52 Z" fill="#8a6238"/><path d="M14 30 L50 23 M18 38 L46 32" stroke="#8a6238" stroke-width="2.2"/><circle cx="18" cy="27" r="2" fill="#6e4c28"/><circle cx="46" cy="21" r="2" fill="#6e4c28"/>',
+  metal:
+    '<path d="M14 44 L30 18 L50 18 L42 44 Z" fill="#aab4bc"/><path d="M30 18 L38 32 L42 44 M14 44 L38 32 L50 18" stroke="#7e8a94" stroke-width="2.4" fill="none"/><path d="M30 18 L50 18 L38 32 Z" fill="#c7d0d8"/>',
+  corda:
+    '<circle cx="29" cy="29" r="17" fill="none" stroke="#c2a878" stroke-width="5"/><circle cx="29" cy="29" r="9" fill="none" stroke="#a98c5a" stroke-width="4"/><path d="M42 41 q11 5 9 15" stroke="#c2a878" stroke-width="5" fill="none"/>',
+  corda_grossa:
+    '<circle cx="28" cy="28" r="18" fill="none" stroke="#b08c54" stroke-width="9"/><circle cx="28" cy="28" r="8" fill="none" stroke="#96763f" stroke-width="6"/><path d="M43 42 q11 5 9 15" stroke="#b08c54" stroke-width="8" fill="none"/><path d="M15 17 l6 5 M41 15 l-5 6 M13 40 l7 -3" stroke="#7a5f30" stroke-width="2.6"/>',
+  tecido:
+    '<path d="M14 14 L50 14 L54 50 L10 50 Z" fill="#7a9ab8"/><path d="M14 26 L52 26 M12 38 L53 38 M24 14 L22 50 M38 14 L40 50" stroke="#5d7d9c" stroke-width="2.4"/><path d="M14 14 L50 14 L54 50 L10 50 Z" fill="none" stroke="#4c6884" stroke-width="2.6"/>',
+  fogueira:
+    '<path d="M13 53 L51 44 M13 44 L51 53" stroke="#7a5230" stroke-width="6"/><path d="M32 8 C23 21 20 29 27 38 C23 29 34 22 32 8 C41 19 44 28 37 38 C42 30 36 20 32 8 Z" fill="#e87a2e"/><path d="M32 22 C28 29 28 34 32 38 C36 34 36 28 32 22 Z" fill="#f4c46a"/><circle cx="11" cy="55" r="4.4" fill="#8d8578"/><circle cx="53" cy="55" r="4.4" fill="#8d8578"/><circle cx="32" cy="57" r="4.4" fill="#a79c8c"/>',
+  fogueira_grande:
+    '<path d="M8 54 L56 43 M8 43 L56 54" stroke="#7a5230" stroke-width="7"/><path d="M32 3 C21 18 17 28 25 39 C20 28 34 20 32 3 C43 16 47 27 39 39 C45 29 37 17 32 3 Z" fill="#e87a2e"/><path d="M32 18 C27 27 27 34 32 39 C37 34 37 26 32 18 Z" fill="#f4c46a"/><circle cx="8" cy="56" r="5" fill="#8d8578"/><circle cx="56" cy="56" r="5" fill="#8d8578"/><circle cx="20" cy="58" r="4.6" fill="#a79c8c"/><circle cx="44" cy="58" r="4.6" fill="#a79c8c"/>',
+  abrigo:
+    '<path d="M9 54 L32 13 L55 54" stroke="#7a5230" stroke-width="5" fill="none"/><path d="M19 54 L32 30 L45 54 Z" fill="#5d8a3d"/><path d="M15 41 L49 41" stroke="#6a9a42" stroke-width="4"/>',
+  abrigo_reforcado:
+    '<path d="M6 55 L32 9 L58 55" stroke="#6e4c28" stroke-width="6" fill="none"/><path d="M17 55 L32 26 L47 55 Z" fill="#4c7a38"/><path d="M12 38 L52 38 M16 47 L48 47" stroke="#5d8a3d" stroke-width="4.4"/><path d="M32 9 L32 55" stroke="#6e4c28" stroke-width="3.4"/>',
+  mesa:
+    '<path d="M6 22 L58 22 L54 30 L10 30 Z" fill="#b0824e"/><path d="M14 30 L12 55 M50 30 L52 55" stroke="#8a6238" stroke-width="6"/><path d="M12 44 L52 44" stroke="#8a6238" stroke-width="4"/>',
+
+  // --- Ferramentas -----------------------------------------------------
+  machado:
+    '<path d="M22 58 L39 15" stroke="#7a5230" stroke-width="7"/><path d="M33 6 L57 12 L52 30 L35 25 Z" fill="#8d8578"/><path d="M33 6 L45 17 L35 25 Z" fill="#a79c8c"/><path d="M34 24 l7 3" stroke="#c2a878" stroke-width="4"/>',
+  machado_grande:
+    '<path d="M18 60 L38 12" stroke="#6e4c28" stroke-width="9"/><path d="M31 2 L60 9 L54 32 L33 26 Z" fill="#7e7668"/><path d="M31 2 L46 15 L33 26 Z" fill="#a79c8c"/><path d="M33 25 l8 3 M31 31 l8 3" stroke="#b08c54" stroke-width="4.4"/>',
+  adaga:
+    '<path d="M15 53 L31 37" stroke="#7a5230" stroke-width="8"/><path d="M31 37 L55 9 L51 35 L38 42 Z" fill="#8d8578"/><path d="M38 36 L51 16" stroke="#a79c8c" stroke-width="2.6"/><path d="M28 40 l6 6" stroke="#c2a878" stroke-width="4"/>',
+  faca:
+    '<path d="M14 53 L30 37" stroke="#7a5230" stroke-width="8"/><path d="M30 37 L52 15 L49 37 L36 43 Z" fill="#f2c9b8"/><path d="M36 38 L48 22 M33 41 L44 27" stroke="#d99a82" stroke-width="2.4"/><path d="M27 40 l6 6" stroke="#c2a878" stroke-width="4"/>',
+  faca_pedra:
+    '<path d="M14 53 L30 37" stroke="#7a5230" stroke-width="8"/><path d="M30 37 L52 15 L49 37 L36 43 Z" fill="#8d8578"/><path d="M37 36 L48 20" stroke="#a79c8c" stroke-width="2.6"/>',
+  espada:
+    '<path d="M11 56 L25 42" stroke="#7a5230" stroke-width="8"/><path d="M21 47 L38 30" stroke="#b08c54" stroke-width="5"/><path d="M30 38 L58 5 L54 33 L40 44 Z" fill="#8d8578"/><path d="M39 36 L54 13" stroke="#a79c8c" stroke-width="2.6"/>',
+  lanca:
+    '<path d="M13 59 L43 21" stroke="#7a5230" stroke-width="6"/><path d="M43 21 L55 5 L51 25 Z" fill="#8d8578"/><path d="M39 27 l7 4 M36 31 l7 4" stroke="#c2a878" stroke-width="3.6"/>',
+  lanca_longa:
+    '<path d="M8 61 L46 18" stroke="#6e4c28" stroke-width="6"/><path d="M46 18 L59 2 L55 23 Z" fill="#7e7668"/><path d="M42 24 l7 4 M38 28 l7 4 M34 32 l7 4" stroke="#b08c54" stroke-width="3.6"/>',
+  picareta:
+    '<path d="M24 59 L37 19" stroke="#7a5230" stroke-width="7"/><path d="M37 19 C25 7 12 9 6 20 C15 15 26 15 34 23 Z" fill="#8d8578"/><path d="M37 19 C45 10 54 9 59 15 C51 14 43 16 38 23 Z" fill="#7e7668"/>',
+  picareta_reforcada:
+    '<path d="M22 60 L37 18" stroke="#6e4c28" stroke-width="8"/><path d="M37 18 C23 4 8 7 3 20 C13 14 26 14 34 23 Z" fill="#7e7668"/><path d="M37 18 C46 7 57 6 62 13 C53 12 44 15 38 23 Z" fill="#6e675c"/><path d="M33 26 l8 3" stroke="#b08c54" stroke-width="4.4"/>',
+  martelo:
+    '<path d="M22 59 L37 27" stroke="#7a5230" stroke-width="7"/><path d="M18 11 L54 15 L51 31 L20 28 Z" fill="#8d8578"/><path d="M18 11 L36 20 L20 28 Z" fill="#a79c8c"/><path d="M34 30 l7 3" stroke="#c2a878" stroke-width="4"/>',
+  martelo_pedra:
+    '<path d="M20 60 L36 28" stroke="#6e4c28" stroke-width="8"/><path d="M13 6 L57 11 L53 33 L16 30 Z" fill="#7e7668"/><path d="M13 6 L35 18 L16 30 Z" fill="#a79c8c"/><path d="M33 32 l8 3 M31 38 l8 3" stroke="#b08c54" stroke-width="4.4"/>',
+
+  // --- Interface -------------------------------------------------------
+  livro:
+    '<path d="M14 8 L46 8 C50 8 52 11 52 15 L52 54 L20 54 C15 54 12 51 12 46 Z" fill="#7a4a30"/><path d="M18 14 L46 14 L46 48 L20 48 C17 48 16 46 16 43 Z" fill="#efe3c2"/><path d="M22 22 L42 22 M22 29 L42 29 M22 36 L36 36" stroke="#8a7a52" stroke-width="2.6"/><path d="M12 46 L12 12" stroke="#5d3822" stroke-width="4"/>',
+  pagina:
+    '<path d="M16 6 L44 6 L54 16 L54 58 L16 58 Z" fill="#efe3c2"/><path d="M44 6 L44 16 L54 16" fill="#d9c99a"/><path d="M22 24 L48 24 M22 32 L48 32 M22 40 L40 40" stroke="#8a7a52" stroke-width="2.6"/>',
+  mochila:
+    '<path d="M18 20 C18 12 46 12 46 20 L48 54 C48 58 16 58 16 54 Z" fill="#6a7a4a"/><path d="M18 26 L46 26" stroke="#4c5a34" stroke-width="4"/><path d="M24 38 L40 38 L41 52 L23 52 Z" fill="#7d8f58"/><path d="M26 14 C26 8 38 8 38 14" stroke="#4c5a34" stroke-width="4" fill="none"/>',
+  cesta:
+    '<path d="M10 26 L54 26 L48 54 L16 54 Z" fill="#b0824e"/><path d="M18 26 C22 12 42 12 46 26" stroke="#8a6238" stroke-width="4.4" fill="none"/><path d="M13 36 L51 36 M15 46 L49 46 M24 26 L22 54 M40 26 L42 54" stroke="#8a6238" stroke-width="2.6"/>',
+  diario:
+    '<path d="M16 6 L50 6 L50 58 L16 58 Z" fill="#5d6e8a"/><path d="M22 6 L22 58" stroke="#42526a" stroke-width="4"/><path d="M29 18 L44 18 M29 26 L44 26 M29 34 L38 34" stroke="#dfe8f2" stroke-width="2.6"/>',
+  arvore:
+    '<path d="M29 58 L31 38 L34 38 L36 58 Z" fill="#7a5230"/><circle cx="32" cy="24" r="17" fill="#5d8a3d"/><circle cx="19" cy="33" r="11" fill="#6fae4e"/><circle cx="45" cy="33" r="11" fill="#4c7a38"/>',
+  alerta:
+    '<path d="M32 8 L58 54 L6 54 Z" fill="#e8a33d"/><path d="M32 24 L32 40" stroke="#5d4326" stroke-width="5"/><circle cx="32" cy="48" r="3" fill="#5d4326"/>',
+  quebra:
+    '<path d="M36 4 L18 34 L30 34 L24 60 L48 26 L35 26 Z" fill="#e8c33d" stroke="#b08c1e" stroke-width="2.4"/>',
+  gota:
+    '<path d="M32 5 C32 5 13 29 13 41 A19 17 0 0 0 51 41 C51 29 32 5 32 5 Z" fill="#5aa7c9"/><ellipse cx="24" cy="40" rx="5" ry="8" fill="#8fc6de"/>',
+  bussola:
+    '<circle cx="32" cy="32" r="24" fill="none" stroke="#c9a86a" stroke-width="3.4"/><path d="M32 12 L37 32 L32 52 L27 32 Z" fill="#c9a86a"/><path d="M12 32 L32 27 L52 32 L32 37 Z" fill="#a98c5a"/>',
+  seta:
+    '<path d="M10 26 L38 26 L38 14 L58 32 L38 50 L38 38 L10 38 Z" fill="#8a6a3d"/>',
+};
+
+/** Chaves com desenho próprio (para o teste conferir cobertura). */
+export const ICON_KEYS = Object.keys(PATHS);
+
+/**
+ * SVG do ícone pela chave (id do item, tipo da ferramenta ou símbolo
+ * da interface). Chave desconhecida cai numa pedra genérica — nunca
+ * célula em branco.
+ */
+export function iconSvg(key: string, size = 34): string {
+  const inner = PATHS[key] ?? PATHS.pedra;
+  return (
+    `<svg class="ui-icon" viewBox="0 0 64 64" width="${size}" height="${size}" ` +
+    `aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
+  );
+}

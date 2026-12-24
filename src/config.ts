@@ -12,10 +12,10 @@ export const CONFIG = {
     terrainSize: 260,
     /** Resolução da malha (segmentos por lado). */
     terrainSegments: 190,
-    trees: 260,
+    trees: 258,
     rocks: 140,
     /** Tufos de grama (reduzidos de 2.600: flora nova entra sem pesar). */
-    grassTufts: 1500,
+    grassTufts: 1495,
     /** Mato baixo rasteiro (reduzido de 3.000 a pedido do Thiago). */
     groundCover: 1700,
     /** Flores decorativas não coletáveis (caule + cabeça, instanciadas). */

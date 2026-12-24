@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
+import { brushDensity, treeDensity, type Clearing } from './density';
 import { mergeGeometries } from './geometry';
 import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
 
@@ -338,16 +339,23 @@ interface Placement {
   tint: number;
 }
 
-/** Sorteia pontos válidos na ilha por altura/inclinação, de forma determinística. */
+/**
+ * Sorteia pontos válidos na ilha por altura/inclinação, de forma
+ * determinística. `weight` é o campo de densidade (density.ts):
+ * candidato em região rala quase sempre é recusado e o sorteio tenta
+ * outro ponto — a contagem final é a mesma, só redistribuída em
+ * regiões naturais (orla limpa, mata densa, clareiras).
+ */
 function scatter(
   count: number,
   rng: () => number,
   accept: (h: number, slope: number) => boolean,
   scaleRange: [number, number],
+  weight?: (x: number, z: number, h: number) => number,
 ): Placement[] {
   const out: Placement[] = [];
   const { radius } = CONFIG.island;
-  let guard = count * 40;
+  let guard = count * 400;
   while (out.length < count && guard-- > 0) {
     const angle = rng() * Math.PI * 2;
     const dist = Math.sqrt(rng()) * radius * 1.02;
@@ -355,6 +363,7 @@ function scatter(
     const z = Math.sin(angle) * dist;
     const h = terrainHeight(x, z);
     if (!accept(h, terrainSlope(x, z))) continue;
+    if (weight && rng() >= weight(x, z, h)) continue;
     out.push({
       x,
       y: h,
@@ -413,7 +422,7 @@ export function grassColor(height: number, tint: number): THREE.Color {
   return c;
 }
 
-export function buildVegetation(): Vegetation {
+export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation {
   const group = new THREE.Group();
   group.name = 'vegetacao';
   const colliders: CircleCollider[] = [];
@@ -422,7 +431,10 @@ export function buildVegetation(): Vegetation {
 
   // --- Árvores: tronco + copa em dois InstancedMesh com as mesmas posições.
   // Clareira no nascimento: filtra o sorteio (mesma seed, sem res-sortear).
-  const treeSpots = scatter(trees, rng, (h, s) => h > 1.1 && h < 15 && s < 0.62, [0.8, 1.7]).filter(farFromSpawn);
+  const treeSpots = scatter(
+    trees, rng, (h, s) => h > 1.1 && h < 15 && s < 0.62, [0.8, 1.7],
+    (x, z, h) => treeDensity(x, z, h, clearings),
+  ).filter(farFromSpawn);
   for (const p of treeSpots) {
     colliders.push({ x: p.x, z: p.z, radius: 0.28 * p.scale });
   }
@@ -622,7 +634,10 @@ export function buildVegetation(): Vegetation {
   // Lê como tufo de grama low poly, não como pirâmide.
   // Mato não atravessa pedra: tufo que cairia dentro de uma pedra é
   // empurrado para a borda dela (sem consumir RNG; resto igual).
-  const grassSpots = scatter(grassTufts, rng, (h, s) => h > 0.8 && h < 16 && s < 0.7, [0.7, 1.5])
+  const grassSpots = scatter(
+    grassTufts, rng, (h, s) => h > 0.8 && h < 16 && s < 0.7, [0.7, 1.5],
+    (x, z, h) => brushDensity(x, z, h, clearings),
+  )
     .map((p) => {
       const out = pushOutOfRocks(p.x, p.z, rockSpots);
       return out.x === p.x && out.z === p.z
@@ -718,6 +733,7 @@ export function buildVegetation(): Vegetation {
     coverRng,
     (h, s) => h > 0.7 && h < 16 && s < 0.75,
     [0.85, 1.1],
+    (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {
     const out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
     return out.x === p.x && out.z === p.z
@@ -764,6 +780,7 @@ export function buildVegetation(): Vegetation {
     flowerRng,
     (h, s) => h > 0.9 && h < 13 && s < 0.6,
     [0.8, 1.25],
+    (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {
     const out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
     return out.x === p.x && out.z === p.z
