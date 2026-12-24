@@ -27,6 +27,8 @@ export interface BookPage {
   kind: BookPageKind;
   /** Chave em RECIPE_TEXT (páginas de construção e folha solta). */
   recipe?: string;
+  /** Variação anotada na mesma folha solta (segunda construção). */
+  extraRecipe?: string;
   /** Ponto onde a folha solta foi achada (define o verso dela). */
   spot?: BookSpot;
   /** Página solta recuperada e colada de volta no livro. */
@@ -47,8 +49,9 @@ export function buildBookPages(pagesTaken: readonly BookSpot[]): BookPage[] {
     pages.push({ id: `receita-${key}`, kind: 'recipe', recipe: key });
   }
   for (const spot of pagesTaken) {
-    const key = PAGE_RECIPES[spot];
-    pages.push({ id: `recuperada-${spot}`, kind: 'recipe', recipe: key, recovered: true });
+    for (const key of PAGE_RECIPES[spot]) {
+      pages.push({ id: `recuperada-${spot}-${key}`, kind: 'recipe', recipe: key, recovered: true });
+    }
   }
   pages.push({ id: 'rasgadas', kind: 'torn' });
   pages.push({ id: 'recado-final', kind: 'note' });
@@ -57,7 +60,8 @@ export function buildBookPages(pagesTaken: readonly BookSpot[]): BookPage[] {
 
 /** Folha solta encontrada num ponto de exploração: uma construção só. */
 export function buildLoosePage(spot: BookSpot): BookPage {
-  return { id: `solta-${spot}`, kind: 'loose', recipe: PAGE_RECIPES[spot], spot };
+  const [recipe, extraRecipe] = PAGE_RECIPES[spot];
+  return { id: `solta-${spot}`, kind: 'loose', recipe, extraRecipe, spot };
 }
 
 /** Conteúdo próprio do VERSO de cada folha solta (nunca a frente espelhada). */
@@ -353,6 +357,63 @@ const DIAGRAMS: Record<string, { ingredients: SketchItem[]; result: SketchItem }
       { icon: 'corda', label: 'corda' },
     ],
     result: { icon: 'abrigo', label: 'abrigo' },
+  },
+  faca_pedra: {
+    ingredients: [
+      { icon: 'pedra', label: 'pedra com fio' },
+      { icon: 'galho', label: 'cabo curto' },
+    ],
+    result: { icon: 'faca', label: 'faca de pedra' },
+  },
+  corda_grossa: {
+    ingredients: [{ icon: 'fibra', label: '5 fibras' }],
+    result: { icon: 'corda', label: 'corda grossa' },
+  },
+  fogueira_grande: {
+    ingredients: [
+      { icon: 'pedra', label: '5 pedras' },
+      { icon: 'galho', label: '5 lenhas' },
+    ],
+    result: { icon: 'fogueira', label: 'fogueira grande' },
+  },
+  martelo_pedra: {
+    ingredients: [
+      { icon: 'pedra', label: '3 pedras' },
+      { icon: 'galho', label: 'cabo curto' },
+      { icon: 'corda', label: 'corda' },
+    ],
+    result: { icon: 'martelo', label: 'martelo maciço' },
+  },
+  machado_grande: {
+    ingredients: [
+      { icon: 'pedra', label: '2 pedras' },
+      { icon: 'galho', label: 'cabo duplo' },
+      { icon: 'corda', label: 'corda grossa' },
+    ],
+    result: { icon: 'machado', label: 'machado grande' },
+  },
+  picareta_reforcada: {
+    ingredients: [
+      { icon: 'pedra', label: 'ponta dupla c/ metal' },
+      { icon: 'galho', label: 'cabo longo' },
+      { icon: 'corda', label: 'corda' },
+    ],
+    result: { icon: 'picareta', label: 'picareta reforçada' },
+  },
+  lanca_longa: {
+    ingredients: [
+      { icon: 'galho', label: '3 galhos' },
+      { icon: 'pedra', label: 'ponta' },
+      { icon: 'fibra', label: 'fibra' },
+    ],
+    result: { icon: 'lanca', label: 'lança longa' },
+  },
+  abrigo_reforcado: {
+    ingredients: [
+      { icon: 'galho', label: '10 de estrutura' },
+      { icon: 'corda', label: 'corda grossa' },
+    ],
+    result: { icon: 'abrigo', label: 'abrigo reforçado' },
   },
 };
 
@@ -1054,7 +1115,7 @@ export class BookView {
   /** Uma página física: papel, manchas, letra à mão e número. */
   private pageElement(page: BookPage, side: 'left' | 'right' | 'single'): HTMLElement {
     const el = document.createElement('article');
-    el.className = `book-page ${side} kind-${page.kind}${page.recovered ? ' recovered' : ''}`;
+    el.className = `book-page ${side} kind-${page.kind}${page.recovered ? ' recovered' : ''}${page.extraRecipe ? ' has-extra' : ''}`;
     const index = this.pages.indexOf(page);
     const num = index >= 0 && page.kind !== 'cover'
       ? `<span class="page-number">${index + 1}</span>`
@@ -1094,10 +1155,16 @@ export class BookView {
         const foot = page.kind === 'loose'
           ? '<p class="torn-note">…o resto se perdeu. O livro inteiro está em algum lugar da ilha.</p>'
           : '';
+        const extra = page.extraRecipe ? RECIPE_TEXT[page.extraRecipe] : undefined;
+        const extraHtml = extra
+          ? `<h3 class="loose-extra-title">${extra.title.replace(/^\S+\s/, '')}</h3>` +
+            (page.extraRecipe ? diagramHtml(page.extraRecipe) : '') +
+            `<p>${extra.body}</p>`
+          : '';
         el.innerHTML =
           `${tape}${head}<h3>${title}</h3>` +
           (page.recipe ? diagramHtml(page.recipe) : '') +
-          `<p>${recipe?.body ?? ''}</p>${foot}${num}`;
+          `<p>${recipe?.body ?? ''}</p>${extraHtml}${foot}${num}`;
         break;
       }
       case 'torn':

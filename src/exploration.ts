@@ -51,14 +51,14 @@ export interface WreckComponentSpec {
 }
 
 export const WRECK_COMPONENTS: WreckComponentSpec[] = [
-  { id: 'casco', label: 'Tábuas do casco', verb: 'Arrancar tábua do casco', yieldItem: 'tabua', max: 10, tools: ['machado'], toolLabel: 'machado', local: [1.45, 1.05, 0.4], aimRadius: 1.6 },
-  { id: 'conves', label: 'Tábuas do convés', verb: 'Arrancar tábua do convés', yieldItem: 'tabua', max: 6, tools: ['machado'], toolLabel: 'machado', local: [0, 1.62, -1.4], aimRadius: 1.4 },
-  { id: 'cordas', label: 'Cordas do naufrágio', verb: 'Cortar corda do naufrágio', yieldItem: 'corda', max: 5, tools: ['adaga', 'faca'], toolLabel: 'adaga ou faca curta', local: [-0.9, 1.75, 1.8], aimRadius: 1.2 },
-  { id: 'ferragens', label: 'Ferragens do naufrágio', verb: 'Arrancar ferragem', yieldItem: 'metal', max: 6, tools: ['martelo', 'picareta'], toolLabel: 'martelo ou picareta', local: [1.35, 1.35, 3.1], aimRadius: 1.1 },
-  { id: 'mastro', label: 'Mastro quebrado', verb: 'Cortar o mastro', yieldItem: 'madeira', max: 6, tools: ['machado'], toolLabel: 'machado', local: [0.45, 3.4, 0.6], aimRadius: 1.5 },
-  { id: 'vela', label: 'Vela rasgada', verb: 'Cortar a vela', yieldItem: 'tecido', max: 4, tools: ['adaga', 'faca'], toolLabel: 'adaga ou faca curta', local: [0.7, 4.6, 0.25], aimRadius: 1.5 },
-  { id: 'barril', label: 'Barril do naufrágio', verb: 'Desmontar o barril', yieldItem: 'madeira', max: 3, tools: ['machado'], toolLabel: 'machado', local: [2.6, 0.55, 2.2], aimRadius: 0.8 },
-  { id: 'caixa', label: 'Caixa do naufrágio', verb: 'Desmontar a caixa', yieldItem: 'tabua', max: 3, tools: ['machado'], toolLabel: 'machado', local: [-2.7, 0.55, 1.4], aimRadius: 0.8 },
+  { id: 'casco', label: 'Tábuas do casco', verb: 'Arrancar tábua do casco', yieldItem: 'tabua', max: 10, tools: ['machado', 'machado_grande'], toolLabel: 'machado', local: [1.45, 1.05, 0.4], aimRadius: 1.6 },
+  { id: 'conves', label: 'Tábuas do convés', verb: 'Arrancar tábua do convés', yieldItem: 'tabua', max: 6, tools: ['machado', 'machado_grande'], toolLabel: 'machado', local: [0, 1.62, -1.4], aimRadius: 1.4 },
+  { id: 'cordas', label: 'Cordas do naufrágio', verb: 'Cortar corda do naufrágio', yieldItem: 'corda', max: 5, tools: ['adaga', 'faca', 'faca_pedra'], toolLabel: 'adaga ou faca', local: [-0.9, 1.75, 1.8], aimRadius: 1.2 },
+  { id: 'ferragens', label: 'Ferragens do naufrágio', verb: 'Arrancar ferragem', yieldItem: 'metal', max: 6, tools: ['martelo', 'martelo_pedra', 'picareta', 'picareta_reforcada'], toolLabel: 'martelo ou picareta', local: [1.35, 1.35, 3.1], aimRadius: 1.1 },
+  { id: 'mastro', label: 'Mastro quebrado', verb: 'Cortar o mastro', yieldItem: 'madeira', max: 6, tools: ['machado', 'machado_grande'], toolLabel: 'machado', local: [0.45, 3.4, 0.6], aimRadius: 1.5 },
+  { id: 'vela', label: 'Vela rasgada', verb: 'Cortar a vela', yieldItem: 'tecido', max: 4, tools: ['adaga', 'faca', 'faca_pedra'], toolLabel: 'adaga ou faca', local: [0.7, 4.6, 0.25], aimRadius: 1.5 },
+  { id: 'barril', label: 'Barril do naufrágio', verb: 'Desmontar o barril', yieldItem: 'madeira', max: 3, tools: ['machado', 'machado_grande'], toolLabel: 'machado', local: [2.6, 0.55, 2.2], aimRadius: 0.8 },
+  { id: 'caixa', label: 'Caixa do naufrágio', verb: 'Desmontar a caixa', yieldItem: 'tabua', max: 3, tools: ['machado', 'machado_grande'], toolLabel: 'machado', local: [-2.7, 0.55, 1.4], aimRadius: 0.8 },
 ];
 
 export function wreckSpec(id: WreckComponentId): WreckComponentSpec {
@@ -120,15 +120,15 @@ export interface CabinComponentSpec {
 }
 
 export const CABIN_COMPONENTS: CabinComponentSpec[] = [
-  { id: 'telhado', label: 'Telhado da cabana', verb: 'Arrancar folha do telhado', yieldItem: 'fibra', max: 8, tools: ['machado'], toolLabel: 'machado', aimPoints: [[-1.4, 3.0, -1.05], [1.4, 3.0, -1.05], [-1.4, 3.0, 1.05], [1.4, 3.0, 1.05]], aimRadius: 1.7 },
-  { id: 'parede-fundo', label: 'Toras da parede do fundo', verb: 'Cortar tora da parede', yieldItem: 'madeira', max: 6, tools: ['machado'], toolLabel: 'machado', aimPoints: [[-1.2, 1.15, -1.8], [1.2, 1.15, -1.8]], aimRadius: 1.4 },
-  { id: 'paredes-laterais', label: 'Toras das paredes laterais', verb: 'Cortar tora da parede', yieldItem: 'madeira', max: 12, tools: ['machado'], toolLabel: 'machado', aimPoints: [[-2.2, 1.15, 0], [2.2, 1.15, 0]], aimRadius: 1.5 },
-  { id: 'parede-frente', label: 'Toras da parede da frente', verb: 'Cortar tora da parede', yieldItem: 'madeira', max: 6, tools: ['machado'], toolLabel: 'machado', aimPoints: [[-1.45, 1.15, 1.8], [1.45, 1.15, 1.8]], aimRadius: 1.3 },
-  { id: 'piso', label: 'Tábuas do piso da cabana', verb: 'Arrancar tábua do piso', yieldItem: 'tabua', max: 6, tools: ['machado'], toolLabel: 'machado', aimPoints: [[0, 0.1, 0.6], [0, 0.1, -1.1]], aimRadius: 1.5 },
-  { id: 'mesa', label: 'Mesa quebrada da cabana', verb: 'Desmontar a mesa da cabana', yieldItem: 'madeira', max: 3, tools: ['machado'], toolLabel: 'machado', aimPoints: [[-0.9, 0.8, -0.9]], aimRadius: 0.95 },
-  { id: 'ferragens', label: 'Ferragens da cabana', verb: 'Arrancar ferragem da cabana', yieldItem: 'metal', max: 4, tools: ['martelo', 'picareta'], toolLabel: 'martelo ou picareta', aimPoints: [[0.68, 1.25, 1.86], [-0.68, 1.25, 1.86], [2.26, 1.5, 1.8]], aimRadius: 0.85 },
-  { id: 'amarras', label: 'Amarras da cabana', verb: 'Cortar amarra da cabana', yieldItem: 'corda', max: 4, tools: ['adaga', 'faca'], toolLabel: 'adaga ou faca curta', aimPoints: [[-2.2, 2.2, 1.8], [2.2, 2.2, 1.8], [-2.2, 2.2, -1.8], [2.2, 2.2, -1.8]], aimRadius: 0.9 },
-  { id: 'cerca', label: 'Cerca caída da cabana', verb: 'Arrancar estaca da cerca', yieldItem: 'madeira', max: 4, tools: ['machado'], toolLabel: 'machado', aimPoints: [[-2.75, 0.45, 3.5], [-1.05, 0.45, 3.5]], aimRadius: 1.1 },
+  { id: 'telhado', label: 'Telhado da cabana', verb: 'Arrancar folha do telhado', yieldItem: 'fibra', max: 8, tools: ['machado', 'machado_grande'], toolLabel: 'machado', aimPoints: [[-1.4, 3.0, -1.05], [1.4, 3.0, -1.05], [-1.4, 3.0, 1.05], [1.4, 3.0, 1.05]], aimRadius: 1.7 },
+  { id: 'parede-fundo', label: 'Toras da parede do fundo', verb: 'Cortar tora da parede', yieldItem: 'madeira', max: 6, tools: ['machado', 'machado_grande'], toolLabel: 'machado', aimPoints: [[-1.2, 1.15, -1.8], [1.2, 1.15, -1.8]], aimRadius: 1.4 },
+  { id: 'paredes-laterais', label: 'Toras das paredes laterais', verb: 'Cortar tora da parede', yieldItem: 'madeira', max: 12, tools: ['machado', 'machado_grande'], toolLabel: 'machado', aimPoints: [[-2.2, 1.15, 0], [2.2, 1.15, 0]], aimRadius: 1.5 },
+  { id: 'parede-frente', label: 'Toras da parede da frente', verb: 'Cortar tora da parede', yieldItem: 'madeira', max: 6, tools: ['machado', 'machado_grande'], toolLabel: 'machado', aimPoints: [[-1.45, 1.15, 1.8], [1.45, 1.15, 1.8]], aimRadius: 1.3 },
+  { id: 'piso', label: 'Tábuas do piso da cabana', verb: 'Arrancar tábua do piso', yieldItem: 'tabua', max: 6, tools: ['machado', 'machado_grande'], toolLabel: 'machado', aimPoints: [[0, 0.1, 0.6], [0, 0.1, -1.1]], aimRadius: 1.5 },
+  { id: 'mesa', label: 'Mesa quebrada da cabana', verb: 'Desmontar a mesa da cabana', yieldItem: 'madeira', max: 3, tools: ['machado', 'machado_grande'], toolLabel: 'machado', aimPoints: [[-0.9, 0.8, -0.9]], aimRadius: 0.95 },
+  { id: 'ferragens', label: 'Ferragens da cabana', verb: 'Arrancar ferragem da cabana', yieldItem: 'metal', max: 4, tools: ['martelo', 'martelo_pedra', 'picareta', 'picareta_reforcada'], toolLabel: 'martelo ou picareta', aimPoints: [[0.68, 1.25, 1.86], [-0.68, 1.25, 1.86], [2.26, 1.5, 1.8]], aimRadius: 0.85 },
+  { id: 'amarras', label: 'Amarras da cabana', verb: 'Cortar amarra da cabana', yieldItem: 'corda', max: 4, tools: ['adaga', 'faca', 'faca_pedra'], toolLabel: 'adaga ou faca', aimPoints: [[-2.2, 2.2, 1.8], [2.2, 2.2, 1.8], [-2.2, 2.2, -1.8], [2.2, 2.2, -1.8]], aimRadius: 0.9 },
+  { id: 'cerca', label: 'Cerca caída da cabana', verb: 'Arrancar estaca da cerca', yieldItem: 'madeira', max: 4, tools: ['machado', 'machado_grande'], toolLabel: 'machado', aimPoints: [[-2.75, 0.45, 3.5], [-1.05, 0.45, 3.5]], aimRadius: 1.1 },
 ];
 
 export function cabinSpec(id: CabinComponentId): CabinComponentSpec {

@@ -13,10 +13,13 @@ import {
   type CircleCollider, type RockSpot, type SlowZone, type Vegetation,
 } from './island';
 import {
-  BOOK_RECIPES, ITEM_IDS, ITEM_META, MAX_COMPONENTS, PAGE_RECIPES, RECIPE_TEXT, TOOL_META,
+  AXE_KINDS, BOOK_RECIPES, IMPACT_KINDS, ITEM_IDS, ITEM_META, MAX_COMPONENTS, MAX_QTY_PER_TYPE,
+  PAGE_RECIPES, PICK_KINDS, RECIPE_TEXT, TOOL_META,
   allocateConsumption, assignPartConditions, breakTool, disassemble,
   emptyInventory, evaluateConstruction, migrateCrafted, migrateLoose,
-  CONSTRUCTION_FAIL_MESSAGE, drinkShell, fillShell, returnPart, toolIntegrity, totalAvailable, weakestPartCondition, wearToolParts,
+  CONSTRUCTION_FAIL_MESSAGE, drinkShell, fillShell, returnPart, toolComponentUnits, toolIntegrity,
+  toolPower, toolReachBonus, toolSwingCooldown, toolSwingFactor,
+  totalAvailable, weakestPartCondition, wearToolParts,
   type BookSpot, type ConstructionSelection, type CraftedItem, type Inventory,
   type ItemId, type LoosePart, type ToolKind,
 } from './items';
@@ -95,6 +98,25 @@ interface ResourceItem {
   portionRespawnAt?: number[];
 }
 
+/** Estrutura colocável no chão (fogueira/abrigo/mesa e variações). */
+export type PlacedKind = 'fogueira' | 'fogueira_grande' | 'abrigo' | 'abrigo_reforcado' | 'mesa';
+export interface PlacedStructure {
+  kind: PlacedKind;
+  x: number; y: number; z: number; rot: number;
+  /** Epoch ms em que o fogo apaga (fogueiras novas; legado = sem prazo). */
+  until?: number;
+  /** Fogo já apagou (não reacende sozinho). */
+  expired?: boolean;
+  /** Integridade da estrutura (abrigo reforçado = 2, simples = 1). */
+  integrity?: number;
+}
+const PLACED_KINDS: PlacedKind[] = ['fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa'];
+/** Duração do fogo: simples apaga bem antes da grande. */
+const FIRE_DURATION_MS: Partial<Record<PlacedKind, number>> = {
+  fogueira: 12 * 60 * 1000,
+  fogueira_grande: 35 * 60 * 1000,
+};
+
 interface SaveData {
   inventory: Partial<Record<ItemId, number>>;
   collected: Record<string, number>;
@@ -114,7 +136,7 @@ interface SaveData {
   wreck?: Record<WreckResource, number>;
   wreckComponents?: Partial<Record<WreckComponentId, number>>;
   cabinComponents?: Partial<Record<CabinComponentId, number>>;
-  placed?: Array<{ kind: 'fogueira' | 'abrigo' | 'mesa'; x: number; y: number; z: number; rot: number }>;
+  placed?: PlacedStructure[];
   trees?: Record<string, { hits: number; felledUntil: number }>;
   /** Pedras do cenário já coletadas: resto e renascimento por índice. */
   rocks?: Record<string, { remaining: number; respawnAt: number }>;
@@ -348,7 +370,9 @@ export class ResourceSystem {
   private equippedId: string | null = null;
   private fusionSelection: ConstructionSelection = {};
   private fusionMsg = '';
-  private placed: Array<{ kind: 'fogueira' | 'abrigo' | 'mesa'; x: number; y: number; z: number; rot: number }> = [];
+  private placed: PlacedStructure[] = [];
+  /** Próximo golpe permitido (ferramenta grande é pesada/lenta). */
+  private nextSwingAt = 0;
   private placedGroup = new THREE.Group();
   private fireLights: Array<{ light: THREE.PointLight; flames: THREE.Group; phase: number }> = [];
   private treeState = new Map<number, { hits: number; felledUntil: number }>();
@@ -467,7 +491,7 @@ export class ResourceSystem {
       const yielded = this.exploration.harvestWreck(component);
       if (!yielded) return;
       this.swingT = 0;
-      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'adaga' ? 0.025 : 0.04);
+      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : 0.04);
       this.gainItem(yielded, 1);
       if (this.exploration.wreckGone) {
         this.showTextPopup('O naufrágio foi todo desmontado');
@@ -489,7 +513,7 @@ export class ResourceSystem {
       const yielded = this.exploration.harvestCabin(component);
       if (!yielded) return;
       this.swingT = 0;
-      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'adaga' ? 0.025 : 0.04);
+      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : 0.04);
       this.gainItem(yielded, 1);
       if (this.exploration.cabinGone) {
         this.showTextPopup('A cabana foi toda desmontada');
@@ -918,10 +942,21 @@ export class ResourceSystem {
       // Adaga de concha antiga virou faca curta na migração.
       if (this.crafted.some((c) => c.kind === 'faca')) this.discoveries.add('faca');
       if (Array.isArray(data.placed)) {
-        this.placed = data.placed.filter(
-          (pl) => pl && (pl.kind === 'fogueira' || pl.kind === 'abrigo' || pl.kind === 'mesa')
-            && Number.isFinite(pl.x) && Number.isFinite(pl.z),
-        );
+        this.placed = data.placed
+          .filter((pl) => pl && PLACED_KINDS.includes(pl.kind)
+            && Number.isFinite(pl.x) && Number.isFinite(pl.z))
+          .map((pl) => ({
+            kind: pl.kind,
+            x: pl.x,
+            y: Number.isFinite(pl.y) ? pl.y : terrainHeight(pl.x, pl.z),
+            z: pl.z,
+            rot: Number.isFinite(pl.rot) ? pl.rot : 0,
+            until: typeof pl.until === 'number' && Number.isFinite(pl.until) ? pl.until : undefined,
+            expired: pl.expired === true,
+            integrity: typeof pl.integrity === 'number' && Number.isFinite(pl.integrity)
+              ? pl.integrity
+              : pl.kind === 'abrigo_reforcado' ? 2 : 1,
+          }));
       }
       if (data.rocks) {
         for (const [key, value] of Object.entries(data.rocks)) {
@@ -1063,7 +1098,7 @@ export class ResourceSystem {
       this.panelListEl.innerHTML = '';
       for (const id of ITEM_IDS) {
         const isBase = (BASE_TYPES as string[]).includes(id);
-        if (!isBase && this.total(id) === 0 && id !== 'fogueira' && id !== 'abrigo' && id !== 'mesa') continue;
+        if (!isBase && this.total(id) === 0 && !(PLACED_KINDS as string[]).includes(id)) continue;
         const row = document.createElement('div');
         row.className = 'backpack-row';
         const name = document.createElement('span');
@@ -1076,13 +1111,13 @@ export class ResourceSystem {
         const count = document.createElement('strong');
         count.textContent = String(this.total(id));
         right.appendChild(count);
-        if ((id === 'fogueira' || id === 'abrigo' || id === 'mesa') && this.inventory[id] > 0) {
+        if ((PLACED_KINDS as string[]).includes(id) && this.inventory[id] > 0) {
           const placeBtn = document.createElement('button');
           placeBtn.type = 'button';
           placeBtn.className = 'place-btn';
           placeBtn.textContent = 'Colocar aqui';
           placeBtn.style.marginLeft = '10px';
-          placeBtn.addEventListener('click', () => this.placeStructure(id));
+          placeBtn.addEventListener('click', () => this.placeStructure(id as PlacedKind));
           right.appendChild(placeBtn);
         }
         if (id === 'concha_agua' && this.inventory[id] > 0) {
@@ -1115,7 +1150,7 @@ export class ResourceSystem {
     if (!grid || !slots || !fuseBtn) return;
     grid.innerHTML = '';
     for (const id of ITEM_IDS) {
-      if (id === 'fogueira' || id === 'abrigo' || id === 'mesa' || id === 'concha_agua') continue;
+      if ((PLACED_KINDS as string[]).includes(id) || id === 'concha_agua') continue;
       const have = this.total(id);
       const selected = (this.fusionSelection[id] ?? 0) > 0;
       if (have === 0 && !selected) continue;
@@ -1157,11 +1192,12 @@ export class ResourceSystem {
         this.refreshFusionUi();
       });
       const qtyEl = document.createElement('strong');
-      qtyEl.textContent = String(q);
+      qtyEl.textContent = `${q}/${MAX_QTY_PER_TYPE}`;
       const plus = document.createElement('button');
       plus.type = 'button'; plus.className = 'qty-btn'; plus.textContent = '+';
+      plus.disabled = q >= Math.min(this.total(id), MAX_QTY_PER_TYPE);
       plus.addEventListener('click', () => {
-        this.fusionSelection[id] = Math.min(this.total(id), q + 1, 9);
+        this.fusionSelection[id] = Math.min(this.total(id), q + 1, MAX_QTY_PER_TYPE);
         this.refreshFusionUi();
       });
       row.append(label, minus, qtyEl, plus);
@@ -1191,10 +1227,16 @@ export class ResourceSystem {
     const units = allocateConsumption(this.inventory, this.looseParts, result.consumed);
     if ('item' in result.product) {
       const wornUnits = units.filter((u) => u.condition < 0.999);
-      if (result.product.item === 'corda' && wornUnits.length > 0) {
+      if ((result.product.item === 'corda' || result.product.item === 'corda_grossa') && wornUnits.length > 0) {
         // Corda trançada de fibra gasta nasce gasta (condição da pior).
         const cond = Math.min(...units.map((u) => u.condition));
-        returnPart(this.inventory, this.looseParts, 'corda', 1, cond, 'corda de fibra reaproveitada', 'amarra de corda', 0.78);
+        const grossa = result.product.item === 'corda_grossa';
+        returnPart(
+          this.inventory, this.looseParts, result.product.item, 1, cond,
+          grossa ? 'corda grossa de fibra reaproveitada' : 'corda de fibra reaproveitada',
+          grossa ? 'amarra de corda grossa' : 'amarra de corda',
+          grossa ? 0.55 : 0.78,
+        );
       } else {
         this.inventory[result.product.item]++;
       }
@@ -1244,7 +1286,7 @@ export class ResourceSystem {
       const cond = toolIntegrity(tool);
       info.innerHTML = '';
       const title = document.createElement('span');
-      title.textContent = `${TOOL_META[tool.kind].icon} ${TOOL_META[tool.kind].label}${qualityLabel} · integridade ${Math.round(cond * 100)}% (${tool.parts.length} componentes)`;
+      title.textContent = `${TOOL_META[tool.kind].icon} ${TOOL_META[tool.kind].label}${qualityLabel} · integridade ${Math.round(cond * 100)}% (${toolComponentUnits(tool)} componentes · força ${toolPower(tool).toFixed(1)})`;
       const bar = document.createElement('span');
       bar.className = 'cond-bar';
       const fill = document.createElement('span');
@@ -1277,7 +1319,9 @@ export class ResourceSystem {
     list.innerHTML = '';
     const known = new Set<string>(this.discoveries);
     if (this.exploration.state.bookTaken) for (const r of BOOK_RECIPES) known.add(r);
-    for (const spot of this.exploration.state.pagesTaken) known.add(PAGE_RECIPES[spot]);
+    for (const spot of this.exploration.state.pagesTaken) {
+      for (const key of PAGE_RECIPES[spot]) known.add(key);
+    }
     const entries = [...known].filter((k) => RECIPE_TEXT[k]);
     if (entries.length === 0) {
       list.innerHTML = '<div class="empty-note">Nenhuma descoberta ainda.</div>';
@@ -1380,7 +1424,7 @@ export class ResourceSystem {
         this.togglePanel(false);
         this.closeBook();
       }
-      if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].includes(e.code)) {
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'].includes(e.code)) {
         const index = Number(e.code.slice(-1)) - 1;
         const tool = this.crafted[index];
         if (tool) this.equip(tool.id);
@@ -1492,13 +1536,13 @@ export class ResourceSystem {
     const tool = this.equipped()?.kind;
     if (cls === 'pequena') return { ok: true, hint: 'Coletar pedra' };
     if (cls === 'media') {
-      const ok = tool === 'machado' || tool === 'martelo' || tool === 'picareta';
+      const ok = tool !== undefined && IMPACT_KINDS.includes(tool);
       return {
         ok,
         hint: ok ? 'Quebrar pedra' : 'Pedra média — equipe uma ferramenta de impacto (machado ou martelo)',
       };
     }
-    const ok = tool === 'picareta';
+    const ok = tool !== undefined && PICK_KINDS.includes(tool);
     return { ok, hint: ok ? 'Quebrar matacão' : 'Matacão — precisa de uma picareta' };
   }
 
@@ -1598,7 +1642,15 @@ export class ResourceSystem {
     const total = rockYield(rock.scale);
     const remaining = this.rockRemaining(index);
     if (remaining <= 0) return;
-    const next = remaining - 1;
+    // Variação forte rende 2 por golpe: picareta reforçada no
+    // matacão, martelo de pedra maciça/picareta reforçada na média.
+    const equippedKind = this.equipped()?.kind;
+    const perHit = (rockClass(rock.scale) === 'grande' && equippedKind === 'picareta_reforcada')
+      || (rockClass(rock.scale) === 'media'
+        && (equippedKind === 'martelo_pedra' || equippedKind === 'picareta_reforcada'))
+      ? 2 : 1;
+    const gained = Math.min(remaining, perHit);
+    const next = remaining - gained;
     const jitter = ((index * 41 + 17) % 100) / 100;
     this.rockState.set(index, {
       remaining: next,
@@ -1612,7 +1664,7 @@ export class ResourceSystem {
       this.swingT = 0;
       this.wearTool(tool, cls === 'grande' ? 0.045 : 0.035);
     }
-    this.gainItem('pedra', 1);
+    this.gainItem('pedra', gained);
     if (next <= 0) {
       this.showTextPopup('A pedra se esgotou — ela renasce devagar');
       this.setAimedRock(null);
@@ -1678,6 +1730,12 @@ export class ResourceSystem {
       this.daggerCounter++;
       if (this.daggerCounter % 4 === 0) gained = 2;
       this.wearTool(tool, 0.02);
+    } else if (tool?.kind === 'faca_pedra' && isSource(item.type)) {
+      // Melhor que a de concha (rende extra de vez em quando e gasta
+      // menos), pior que a adaga amarrada (extra a cada 6, não 4).
+      this.daggerCounter++;
+      if (this.daggerCounter % 6 === 0) gained = 2;
+      this.wearTool(tool, 0.016);
     } else if (tool?.kind === 'faca' && isSource(item.type)) {
       this.wearTool(tool, 0.02);
     }
@@ -1749,12 +1807,12 @@ export class ResourceSystem {
     if (!bar) return;
     bar.innerHTML = '';
     bar.classList.toggle('visible', this.crafted.length > 0);
-    this.crafted.slice(0, 6).forEach((tool, i) => {
+    this.crafted.forEach((tool, i) => {
       const slot = document.createElement('div');
       slot.className = `hot-slot${tool.id === this.equippedId ? ' equipped' : ''}`;
       const cond = toolIntegrity(tool);
       slot.title = `${TOOL_META[tool.kind].label} · integridade ${Math.round(cond * 100)}%`;
-      slot.innerHTML = `<span class="hot-key">${i + 1}</span>${TOOL_META[tool.kind].icon}`
+      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>${TOOL_META[tool.kind].icon}`
         + `<span class="hot-cond"><span class="hot-cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}" style="width:${Math.round(cond * 100)}%"></span></span>`;
       slot.addEventListener('click', () => this.equip(tool.id));
       bar.appendChild(slot);
@@ -1797,10 +1855,11 @@ export class ResourceSystem {
     const stone = new THREE.MeshStandardMaterial({ color: 0x9a9284, flatShading: true, roughness: 1, emissive: 0x141210 });
     const shell = new THREE.MeshStandardMaterial({ color: 0xf6e3d3, flatShading: true, roughness: 0.65, emissive: 0x2a1a14 });
     const rope = new THREE.MeshStandardMaterial({ color: 0xc2a878, flatShading: true, roughness: 1, emissive: 0x1a1206 });
+    const metal = new THREE.MeshStandardMaterial({ color: 0xaab4bc, flatShading: true, roughness: 0.45, metalness: 0.6, emissive: 0x10151a });
     const skin = new THREE.MeshStandardMaterial({ color: 0xb97a52, flatShading: true, roughness: 0.9, emissive: 0x2a1408 });
     const skinDark = new THREE.MeshStandardMaterial({ color: 0xa06844, flatShading: true, roughness: 0.9, emissive: 0x221006 });
     const sleeve = new THREE.MeshStandardMaterial({ color: 0x2e6f6a, flatShading: true, roughness: 1, emissive: 0x061414 });
-    const allMats = [wood, stone, shell, rope, skin, skinDark, sleeve];
+    const allMats = [wood, stone, shell, rope, metal, skin, skinDark, sleeve];
     for (const mat of allMats) {
       // Viewmodel sempre por cima do mundo: sem teste de profundidade
       // e na fila dos transparentes com renderOrder altíssimo — a
@@ -1971,6 +2030,53 @@ export class ResourceSystem {
     hammer.add(buildHand(0.03));
     this.handModels.set('martelo', hammer);
 
+    // --- Variações (quantidade/material mudam o tamanho na mão) ---
+    // Machado grande: cabo grosso e cabeça dupla de pedra.
+    const bigAxe = new THREE.Group();
+    add(bigAxe, new THREE.CylinderGeometry(0.034, 0.042, 0.82, 7), wood, 0, 0.14, 0);
+    add(bigAxe, new THREE.DodecahedronGeometry(0.19, 0), stone, -0.1, 0.52, -0.02, 0.4, 0.3, 0.35, 1.3, 0.9, 0.55);
+    add(bigAxe, new THREE.DodecahedronGeometry(0.14, 0), stone, 0.08, 0.55, -0.02, 0.2, 0.6, 0.2, 1.1, 0.85, 0.55);
+    add(bigAxe, new THREE.TorusGeometry(0.052, 0.026, 6, 12), rope, 0, 0.44, 0, Math.PI / 2, 0, 0);
+    add(bigAxe, new THREE.TorusGeometry(0.05, 0.024, 6, 12), rope, 0, 0.38, 0, Math.PI / 2, 0, 0);
+    bigAxe.add(buildHand(0.038));
+    this.handModels.set('machado_grande', bigAxe);
+
+    // Faca de pedra: lâmina de pedra menor que a adaga, sem amarra.
+    const stoneKnife = new THREE.Group();
+    add(stoneKnife, new THREE.CylinderGeometry(0.023, 0.028, 0.24, 7), wood, 0, -0.01, 0);
+    add(stoneKnife, new THREE.ConeGeometry(0.058, 0.34, 6), stone, -0.013, 0.3, -0.01, 0, 0, 0.12, 1, 1, 0.42);
+    stoneKnife.add(buildHand(0.026));
+    this.handModels.set('faca_pedra', stoneKnife);
+
+    // Lança longa: haste bem mais comprida que a comum.
+    const longSpear = new THREE.Group();
+    add(longSpear, new THREE.CylinderGeometry(0.018, 0.025, 1.75, 7), wood, 0, 0.34, 0);
+    add(longSpear, new THREE.TorusGeometry(0.032, 0.015, 6, 12), rope, 0, 1.14, 0, Math.PI / 2, 0, 0);
+    add(longSpear, new THREE.ConeGeometry(0.055, 0.36, 6), stone, 0, 1.36, 0, 0, 0, 0, 1, 1, 0.5);
+    longSpear.scale.setScalar(0.62);
+    longSpear.add(buildHand(0.024));
+    this.handModels.set('lanca_longa', longSpear);
+
+    // Picareta reforçada: pontas de metal e amarra dupla.
+    const reinfPick = new THREE.Group();
+    add(reinfPick, new THREE.CylinderGeometry(0.026, 0.033, 0.84, 7), wood, 0, 0.18, 0);
+    add(reinfPick, new THREE.TorusGeometry(0.044, 0.021, 6, 12), rope, 0, 0.52, 0, Math.PI / 2, 0, 0);
+    add(reinfPick, new THREE.TorusGeometry(0.042, 0.019, 6, 12), rope, 0, 0.46, 0, Math.PI / 2, 0, 0);
+    add(reinfPick, new THREE.ConeGeometry(0.075, 0.5, 6), metal, -0.18, 0.56, -0.02, 0, 0, 1.85, 1, 1, 0.5);
+    add(reinfPick, new THREE.ConeGeometry(0.065, 0.34, 6), metal, 0.14, 0.58, -0.02, 0, 0, -1.7, 1, 1, 0.5);
+    reinfPick.add(buildHand(0.03));
+    this.handModels.set('picareta_reforcada', reinfPick);
+
+    // Martelo de pedra maciça: cabeça tripla, bem maior.
+    const bigHammer = new THREE.Group();
+    add(bigHammer, new THREE.CylinderGeometry(0.03, 0.037, 0.62, 7), wood, 0, 0.1, 0);
+    add(bigHammer, new THREE.TorusGeometry(0.048, 0.023, 6, 12), rope, 0, 0.36, 0, Math.PI / 2, 0, 0);
+    add(bigHammer, new THREE.DodecahedronGeometry(0.18, 0), stone, -0.12, 0.46, -0.02, 0.3, 0.5, 0.2, 1.15, 0.95, 0.85);
+    add(bigHammer, new THREE.DodecahedronGeometry(0.16, 0), stone, 0.12, 0.47, -0.02, 0.7, 0.2, 0.4, 1.1, 0.95, 0.85);
+    add(bigHammer, new THREE.DodecahedronGeometry(0.13, 0), stone, 0, 0.58, -0.02, 0.5, 0.4, 0.3, 1, 0.9, 0.8);
+    bigHammer.add(buildHand(0.034));
+    this.handModels.set('martelo_pedra', bigHammer);
+
     for (const model of this.handModels.values()) {
       model.visible = false;
       this.handGroup.add(model);
@@ -1988,15 +2094,20 @@ export class ResourceSystem {
   private useTool(): void {
     const tool = this.equipped();
     if (!tool) return;
+    // Ferramenta grande é pesada: golpe mais lento, com intervalo
+    // mínimo entre golpes (machado grande/martelo maciço/lança longa).
+    const nowMs = performance.now();
+    if (nowMs < this.nextSwingAt) return;
+    this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
     this.swingT = 0;
     if (this.aimedRock !== null) {
       this.collectRock(this.aimedRock);
     } else if (this.aimedExtra
       && (this.aimedExtra.id.startsWith('naufragio-') || this.aimedExtra.id.startsWith('cabana-'))) {
       this.aimedExtra.action();
-    } else if (tool.kind === 'machado' && this.aimedTree !== null) {
+    } else if (AXE_KINDS.includes(tool.kind) && this.aimedTree !== null) {
       this.chopTree(this.aimedTree, tool);
-    } else if ((tool.kind === 'adaga' || tool.kind === 'faca') && this.aimed && isSource(this.aimed.type)) {
+    } else if ((tool.kind === 'adaga' || tool.kind === 'faca' || tool.kind === 'faca_pedra') && this.aimed && isSource(this.aimed.type)) {
       this.collectAimed();
     } else {
       // Golpe no ar desgasta pouco; lança já preparada para o uso
@@ -2008,7 +2119,8 @@ export class ResourceSystem {
   private chopTree(index: number, tool: CraftedItem): void {
     const state = this.treeState.get(index) ?? { hits: 0, felledUntil: 0 };
     if (state.felledUntil > Date.now()) return;
-    state.hits++;
+    // Machado grande corta mais rápido: cada golpe vale por ~dois.
+    state.hits += tool.kind === 'machado_grande' ? 2 : 1;
     this.treeShake.set(index, 0.09);
     this.vegetation.shakeTree(index, 0.09);
     this.gainItem('madeira', 1);
@@ -2018,7 +2130,10 @@ export class ResourceSystem {
       // Renasce devagar (10 min) e só longe do jogador — fonte no ciclo.
       state.felledUntil = Date.now() + 10 * 60 * 1000;
       this.vegetation.setTreeFelled(index, true);
-      this.showTextPopup('🌳 Árvore derrubada — ficou o toco');
+      if (tool.kind === 'machado_grande') this.gainItem('madeira', 2, true);
+      this.showTextPopup(tool.kind === 'machado_grande'
+        ? '🌳 Árvore derrubada — +2 madeiras do tronco'
+        : '🌳 Árvore derrubada — ficou o toco');
       this.setAimedTree(null);
     }
     this.treeState.set(index, state);
@@ -2028,7 +2143,7 @@ export class ResourceSystem {
 
   // --- Fogueira / abrigo colocáveis ----------------------------------------
 
-  private placeStructure(kind: 'fogueira' | 'abrigo' | 'mesa'): void {
+  private placeStructure(kind: PlacedKind): void {
     if (this.inventory[kind] <= 0) return;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
     const x = this.lastPlayerPos.x + dir.x * 2.3;
@@ -2040,10 +2155,21 @@ export class ResourceSystem {
       return;
     }
     this.inventory[kind]--;
-    this.placed.push({ kind, x, y, z, rot: Math.atan2(dir.x, dir.z) });
+    const duration = FIRE_DURATION_MS[kind];
+    this.placed.push({
+      kind, x, y, z, rot: Math.atan2(dir.x, dir.z),
+      until: duration ? Date.now() + duration : undefined,
+      integrity: kind === 'abrigo_reforcado' ? 2 : 1,
+    });
     this.rebuildPlaced();
     this.togglePanel(false);
-    this.showTextPopup(kind === 'fogueira' ? '🔥 Fogueira colocada' : kind === 'mesa' ? '🪑 Mesa de trabalho colocada' : '⛺ Abrigo colocado');
+    this.showTextPopup(
+      kind === 'fogueira' ? '🔥 Fogueira colocada'
+        : kind === 'fogueira_grande' ? '🔥 Fogueira grande colocada — luz maior, dura bem mais'
+          : kind === 'mesa' ? '🪑 Mesa de trabalho colocada'
+            : kind === 'abrigo_reforcado' ? '⛺ Abrigo reforçado colocado'
+              : '⛺ Abrigo colocado',
+    );
     this.refreshCounts();
     this.refreshPanel();
     this.save();
@@ -2059,38 +2185,48 @@ export class ResourceSystem {
       const g = new THREE.Group();
       g.position.set(pl.x, pl.y, pl.z);
       g.rotation.y = pl.rot;
-      if (pl.kind === 'fogueira') {
-        for (let i = 0; i < 8; i++) {
-          const a = (i / 8) * Math.PI * 2;
-          const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.19, 0), stoneMat);
-          stone.position.set(Math.cos(a) * 0.62, 0.1, Math.sin(a) * 0.62);
+      if (pl.kind === 'fogueira' || pl.kind === 'fogueira_grande') {
+        const grande = pl.kind === 'fogueira_grande';
+        const scale = grande ? 1.5 : 1;
+        const stoneCount = grande ? 12 : 8;
+        for (let i = 0; i < stoneCount; i++) {
+          const a = (i / stoneCount) * Math.PI * 2;
+          const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.19 * scale, 0), stoneMat);
+          stone.position.set(Math.cos(a) * 0.62 * scale, 0.1 * scale, Math.sin(a) * 0.62 * scale);
           stone.castShadow = true;
           g.add(stone);
         }
-        for (let i = 0; i < 4; i++) {
-          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.95, 6), woodMat);
-          const a = (i / 4) * Math.PI * 2 + 0.4;
-          log.position.set(Math.cos(a) * 0.18, 0.16, Math.sin(a) * 0.18);
+        const logCount = grande ? 7 : 4;
+        for (let i = 0; i < logCount; i++) {
+          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.06 * scale, 0.08 * scale, 0.95 * scale, 6), woodMat);
+          const a = (i / logCount) * Math.PI * 2 + 0.4;
+          log.position.set(Math.cos(a) * 0.18 * scale, 0.16 * scale, Math.sin(a) * 0.18 * scale);
           log.rotation.set(Math.PI / 2.6, 0, a);
           log.castShadow = true;
           g.add(log);
         }
-        const flames = new THREE.Group();
-        const flameMats = [
-          new THREE.MeshBasicMaterial({ color: 0xff7a26 }),
-          new THREE.MeshBasicMaterial({ color: 0xffb03a }),
-          new THREE.MeshBasicMaterial({ color: 0xffe08a }),
-        ];
-        flameMats.forEach((mat, i) => {
-          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.34 - i * 0.09, 0.95 - i * 0.18, 6), mat);
-          cone.position.y = 0.55 + i * 0.12;
-          flames.add(cone);
-        });
-        g.add(flames);
-        const light = new THREE.PointLight(0xff9a3c, 14, 13, 1.8);
-        light.position.y = 1.0;
-        g.add(light);
-        this.fireLights.push({ light, flames, phase: Math.random() * 10 });
+        const lit = !pl.expired && (pl.until === undefined || pl.until > Date.now());
+        if (lit) {
+          const flames = new THREE.Group();
+          const flameMats = [
+            new THREE.MeshBasicMaterial({ color: 0xff7a26 }),
+            new THREE.MeshBasicMaterial({ color: 0xffb03a }),
+            new THREE.MeshBasicMaterial({ color: 0xffe08a }),
+          ];
+          flameMats.forEach((mat, i) => {
+            const cone = new THREE.Mesh(
+              new THREE.ConeGeometry((0.34 - i * 0.09) * scale, (0.95 - i * 0.18) * scale, 6), mat,
+            );
+            cone.position.y = (0.55 + i * 0.12) * scale;
+            flames.add(cone);
+          });
+          g.add(flames);
+          // Fogueira grande: luz maior e alcance maior.
+          const light = new THREE.PointLight(0xff9a3c, grande ? 26 : 14, grande ? 20 : 13, 1.8);
+          light.position.y = 1.0 * scale;
+          g.add(light);
+          this.fireLights.push({ light, flames, phase: Math.random() * 10 });
+        }
       } else if (pl.kind === 'mesa') {
         // Mesa de trabalho: tampo de tábuas, pernas e travessas.
         const topMat = new THREE.MeshStandardMaterial({ color: 0xa97c4c, flatShading: true, roughness: 1 });
@@ -2122,17 +2258,25 @@ export class ResourceSystem {
         mini.castShadow = true;
         g.add(mini);
       } else {
-        // Abrigo em A: duas águas de galhos/folhas + fundo.
+        // Abrigo em A: duas águas de galhos/folhas + fundo. O
+        // reforçado é maior, com cobertura mais grossa e mais varas.
+        const reforcado = pl.kind === 'abrigo_reforcado';
+        if (reforcado) g.scale.setScalar(1.22);
         for (const side of [-1, 1]) {
-          const roof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 2.5), leafMat);
+          const roof = new THREE.Mesh(
+            new THREE.BoxGeometry(2.6, reforcado ? 0.22 : 0.12, 2.5), leafMat,
+          );
           roof.position.set(side * 0.82, 1.05, 0);
           roof.rotation.z = side * -0.82;
           roof.castShadow = true;
           roof.receiveShadow = true;
           g.add(roof);
-          for (let i = 0; i < 3; i++) {
-            const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.3, 6), woodMat);
-            pole.position.set(side * 0.85, 1.0, -1.0 + i * 1.0);
+          const poleCount = reforcado ? 5 : 3;
+          for (let i = 0; i < poleCount; i++) {
+            const pole = new THREE.Mesh(
+              new THREE.CylinderGeometry(reforcado ? 0.07 : 0.05, reforcado ? 0.085 : 0.06, 2.3, 6), woodMat,
+            );
+            pole.position.set(side * 0.85, 1.0, -1.0 + (i * 2.0) / (poleCount - 1));
             pole.rotation.z = side * -0.82;
             pole.castShadow = true;
             g.add(pole);
@@ -2157,7 +2301,8 @@ export class ResourceSystem {
     this.lastPlayerPos.copy(playerPos);
     this.lastCamDir.copy(tmpDir);
     const touch = document.body.classList.contains('touch');
-    const reach = CONFIG.resources.interactRadius;
+    // Lança longa alcança mais longe (haste tripla).
+    const reach = CONFIG.resources.interactRadius + toolReachBonus(this.equipped()?.kind);
 
     // Candidatos: recursos, exploração e árvores (com machado na mão).
     type Candidate =
@@ -2212,7 +2357,7 @@ export class ResourceSystem {
       const score = dist - dot * 1.2 + 0.15;
       if (!best || score < best.score) best = { kind: 'rock', index, score };
     });
-    if (this.equipped()?.kind === 'machado') {
+    if (this.equipped() && AXE_KINDS.includes(this.equipped()!.kind)) {
       this.vegetation.treeSpots.forEach((tree, index) => {
         const state = this.treeState.get(index);
         if (state && state.felledUntil > Date.now()) return;
@@ -2273,7 +2418,9 @@ export class ResourceSystem {
     const bobX = Math.cos(this.bobPhase) * 0.01 * this.bobAmount;
     let swing = 0;
     if (this.swingT < 1) {
-      this.swingT = Math.min(1, this.swingT + dt * 3.4);
+      // Golpe da ferramenta grande é mais lento (peso).
+      const swingSpeed = 3.4 * toolSwingFactor(this.equipped()?.kind ?? 'adaga');
+      this.swingT = Math.min(1, this.swingT + dt * swingSpeed);
       swing = Math.sin(this.swingT * Math.PI);
     }
     this.handGroup.position.set(
@@ -2287,8 +2434,22 @@ export class ResourceSystem {
       this.handTiltZ - swing * 0.4 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount,
     );
 
-    // Fogo tremulando.
+    // Fogo tremulando; fogueira com prazo apaga quando ele vence
+    // (a grande dura bem mais que a simples).
     const now = Date.now();
+    let fireExpired = false;
+    for (const pl of this.placed) {
+      if ((pl.kind === 'fogueira' || pl.kind === 'fogueira_grande')
+        && !pl.expired && pl.until !== undefined && now >= pl.until) {
+        pl.expired = true;
+        fireExpired = true;
+        this.showTextPopup(pl.kind === 'fogueira_grande' ? '🔥 A fogueira grande apagou' : '🔥 A fogueira apagou');
+      }
+    }
+    if (fireExpired) {
+      this.rebuildPlaced();
+      this.save();
+    }
     for (const fire of this.fireLights) {
       const t = now * 0.008 + fire.phase;
       fire.light.intensity = 13 + Math.sin(t * 2.7) * 2.4 + Math.sin(t * 6.1) * 1.4;

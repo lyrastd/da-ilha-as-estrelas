@@ -188,6 +188,32 @@ npm run preview
   Recuperada, ela volta colada no livro com fita. Páginas rasgadas
   faltam de verdade.
 
+- Quantidade por componente e variações (pedido do Thiago): no painel,
+  cada tipo selecionado tem quantidade com +/−, teto de 5 unidades por
+  tipo e até 6 tipos; a faixa de quantidade muda o produto e mais
+  unidades = componente maior (integridade pondera pela quantidade,
+  desgaste por parte cai ~26% com 2 unidades e ~41% com 3; desmontar
+  devolve as unidades com o desgaste). Variações por material +
+  quantidade: faca de pedra (pedra encaixada em cabo curto, sem
+  amarra; melhor que a de concha, pior que a adaga), corda grossa
+  (5 fibras, 2 cordas ou corda + 3 fibras; amarra das grandes),
+  fogueira grande (5 pedras + 5 lenhas; luz/alcance maiores, dura
+  35 min contra 12 da simples, que agora apaga), machado grande
+  (2 pedras + cabo duplo + amarra muito firme; corta ~2× mais rápido
+  e rende +2 madeiras ao derrubar, golpe lento com intervalo),
+  picareta reforçada (ponta dupla com metal, ou 3 pedras com corda
+  grossa; rende 2 pedras por golpe no matacão), lança longa (haste
+  tripla; alcance de interação +1,4 m), martelo de pedra maciça
+  (cabeça tripla; rende 2 pedras por golpe na pedra média) e abrigo
+  reforçado (10 de estrutura + amarra 8 com corda grossa; maior,
+  integridade 2). Livro ganha faca de pedra, corda grossa e fogueira
+  grande; cada página solta traz uma variação (martelo maciço no
+  naufrágio, faca de pedra na cabana, corda grossa na caverna); as
+  grandes (machado grande, picareta reforçada, lança longa, abrigo
+  reforçado) ficam só por experimento. Barra de ferramentas rolável,
+  teclas 1–9. Save migra sem apagar nada (itens/kinds novos somam;
+  fogueira antiga colocada não tem prazo e não apaga).
+
 Nuvens volumétricas de lóbulos low poly derivam com o vento, nascem e
 reciclam só além da névoa, fundem-se ao se encostar e dispersam com o
 cisalhamento/rajadas.
