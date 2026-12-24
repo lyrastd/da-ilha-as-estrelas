@@ -60,7 +60,8 @@ npm run preview
   tem 4 variantes de tufo (lâminas/altura/largura/inclinação e
   escala largura×altura por tufo, tons por bioma — verde vivo no
   baixo, fechado na mata, seco no alto) mais uma camada de MATO
-  BAIXO rasteiro abundante e uniforme cobrindo o chão; tudo
+  BAIXO rasteiro esparso (3.000 instâncias, reduzido de 7.000 a
+  pedido do Thiago) e uniforme cobrindo o chão; tudo
   instanciado e MALEÁVEL: shader dobra as lâminas para longe do
   jogador ao passar (uniform por quadro, custo zero de CPU).
 - Arbusto de fruta é um pouco difícil de atravessar: dentro dele a
@@ -97,7 +98,10 @@ npm run preview
   calculada do frustum — visível no celular em pé e no PC), com
   balanço ao andar e golpe ao usar: antebraço é segmento do cotovelo
   ao pulso encostado na palma, conjunto rígido no golpe (nada de
-  braço ortogonal solto). O viewmodel renderiza sempre por cima do
+  braço ortogonal solto). Dedos são falanges segmentadas seguindo o
+  arco ao redor do cabo: saem da palma, cruzam a frente do cabo e as
+  pontas fecham atrás apontando para a palma, polegar cruzando a
+  frente por cima (nada de arco de toro com o vão para a câmera). O viewmodel renderiza sempre por cima do
   mundo (transparente, renderOrder alto, sem profundidade/névoa):
   água e nuvens não cobrem a mão/ferramenta, nem de longe. Machado corta árvore aos poucos
   rendendo madeira (fica o toco, renasce devagar); adaga de pedra

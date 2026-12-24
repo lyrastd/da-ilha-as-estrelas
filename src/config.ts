@@ -15,8 +15,8 @@ export const CONFIG = {
     trees: 260,
     rocks: 140,
     grassTufts: 2600,
-    /** Mato baixo rasteiro cobrindo o chão (instanciado). */
-    groundCover: 7000,
+    /** Mato baixo rasteiro cobrindo o chão (instanciado; reduzido a pedido do Thiago). */
+    groundCover: 3000,
   },
   player: {
     eyeHeight: 1.7,

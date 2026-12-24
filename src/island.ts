@@ -685,8 +685,9 @@ export function buildVegetation(): Vegetation {
     group.add(mesh);
   });
 
-  // Mato baixo rasteiro: camada abundante e de tamanho uniforme
-  // cobrindo o chão (manchinhas baixas), mesmo material maleável,
+  // Mato baixo rasteiro: camada esparsa (3.000, reduzida a pedido
+  // do Thiago) e de tamanho uniforme cobrindo o chão (manchinhas
+  // baixas), mesmo material maleável,
   // fora das pedras, RNG próprio para não mexer no resto do sorteio.
   const coverRng = makeRng(CONFIG.seed ^ 0x6a55);
   const coverSpots = scatter(

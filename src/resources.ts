@@ -1878,21 +1878,45 @@ export class ResourceSystem {
       // Palma atrás do cabo (lado da câmera/direita), ligada ao pulso.
       add(hand, new THREE.DodecahedronGeometry(0.085, 0), skin,
         gripRadius + 0.045, -0.02, 0.035, 0.2, 0.3, -0.25, 0.85, 1.25, 0.75, 996);
-      // Quatro dedos enrolados ao redor do cabo (arcos de toro).
+      // Quatro dedos enrolados ao redor do cabo, falange a falange.
+      // Ângulo no plano XZ medido de +X (lado da palma) para +Z (lado
+      // da câmera): cada dedo sai da palma, cruza a FRENTE do cabo
+      // (visível para a câmera), passa pelo lado esquerdo e termina
+      // atrás, com a ponta apontando de volta para a palma. Antes
+      // eram arcos de toro com o vão virado para a câmera e a esfera
+      // da ponta com o sinal de Z invertido — dedos girados errados
+      // e pontas descoladas do arco (defeito visto pelo Thiago).
       const fingerY = [0.055, 0.018, -0.019, -0.056];
+      // Comprimento de cada dedo (indicador, médio, anelar, mínimo).
+      const fingerSweep = [4.15, 4.45, 4.3, 3.75];
       fingerY.forEach((fy, i) => {
-        const r = gripRadius + 0.017 - i * 0.0015;
-        add(hand, new THREE.TorusGeometry(r, 0.0165, 6, 14, Math.PI * 1.45),
-          i % 2 === 0 ? skin : skinDark,
-          0, fy, 0, Math.PI / 2, 0, 2.35, 1, 1, 1, 997);
-        // Ponta do dedo fechando a volta, do lado da palma.
-        const tipAngle = 2.35 + Math.PI * 1.45;
-        add(hand, new THREE.SphereGeometry(0.0165, 6, 5), skin,
-          Math.cos(tipAngle) * r, fy, -Math.sin(tipAngle) * r, 0, 0, 0, 1, 1, 1, 997);
+        const r = gripRadius + 0.016 - i * 0.0012;
+        const start = -0.3; // base encostada na palma (+X)
+        const end = start + fingerSweep[i]; // ponta atrás, rumo à palma
+        const phalanges = 3;
+        const mat = i % 2 === 0 ? skin : skinDark;
+        let prev = new THREE.Vector3(Math.cos(start) * r, fy, Math.sin(start) * r);
+        for (let s = 1; s <= phalanges; s++) {
+          const a = start + ((end - start) * s) / phalanges;
+          const point = new THREE.Vector3(Math.cos(a) * r, fy, Math.sin(a) * r);
+          // Falange afina em direção à ponta.
+          limb(hand, prev, point, 0.017 - s * 0.0016, 0.0154 - s * 0.0016, mat, 997);
+          // Articulação entre falanges.
+          add(hand, new THREE.SphereGeometry(0.0155 - s * 0.0016, 6, 5), mat,
+            point.x, point.y, point.z, 0, 0, 0, 1, 1, 1, 997);
+          prev = point;
+        }
       });
-      // Polegar cruzando a frente do cabo, na diagonal.
-      add(hand, new THREE.CapsuleGeometry(0.017, 0.075, 3, 6), skin,
-        -gripRadius - 0.012, 0.045, -0.028, 0.5, 0, 0.95, 1, 1, 1, 997);
+      // Polegar do outro lado da empunhadura: sai da palma por cima,
+      // cruza a frente dos dedos/cabo na diagonal e a ponta fecha
+      // sobre o indicador, do lado esquerdo.
+      const thumbBase = new THREE.Vector3(gripRadius + 0.045, 0.085, 0.03);
+      const thumbMid = new THREE.Vector3(0.012, 0.06, gripRadius + 0.045);
+      const thumbTip = new THREE.Vector3(-gripRadius - 0.028, 0.028, gripRadius + 0.022);
+      limb(hand, thumbBase, thumbMid, 0.019, 0.017, skin, 998);
+      limb(hand, thumbMid, thumbTip, 0.017, 0.0145, skin, 998);
+      add(hand, new THREE.SphereGeometry(0.0145, 6, 5), skin,
+        thumbTip.x, thumbTip.y, thumbTip.z, 0, 0, 0, 1, 1, 1, 998);
       return hand;
     };
 
