@@ -307,3 +307,16 @@ cisalhamento/rajadas.
   (galho/pedra) nem glifo tinha em aparelho antigo.
 - `src/geometry.ts` — mescla de geometrias simples.
 - `src/main.ts` — montagem da cena e laço principal.
+- `src/handview.ts` — viewmodel da mão + ferramenta/concha em
+  primeira pessoa (extraído de resources.ts). Punho com dedos
+  empilhados na frente do cabo e polegar curto, sem unhas (liam
+  como ovais flutuantes); lâminas de pedra lascada extrudadas com
+  borda serrilhada (adaga/espada/faca de pedra), faca curta com
+  lâmina de concha sulcada, amarras de voltas finas de fibra em
+  todas as ferramentas (sem rosquinha), concha-recipiente em
+  leque inclinado com sulcos internos e água visível, mão por
+  baixo sem cobrir a tigela. Conferido em closes renderizados
+  (Chromium headless) em `preview-mao/` — página isolada
+  `preview-mao/index.html` (?item=adaga|faca|concha|...&view=jogo|frente)
+  e PNGs finais ao lado; visual no aparelho continua inconclusivo
+  até o olho do Thiago.
