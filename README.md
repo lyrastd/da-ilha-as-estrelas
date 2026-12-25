@@ -334,18 +334,28 @@ cisalhamento/rajadas.
   animações knife_idle/knife_hit_01/grab.R/relax, textura 256px;
   1.099.832 → 193.584 bytes) e embutido em base64 no HTML único
   (`src/assets/braco-direito.glb`). Ferramenta anexada ao osso da
-  mão com o encaixe exato que o Thiago ajustou no editor
-  (`encaixe-thiago-2026-12-24.json` — adaga, machado, lança e
-  lança longa ajustadas; demais na base dele; não "corrigir" os
-  números). A concha segue o ajuste dele no editor
-  (`concha-thiago-2026-12-24.json`, incluindo a composição na
-  tela); o JSON novo trazia as ferramentas resetadas e só a
-  concha foi aplicada. Profundidade real dentro do viewmodel
-  (clearDepth uma vez por quadro): o punho cobre o trecho do
-  cabo que ele segura e a parte interna dos dedos não aparece —
-  sem depth, a ferramenta desenhava por cima da mão inteira.
-  Golpe contido: amplitude do conjunto reduzida para não jogar
-  o braço nem mostrar o verso do antebraço. Repouso em
-  knife_idle, golpe em knife_hit_01. Se o GLB falhar, a mão
-  procedural de `handview.ts` assume — nunca mão invisível.
-  Closes em `preview-mao/v18-*.png` (página `preview-mao/v18.html`).
+  mão. O golpe de cada ferramenta anima gradualmente da
+  **posição inicial à final configurada pelo Thiago no editor**
+  (ferramenta, mão, dedos, cotovelo e ombro — levantar/abrir/
+  girar) e volta, no tempo do golpe atual (ferramenta pesada,
+  golpe mais lento); não "corrigir" os números dele. Picareta
+  reforçada, martelo e martelo maciço, que ele não fez, foram
+  completados por Muse no mesmo padrão (mais pesada = golpe
+  mais amplo/comprometido). Repouso é o knife_idle congelado no
+  meio do clipe — a mesma base do editor — e todos os deltas são
+  absolutos sobre a base capturada (mão, dedos, ombro, cotovelo):
+  nada gira sozinho e não há clipe genérico de golpe por baixo.
+  O conjunto não gira/desloca por fora com o braço importado
+  (deformaria a final dele); o balanço de andar continua sobre a
+  inicial. Em retrato, o conjunto desce um pouco e puxa para a
+  esquerda conforme o golpe avança, para o corte do ombro ficar
+  fora do quadro. A concha segue o ajuste dele
+  (`concha-thiago-2026-12-24-v2.json` + composição na tela com
+  braço esticado, sem delta de braço). Profundidade real dentro
+  do viewmodel (clearDepth uma vez por quadro): o punho cobre o
+  trecho do cabo que ele segura e a parte interna dos dedos não
+  aparece — sem depth, a ferramenta desenhava por cima da mão
+  inteira. Se o GLB falhar, a mão procedural de `handview.ts`
+  assume — nunca mão invisível. Closes inicial/meio/final em
+  `preview-mao/v22-*.png` (página `preview-mao/v22.html`); o
+  editor em `editor-encaixe/index.html` parte desses valores.

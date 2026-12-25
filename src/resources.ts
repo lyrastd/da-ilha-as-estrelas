@@ -2593,15 +2593,27 @@ export class ResourceSystem {
     const bobY = Math.sin(this.bobPhase * 2) * 0.014 * this.bobAmount;
     const bobX = Math.cos(this.bobPhase) * 0.01 * this.bobAmount;
     let swing = 0;
-    if (this.swingT < this.prevSwingT) this.armView?.swing();
+    // Golpe da ferramenta grande é mais lento (peso): a mesma
+    // duração vale para a interpolação inicial→final do braço
+    // importado e para o gesto do conjunto na mão procedural.
+    const swingSpeed = 3.4 * toolSwingFactor(this.equipped()?.kind ?? 'adaga');
+    if (this.swingT < this.prevSwingT) this.armView?.swing(1 / swingSpeed);
     this.prevSwingT = this.swingT;
     this.armView?.update(dt);
     if (this.swingT < 1) {
-      // Golpe da ferramenta grande é mais lento (peso).
-      const swingSpeed = 3.4 * toolSwingFactor(this.equipped()?.kind ?? 'adaga');
       this.swingT = Math.min(1, this.swingT + dt * swingSpeed);
       swing = Math.sin(this.swingT * Math.PI);
     }
+    // Com o braço importado, o golpe é SÓ a interpolação
+    // inicial→final que o Thiago configurou (ferramenta, mão,
+    // dedos, cotovelo e ombro): girar/deslocar o conjunto por
+    // fora deformaria a posição final dele e poderia mostrar o
+    // buraco do ombro. O balanço de andar continua sobre a
+    // inicial. Sem o braço (fallback procedural), o conjunto
+    // faz o gesto como antes.
+    const importedTool = !!this.armView?.ready
+      && !this.shellEquipped && !this.shellAnim;
+    const groupSwing = importedTool ? 0 : swing;
     // Encher/beber com a concha: a mão mergulha a concha na água
     // ou a leva à boca aproximando do centro, e volta. Beber não
     // gira o conjunto: girar jogava o braço importado na câmera e
@@ -2621,28 +2633,29 @@ export class ResourceSystem {
       }
     }
     this.handGroup.position.set(
-      this.handBase.x + bobX - swing * 0.03 - shellSip * this.handBase.x * 0.72,
-      this.handBase.y + bobY + swing * 0.035 - shellDip * 0.16 + shellSip * 0.1,
-      this.handBase.z - swing * 0.07 - shellDip * 0.1 + shellSip * 0.25,
+      this.handBase.x + bobX - groupSwing * 0.03 - shellSip * this.handBase.x * 0.72,
+      this.handBase.y + bobY + groupSwing * 0.035 - shellDip * 0.16 + shellSip * 0.1,
+      this.handBase.z - groupSwing * 0.07 - shellDip * 0.1 + shellSip * 0.25,
     );
     // Aperto da empunhadura: no golpe (e ao levar a concha à boca)
     // a mão fecha de leve ao redor do cabo — escala sutil, sem
     // deformar a ferramenta a ponto de ler como erro.
-    const squeeze = Math.max(swing, shellSip * 0.7);
+    const squeeze = Math.max(groupSwing, shellSip * 0.7);
     this.handGroup.scale.set(
       this.handScale * (1 + squeeze * 0.035),
       this.handScale * (1 - squeeze * 0.02),
       this.handScale * (1 + squeeze * 0.035),
     );
-    // Golpe contido: a amplitude antiga somada ao knife_hit jogava
-    // o braço e mostrava a parte de trás/corte do antebraço
-    // (observação do Thiago). O gesto vem da animação do modelo;
-    // o conjunto só acompanha de leve.
+    // Golpe contido no fallback procedural: a amplitude antiga
+    // jogava o braço e mostrava a parte de trás/corte do
+    // antebraço (observação do Thiago). Com o braço importado,
+    // groupSwing é 0 e quem se move é a pose inicial→final dele;
+    // aqui restam a inclinação da composição e o balanço de andar.
     this.handGroup.rotation.set(
-      0.18 - swing * 0.32 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
+      0.18 - groupSwing * 0.32 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
         + shellDip * 0.55 - shellSip * 0.05,
-      -0.22 - swing * 0.1 + shellSip * 0.18,
-      this.handTiltZ - swing * 0.16 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
+      -0.22 - groupSwing * 0.1 + shellSip * 0.18,
+      this.handTiltZ - groupSwing * 0.16 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
         - shellSip * this.handTiltZ * 0.7,
     );
 
