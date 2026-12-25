@@ -945,14 +945,15 @@ export function diggableSoil(height: number, slope: number): boolean {
 // --- Perfil do subsolo ------------------------------------------------------
 
 export type SoilMaterial =
-  | 'areia' | 'terra' | 'terra_dura' | 'cascalho' | 'pedra' | 'rocha';
+  | 'areia' | 'terra' | 'terra_dura' | 'cascalho' | 'pedra' | 'rocha'
+  | 'raiz';
 
 export interface SoilLayer {
   material: SoilMaterial;
   /** Nome legível no prompt/parede (areia, terra dura, pedra…). */
   label: string;
   /** Ferramenta que remove esta fatia. */
-  tool: 'pa' | 'picareta';
+  tool: 'pa' | 'picareta' | 'machado';
   /** 1 (solto) .. 5 (rocha) — ritmo, desgaste e golpes. */
   hardness: number;
   /** Golpes da ferramenta certa para tirar a fatia. */
@@ -968,7 +969,130 @@ const SOIL_STYLE: Record<SoilMaterial, Omit<SoilLayer, 'material' | 'hits'>> = {
   cascalho: { label: 'cascalho', tool: 'picareta', hardness: 3, color: 0x8d7c62 },
   pedra: { label: 'pedra', tool: 'picareta', hardness: 4, color: 0x6f6c64 },
   rocha: { label: 'rocha', tool: 'picareta', hardness: 5, color: 0x504d47 },
+  raiz: { label: 'raiz da árvore', tool: 'machado', hardness: 5, color: 0x5d4126 },
 };
+
+/** Camada de raiz exposta no entorno do tronco (v13). */
+export function rootSoilLayer(): SoilLayer {
+  return { material: 'raiz', ...SOIL_STYLE.raiz, hits: 4 };
+}
+
+/** Árvore/toco com base de raiz que a escavação precisa respeitar. */
+export interface RootObstacle {
+  x: number;
+  z: number;
+  /** Raio do tronco (m). */
+  trunkRadius: number;
+  /** Árvore viva: raiz externa resiste; toco morto, só a base fica. */
+  live: boolean;
+}
+
+/** Raio da coroa da raiz na superfície: solo que mantém a árvore em pé. */
+export function rootBaseRadius(trunkRadius: number): number {
+  return Math.max(0.34, trunkRadius * 1.45);
+}
+
+/**
+ * Cone de raiz (correção do Thiago): o limite de escavação NÃO
+ * desce retinho na vertical junto ao tronco. Ele ABRE conforme
+ * desce — a base protegida alarga com a profundidade até um
+ * raio máximo e só a partir daí a parede pode descer vertical,
+ * encostada nesse raio máximo. É o perfil de uma raiz de
+ * verdade: coroa estreita em cima, prato de raízes abrindo
+ * para baixo e para fora.
+ */
+/** Quanto o raio protegido abre por metro de profundidade. */
+export const ROOT_CONE_SLOPE = 0.62;
+/** Faixa de raízes laterais cortáveis logo fora do cone (m). */
+export const ROOT_BAND = 0.34;
+
+/** Raio máximo do cone: daí para baixo a parede desce vertical. */
+export function rootConeMaxRadius(trunkRadius: number): number {
+  return rootBaseRadius(trunkRadius) * 2.15;
+}
+
+/** Profundidade em que o cone atinge o raio máximo (m). */
+export function rootConeMaxDepth(trunkRadius: number): number {
+  return (rootConeMaxRadius(trunkRadius) - rootBaseRadius(trunkRadius))
+    / ROOT_CONE_SLOPE;
+}
+
+/** Raio protegido do cone numa profundidade abaixo da superfície. */
+export function rootConeRadiusAtDepth(
+  trunkRadius: number,
+  depth: number,
+): number {
+  return Math.min(
+    rootConeMaxRadius(trunkRadius),
+    rootBaseRadius(trunkRadius) + ROOT_CONE_SLOPE * Math.max(0, depth),
+  );
+}
+
+/**
+ * Maior depressão permitida a uma distância do tronco: dentro
+ * da coroa, zero; na rampa do cone, a profundidade cresce com
+ * a distância; além do raio máximo, sem limite (parede
+ * vertical). É a inversa do cone — o pedestal que sobra ao
+ * cavar o entorno tem exatamente esse perfil inclinado.
+ */
+export function rootAllowedDepression(
+  trunkRadius: number,
+  dist: number,
+): number {
+  const base = rootBaseRadius(trunkRadius);
+  if (dist <= base) return 0;
+  const max = rootConeMaxRadius(trunkRadius);
+  if (dist >= max) return Number.POSITIVE_INFINITY;
+  return (dist - base) / ROOT_CONE_SLOPE;
+}
+
+/** Raio do entorno com raízes laterais resistentes (cone + faixa). */
+export function rootZoneRadius(trunkRadius: number): number {
+  return rootConeMaxRadius(trunkRadius) + ROOT_BAND;
+}
+
+/** Profundidade das raízes laterais abaixo do ombro do cone (m). */
+export const ROOT_ZONE_DEPTH = 0.25;
+
+/**
+ * O que a escavação encontra numa célula perto de tronco:
+ * 'base' = cone de raiz sob o tronco, solo que não se tira
+ * (é o apoio da árvore — cavar é só no entorno, seguindo o
+ * cone que abre com a profundidade); 'raiz' = raiz lateral
+ * exposta na parede do cone, dura, cortável com machado;
+ * null = solo comum. A fatia conta pelo FUNDO dela: tirar a
+ * fatia não pode morder o cone na profundidade que ela abre.
+ * Abaixo do ombro do cone (raio máximo), a célula encostada
+ * no raio máximo continua base — a parede desce vertical ali.
+ */
+export function rootZoneAtCell(
+  cx: number,
+  cz: number,
+  level: number,
+  roots: readonly RootObstacle[],
+): 'base' | 'raiz' | null {
+  const minX = cx * HOLE_CELL;
+  const minZ = cz * HOLE_CELL;
+  const maxX = minX + HOLE_CELL;
+  const maxZ = minZ + HOLE_CELL;
+  const depthTop = level * HOLE_STEP;
+  const depthBottom = (level + 1) * HOLE_STEP;
+  let inRootZone = false;
+  for (const root of roots) {
+    const nearX = clamp(root.x, minX, maxX);
+    const nearZ = clamp(root.z, minZ, maxZ);
+    const dist = Math.hypot(root.x - nearX, root.z - nearZ);
+    if (dist <= rootConeRadiusAtDepth(root.trunkRadius, depthBottom)) {
+      return 'base';
+    }
+    if (root.live
+      && depthTop < rootConeMaxDepth(root.trunkRadius) + ROOT_ZONE_DEPTH
+      && dist <= rootConeRadiusAtDepth(root.trunkRadius, depthTop) + ROOT_BAND) {
+      inRootZone = true;
+    }
+  }
+  return inRootZone ? 'raiz' : null;
+}
 
 /**
  * Camada do subsolo num ponto e profundidade (m abaixo da
@@ -1041,9 +1165,10 @@ export interface ExcavationHit {
 
 /**
  * Um golpe de escavação: pá tira areia/terra, picareta tira
- * cascalho/pedra/rocha — revezar é a regra do material, não
- * preferência. Ferramenta errada não progride (pá raspando
- * pedra, picareta furando terra sem tirar) e desgasta à toa.
+ * cascalho/pedra/rocha, machado corta raiz exposta — revezar
+ * é a regra do material, não preferência. Ferramenta errada
+ * não progride (pá raspando pedra, picareta furando terra
+ * sem tirar, pá enroscando na raiz) e desgasta à toa.
  */
 export function excavationHit(
   layer: SoilLayer,
@@ -1051,8 +1176,12 @@ export function excavationHit(
   quality = 0,
 ): ExcavationHit {
   const isPick = toolKind === 'picareta' || toolKind === 'picareta_reforcada';
-  const effective = layer.tool === 'picareta' ? isPick : toolKind === 'pa';
-  const strong = toolKind === 'picareta_reforcada' ? 1 : 0;
+  const isAxe = toolKind === 'machado' || toolKind === 'machado_grande';
+  const effective = layer.tool === 'picareta' ? isPick
+    : layer.tool === 'machado' ? isAxe
+    : toolKind === 'pa';
+  const strong = toolKind === 'picareta_reforcada'
+    || toolKind === 'machado_grande' ? 1 : 0;
   const hitsNeeded = Math.max(
     1, layer.hits - strong - (quality >= 2 ? 1 : 0),
   );
@@ -1061,7 +1190,7 @@ export function excavationHit(
     hitsNeeded,
     wear: effective
       ? 0.014 + layer.hardness * 0.007
-      : layer.tool === 'picareta' ? 0.035 : 0.012,
+      : layer.tool === 'pa' ? 0.012 : 0.035,
     cooldown: 0.3 + layer.hardness * 0.09,
   };
 }

@@ -4,6 +4,7 @@ import { coastMetrics } from './density';
 import { terrainHeight, terrainSlope, type CircleCollider } from './island';
 import { drawBookSpot, type BookSpot, type ItemId, type ToolKind } from './items';
 import { makeRng } from './noise';
+import { footprintSamples, rotatedPoint } from './support';
 
 /**
  * Camada 3 — pontos de exploração low poly procedural:
@@ -171,9 +172,23 @@ export interface Interactable {
   action: () => void;
 }
 
+/** Pose da cabana sem apoio: inclinada em pé ou desabada (v13). */
+export interface CabinCollapseState {
+  collapsed: boolean;
+  /** Direção mundial da queda/inclinação. */
+  dirX: number;
+  dirZ: number;
+  /** Quanto o piso desceu (m) e inclinação local (rad). */
+  drop: number;
+  tiltX: number;
+  tiltZ: number;
+}
+
 export interface ExplorationState {
   bookTaken: boolean;
   pagesTaken: BookSpot[];
+  /** Desabamento/inclinação da cabana por escavação sob a base. */
+  cabinCollapse?: CabinCollapseState | null;
   /** Resto de cada componente do naufrágio (finito, não renasce). */
   wreckComponents: Record<WreckComponentId, number>;
   /** Resto de cada componente da cabana (finito, não renasce). */
@@ -308,7 +323,18 @@ export class Exploration {
   private wreckRotY = 0;
   /** Cabana: grupo, peças por componente e limiar de cada peça. */
   private cabinGroup = new THREE.Group();
+  /** Quintal (cerca + fogueira-ruína): não tomba junto com a casa. */
+  private cabinYardGroup = new THREE.Group();
   private cabinRoofGroup = new THREE.Group();
+  /** Pose atual/alvo da cabana (inclinação e queda do piso). */
+  private cabinPose = { drop: 0, tiltX: 0, tiltZ: 0 };
+  private cabinPoseTarget = { drop: 0, tiltX: 0, tiltZ: 0 };
+  private cabinBaseFloorY = 0;
+  private cabinInteractables: Array<{
+    item: Interactable; local: [number, number, number];
+  }> = [];
+  /** Chão escavado (ligado pelos recursos) p/ livro nos escombros. */
+  private groundProvider: ((x: number, z: number) => number) | null = null;
   private cabinComponentGroups = new Map<CabinComponentId, THREE.Group>();
   private cabinPieces: Array<{ id: CabinComponentId; obj: THREE.Object3D; threshold: number }> = [];
   /** Altura do piso da cabana (mundo) e rotação dela. */
@@ -609,8 +635,13 @@ export class Exploration {
       }
     }
     this.cabinFloorY = groundMax + 0.22;
+    this.cabinBaseFloorY = this.cabinFloorY;
     g.position.set(spot.x, this.cabinFloorY, spot.z);
+    g.rotation.order = 'YXZ';
     g.rotation.y = rotY;
+    this.cabinYardGroup.position.set(spot.x, this.cabinFloorY, spot.z);
+    this.cabinYardGroup.rotation.y = rotY;
+    this.group.add(this.cabinYardGroup);
 
     const comp = (id: CabinComponentId, parent: THREE.Group = g): THREE.Group => {
       const group = new THREE.Group();
@@ -744,7 +775,7 @@ export class Exploration {
 
     // Cerca caída na frente (extraível) e fogueira apagada (ruína
     // que fica mesmo se a estrutura acabar).
-    const cerca = comp('cerca');
+    const cerca = comp('cerca', this.cabinYardGroup);
     for (let i = 0; i < 4; i++) {
       const lx = -3.6 + i * 0.85; // ao lado da porta, sem bloquear a entrada
       const lz = D / 2 + 1.7;
@@ -761,23 +792,110 @@ export class Exploration {
       const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.17, 0), MATS.rock);
       stone.position.set(1.7 + Math.cos(a) * 0.55, fireBaseY + 0.1, D / 2 + 1.9 + Math.sin(a) * 0.55);
       stone.castShadow = true;
-      g.add(stone);
+      this.cabinYardGroup.add(stone);
     }
-    cyl(g, MATS.dark, 0.4, 0.45, 0.12, 1.7, fireBaseY + 0.06, D / 2 + 1.9, 0, 0, 0, 9);
+    cyl(this.cabinYardGroup, MATS.dark, 0.4, 0.45, 0.12, 1.7, fireBaseY + 0.06, D / 2 + 1.9, 0, 0, 0, 9);
 
     this.group.add(g);
   }
 
-  /** Local (cabana) -> mundo, com a rotação da cabana. */
+  /** Local (cabana) -> mundo, com rotação e pose (inclinação/queda). */
   private cabinToWorld(lx: number, ly: number, lz: number): THREE.Vector3 {
     const spot = this.spots.cabana;
+    const v = new THREE.Vector3(lx, ly, lz).applyEuler(new THREE.Euler(
+      this.cabinPose.tiltX, this.cabinRotY, this.cabinPose.tiltZ, 'YXZ',
+    ));
+    return new THREE.Vector3(
+      spot.x + v.x, this.cabinFloorY + v.y, spot.z + v.z,
+    );
+  }
+
+  /** Local -> mundo sem pose (quintal e pegada original da base). */
+  private cabinBaseToWorldXZ(lx: number, lz: number): { x: number; z: number } {
+    const spot = this.spots.cabana;
+    return rotatedPoint(spot.x, spot.z, lx, lz, this.cabinRotY);
+  }
+
+  /** Liga o chão escavado para o livro pousar nos escombros. */
+  attachGroundProvider(fn: (x: number, z: number) => number): void {
+    this.groundProvider = fn;
+    this.refresh();
+  }
+
+  get cabinCollapsed(): boolean {
+    return this.state.cabinCollapse?.collapsed === true;
+  }
+
+  /**
+   * Pontos de apoio da cabana: as seis estacas (pontas) e a
+   * pegada amostrada (base). Cavar embaixo de uma parede é
+   * permitido — quem decide é o apoio restante da estrutura
+   * inteira (regra do Thiago), avaliado pelos recursos.
+   */
+  cabinSupportPoints(): {
+    tips: Array<{ x: number; z: number }>;
+    base: Array<{ x: number; z: number }>;
+    center: { x: number; z: number };
+    rot: number;
+  } {
+    const spot = this.spots.cabana;
+    const tips = ([[-2.0, -1.55], [2.0, -1.55], [-2.0, 1.55],
+      [2.0, 1.55], [0, -1.55], [0, 1.55]] as const)
+      .map(([lx, lz]) => this.cabinBaseToWorldXZ(lx, lz));
+    return {
+      tips,
+      base: footprintSamples(
+        spot.x, spot.z, CABIN.width / 2, CABIN.depth / 2, this.cabinRotY, 6,
+      ),
+      center: { x: spot.x, z: spot.z },
+      rot: this.cabinRotY,
+    };
+  }
+
+  /** Inclinação local para tombar na direção mundial dada. */
+  cabinTiltForDirection(
+    dirX: number, dirZ: number, amount: number,
+  ): { tiltX: number; tiltZ: number } {
     const cos = Math.cos(this.cabinRotY);
     const sin = Math.sin(this.cabinRotY);
-    return new THREE.Vector3(
-      spot.x + lx * cos + lz * sin,
-      this.cabinFloorY + ly,
-      spot.z - lx * sin + lz * cos,
+    const lx = dirX * cos - dirZ * sin;
+    const lz = dirX * sin + dirZ * cos;
+    return { tiltX: lz * amount, tiltZ: -lx * amount };
+  }
+
+  /** Define a pose alvo (em pé inclinada ou desabada) e anima até ela. */
+  setCabinPose(
+    drop: number, tiltX: number, tiltZ: number, instant = false,
+  ): void {
+    this.cabinPoseTarget = { drop, tiltX, tiltZ };
+    if (instant) {
+      this.cabinPose = { ...this.cabinPoseTarget };
+      this.applyCabinPose();
+    }
+  }
+
+  private applyCabinPose(): void {
+    const spot = this.spots.cabana;
+    this.cabinFloorY = this.cabinBaseFloorY - this.cabinPose.drop;
+    this.cabinGroup.position.set(spot.x, this.cabinFloorY, spot.z);
+    this.cabinGroup.rotation.set(
+      this.cabinPose.tiltX, this.cabinRotY, this.cabinPose.tiltZ,
     );
+    this.refresh();
+  }
+
+  /** Anima inclinação/desabamento com movimento legível. */
+  update(dt: number): void {
+    const k = 1 - Math.exp(-dt * 2.4);
+    const before = { ...this.cabinPose };
+    this.cabinPose.drop += (this.cabinPoseTarget.drop - this.cabinPose.drop) * k;
+    this.cabinPose.tiltX += (this.cabinPoseTarget.tiltX - this.cabinPose.tiltX) * k;
+    this.cabinPose.tiltZ += (this.cabinPoseTarget.tiltZ - this.cabinPose.tiltZ) * k;
+    if (Math.abs(this.cabinPose.drop - before.drop) > 0.0004
+      || Math.abs(this.cabinPose.tiltX - before.tiltX) > 0.0004
+      || Math.abs(this.cabinPose.tiltZ - before.tiltZ) > 0.0004) {
+      this.applyCabinPose();
+    }
   }
 
   /** Mundo -> local da cabana (x/z). */
@@ -838,6 +956,13 @@ export class Exploration {
   cabinPlatformHeightAt(x: number, z: number, feetY: number): number | null {
     if (this.cabinGone) return null;
     const { lx, lz } = this.cabinToLocal(x, z);
+    if (this.cabinCollapsed) {
+      // Escombros baixos: dá para subir e atravessar, sem prender.
+      const top = this.cabinFloorY + 0.38;
+      return Math.abs(lx) <= CABIN.width / 2 + 0.3
+        && Math.abs(lz) <= CABIN.depth / 2 + 0.3 && top <= feetY + 0.68
+        ? top : null;
+    }
     const floorY = this.cabinFloorY;
     const candidates: number[] = [];
     const piso = this.cabinRemaining('piso');
@@ -872,12 +997,25 @@ export class Exploration {
    * dentro (a porta e as fileiras removidas sempre dão saída).
    */
   cabinColliders(): CircleCollider[] {
-    if (this.cabinGone) return [];
     const out: CircleCollider[] = [];
     const push = (lx: number, lz: number, radius: number, topY: number): void => {
       const w = this.cabinToWorld(lx, 0, lz);
       out.push({ x: w.x, z: w.z, radius, topY });
     };
+    const pushYard = (lx: number, lz: number, radius: number, topY: number): void => {
+      const w = this.cabinBaseToWorldXZ(lx, lz);
+      out.push({ x: w.x, z: w.z, radius, topY });
+    };
+    if (this.cabinCollapsed && !this.cabinGone) {
+      // Escombros: pilha baixa e atravessável pulando, com os
+      // componentes ainda coletáveis nela — sem parede invisível
+      // alta prendendo o jogador dentro.
+      for (let lx = -1.8; lx <= 1.81; lx += 0.9) {
+        for (let lz = -1.35; lz <= 1.36; lz += 0.9) {
+          push(lx, lz, 0.52, this.cabinFloorY + 0.55);
+        }
+      }
+    } else if (!this.cabinGone) {
     const wallTop = (rowsLeft: number): number => this.cabinFloorY + 0.2 + rowsLeft * 0.36;
     // Círculos densos e finos ao longo das toras: parede colide na
     // espessura da tora, sem "barriga" invisível entre colisores.
@@ -899,10 +1037,11 @@ export class Exploration {
     if (this.cabinRemaining('mesa') > 0) {
       push(-0.9, -0.9, 0.62, this.cabinFloorY + 0.8);
     }
+    }
     if (this.cabinRemaining('cerca') > 0) {
       for (let i = 0; i < 4; i++) {
         if (this.cabinRemaining('cerca') > i) {
-          push(-3.6 + i * 0.85, CABIN.depth / 2 + 1.7, 0.24, this.cabinFloorY + 0.55);
+          pushYard(-3.6 + i * 0.85, CABIN.depth / 2 + 1.7, 0.24, this.cabinBaseFloorY + 0.55);
         }
       }
     }
@@ -1009,11 +1148,17 @@ export class Exploration {
       // extraída, desce para o piso/chão — nunca some com a
       // estrutura: continua coletável durante a demolição.
       const w = this.cabinToWorld(-0.9, 0, -0.9);
+      if (this.cabinCollapsed) {
+        const ground = this.groundProvider
+          ? this.groundProvider(w.x, w.z) : terrainHeight(w.x, w.z);
+        return new THREE.Vector3(w.x, ground + 0.42, w.z);
+      }
       const y = this.cabinRemaining('mesa') > 0
-        ? this.cabinFloorY + 0.9
+        ? this.cabinToWorld(-0.9, 0.9, -0.9).y
         : this.cabinRemaining('piso') > 0
-          ? this.cabinFloorY + 0.16
-          : terrainHeight(w.x, w.z) + 0.16;
+          ? this.cabinToWorld(-0.9, 0.16, -0.9).y
+          : (this.groundProvider
+            ? this.groundProvider(w.x, w.z) : terrainHeight(w.x, w.z)) + 0.16;
       return new THREE.Vector3(w.x, y, w.z);
     }
     // Na boca da caverna, ao lado dos ossos.
@@ -1088,6 +1233,10 @@ export class Exploration {
     // interior em vez de flutuar. Estrutura toda extraída some
     // (a fogueira apagada fica como ruína no chão).
     this.cabinGroup.visible = !this.cabinGone;
+    this.cabinYardGroup.visible = true;
+    for (const { item, local } of this.cabinInteractables) {
+      item.position.copy(this.cabinToWorld(...local));
+    }
     for (const spec of CABIN_COMPONENTS) {
       const group = this.cabinComponentGroups.get(spec.id);
       if (group) group.visible = this.cabinRemaining(spec.id) > 0;
@@ -1126,9 +1275,10 @@ export class Exploration {
         action: () => this.onCollectWreck?.(spec.id),
       });
     }
+    this.cabinInteractables = [];
     for (const spec of CABIN_COMPONENTS) {
       spec.aimPoints.forEach((local, i) => {
-        list.push({
+        const item: Interactable = {
           id: `cabana-${spec.id}-${i}`,
           label: `${spec.label} — precisa de ${spec.toolLabel}`,
           labelFor: (tool) => (tool && spec.tools.includes(tool)
@@ -1138,7 +1288,9 @@ export class Exploration {
           aimRadius: spec.aimRadius,
           available: () => this.cabinRemaining(spec.id) > 0,
           action: () => this.onCollectCabin?.(spec.id),
-        });
+        };
+        this.cabinInteractables.push({ item, local });
+        list.push(item);
       });
     }
     const bookItem: Interactable = {

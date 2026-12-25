@@ -34,6 +34,11 @@ import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
 import {
+  collapseDirection, evaluateStructureSupport, footprintSamples,
+  looseBodyAt, pointSupported, rotatedPoint, stepLooseBody,
+  type LooseBody, type LooseBodyOptions, type SupportPoint,
+} from './support';
+import {
   advanceRoast, flipRoast, heatRate, meatColorHex, newRoast,
   normalizeRoast, roastProgress, roastStage, ROAST_TIMES,
   type RoastState,
@@ -152,6 +157,15 @@ interface ResourceItem {
   portionPresent?: boolean[];
   /** Epoch ms em que cada porção ausente pode renascer (só fruta/fibra). */
   portionRespawnAt?: number[];
+  /** Ponto original de nascimento (renascimento volta para cá). */
+  originX: number;
+  originY: number;
+  originZ: number;
+  /** Corpo solto: sem apoio, cai/tomba/rola até pousar (v13). */
+  body: LooseBody;
+  falling: boolean;
+  /** Conchas espalhadas depois da queda (0 = conjunto original). */
+  shellSpread?: number;
 }
 
 /** Estrutura colocável no chão (fogueira/abrigo/mesa e variações). */
@@ -169,6 +183,14 @@ export interface PlacedStructure {
   tripe?: { meat: RoastState | null };
   /** Integridade da estrutura (abrigo reforçado = 2, simples = 1). */
   integrity?: number;
+  /** Desabou por falta de base (v13): vira escombro coletável. */
+  collapsed?: boolean;
+  collapseDirX?: number;
+  collapseDirZ?: number;
+  /** Pose atual: quanto desceu e inclinação local (persiste). */
+  drop?: number;
+  tiltX?: number;
+  tiltZ?: number;
 }
 const PLACED_KINDS: PlacedKind[] = ['fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa'];
 function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
@@ -198,6 +220,11 @@ interface SaveData {
   wreck?: Record<WreckResource, number>;
   wreckComponents?: Partial<Record<WreckComponentId, number>>;
   cabinComponents?: Partial<Record<CabinComponentId, number>>;
+  cabinCollapse?: import('./exploration').CabinCollapseState | null;
+  /** Fontes/itens que caíram e pousaram fora do ponto original. */
+  displaced?: Record<string, {
+    x: number; y: number; z: number; tiltX: number; tiltZ: number;
+  }>;
   placed?: PlacedStructure[];
   /** Carne espetada no espeto (v11), com o assado por lados. */
   skewerMeat?: { toolId: string; roast: RoastState } | null;
@@ -578,6 +605,16 @@ export class ResourceSystem {
   private backpackTab: 'recursos' | 'ferramentas' | 'construir' | 'diario' = 'recursos';
   private fusionMsg = '';
   private placed: PlacedStructure[] = [];
+  /** Grupo visual e animação de pose de cada estrutura colocada. */
+  private placedGroups = new Map<PlacedStructure, THREE.Group>();
+  private placedPoseTarget = new Map<PlacedStructure, {
+    drop: number; tiltX: number; tiltZ: number;
+  }>();
+  /** Escombro de mesa/abrigo desabado mirado (coletável). */
+  private aimedRubble: PlacedStructure | null = null;
+  /** Último centro escavado/aterrado (varredura de apoio). */
+  private excavationCenter: { x: number; z: number } | null = null;
+  private currentPlayerPos: THREE.Vector3 | null = null;
   /** Próximo golpe permitido (ferramenta grande é pesada/lenta). */
   private nextSwingAt = 0;
   private placedGroup = new THREE.Group();
@@ -617,7 +654,7 @@ export class ResourceSystem {
   private bookView = new BookView();
   private bookPage = 0;
   /** Zonas de resistência dos arbustos/tufos (atravessar desacelera). */
-  private brushZones: Array<SlowZone & { y: number }> = [];
+  private brushZones: Array<SlowZone & { y: number; id: string }> = [];
   /** Arbustos/tufos balançando porque o jogador está dentro. */
   private activeBrush = new Set<string>();
   private lastSpeed = 0;
@@ -671,6 +708,7 @@ export class ResourceSystem {
     this.brushZones = this.items
       .filter((i) => brushSpec[i.type] !== undefined)
       .map((i) => ({
+        id: i.id,
         x: i.x,
         y: i.y,
         z: i.z,
@@ -690,6 +728,7 @@ export class ResourceSystem {
         }
       },
       save: () => this.save(),
+      excavationChanged: (x, z) => this.onExcavationChanged(x, z),
     });
     // Bicho não atravessa tronco/pedra/estrutura e sente o
     // arbusto: colisores reais da vegetação + dinâmicos do
@@ -698,13 +737,31 @@ export class ResourceSystem {
       vegetation.colliders,
       this.brushZones,
       () => this.dynamicColliders(),
+      // Bases de raiz: árvore viva resiste no entorno; toco
+      // morto mantém só o cone da base.
+      () => vegetation.treeSpots.map((tree, index) => ({
+        x: tree.x,
+        z: tree.z,
+        trunkRadius: 0.28 * tree.scale,
+        live: !(this.treeState.get(index)?.felledUntil ?? 0)
+          || (this.treeState.get(index)?.felledUntil ?? 0) <= Date.now(),
+      })),
     );
+    this.exploration.attachGroundProvider((x, z) => this.groundHeightAt(x, z));
     this.group.add(this.wildlife.group);
     this.loadSave();
     // Save antigo ganhou a população redistribuída: grava a
     // versão nova para a migração acontecer uma vez só, com
     // inventário/construções/livro/buracos já carregados.
     if (this.wildlife.populationMigrated) this.save();
+    // Save com buracos: vegetação/objetos assentam onde o solo
+    // sumiu e estruturas conferem o apoio restante já na entrada.
+    this.vegetation.settleExcavation(
+      (x, z) => this.groundHeightAt(x, z),
+      (x, z) => this.wildlife.depressionAt(x, z),
+    );
+    this.settleItemsOnLoad();
+    this.evaluateAllSupports(true);
     for (const item of this.items) this.refreshInstance(item);
     this.exploration.refresh();
     this.rebuildPlaced();
@@ -834,15 +891,20 @@ export class ResourceSystem {
       if (Math.hypot(x - rock.x, z - rock.z) <= radius) candidates.push(top);
     });
     for (const pl of this.placed) {
-      if (pl.kind !== 'mesa') continue;
+      if (pl.kind !== 'mesa' && !(pl.collapsed
+        && (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'))) continue;
       const dx = x - pl.x;
       const dz = z - pl.z;
       const cos = Math.cos(pl.rot);
       const sin = Math.sin(pl.rot);
       const lx = dx * cos - dz * sin;
       const lz = dx * sin + dz * cos;
-      const top = pl.y + 0.84;
-      if (Math.abs(lx) <= 0.95 && Math.abs(lz) <= 0.55 && top <= feetY + 0.68) {
+      // Mesa em pé é plataforma de trabalho; desabada, escombro
+      // baixo que dá para subir/atravessar sem prender.
+      const top = pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.38 : pl.y + 0.84;
+      const halfX = pl.kind === 'mesa' ? 0.95 : 1.7;
+      const halfZ = pl.kind === 'mesa' ? 0.55 : 1.3;
+      if (Math.abs(lx) <= halfX && Math.abs(lz) <= halfZ && top <= feetY + 0.68) {
         candidates.push(top);
       }
     }
@@ -853,10 +915,25 @@ export class ResourceSystem {
   dynamicColliders(): CircleCollider[] {
     const out = this.exploration.dynamicColliders();
     for (const pl of this.placed) {
-      if (pl.kind === 'mesa') out.push({ x: pl.x, z: pl.z, radius: 0.8, topY: pl.y + 0.8 });
+      if (pl.kind === 'mesa') {
+        out.push({
+          x: pl.x, z: pl.z, radius: 0.8,
+          topY: pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.5 : pl.y + 0.8,
+        });
+      }
+      if (pl.collapsed && (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado')) {
+        out.push({
+          x: pl.x, z: pl.z, radius: 1.25,
+          topY: pl.y - (pl.drop ?? 0) + 0.55,
+        });
+      }
       // Círculo de pedras é sólido: jogador e bicho contornam.
       if (isCampfireKind(pl.kind)) {
-        out.push({ x: pl.x, z: pl.z, radius: campfireRadius(pl.kind) * 0.82, topY: pl.y + 0.42 });
+        out.push({
+          x: pl.x, z: pl.z,
+          radius: campfireRadius(pl.kind) * 0.82,
+          topY: pl.y - (pl.drop ?? 0) + 0.42,
+        });
       }
     }
     return out;
@@ -874,9 +951,531 @@ export class ResourceSystem {
 
   /** Perto de uma mesa de trabalho colocada (libera o complexo). */
   private nearWorkbench(): boolean {
-    return this.placed.some((pl) => pl.kind === 'mesa'
+    return this.placed.some((pl) => pl.kind === 'mesa' && !pl.collapsed
       && Math.hypot(pl.x - this.lastPlayerPos.x, pl.z - this.lastPlayerPos.z) <= 3.2
       && Math.abs(this.lastPlayerPos.y - (pl.y + CONFIG.player.eyeHeight)) < 2.5);
+  }
+
+
+  // --- Apoio, queda e desabamento (v13) -----------------------------------
+  // Cavar embaixo de parede/objeto é permitido: quem decide é o
+  // apoio restante. Objeto pequeno sem apoio cai solto; casa/
+  // barraca fica em pé com duas ou mais pontas sobre o solo OU
+  // metade da base sobre o solo, em qualquer orientação; sem
+  // isso desaba em escombros coletáveis, sem sumir do nada.
+
+  private itemLooseOptions(item: ResourceItem): LooseBodyOptions {
+    switch (item.type) {
+      case 'pedra':
+        return { rollFactor: 0.85, restitution: 0.22, friction: 1.6, restTilt: 1.1 };
+      case 'concha':
+        return { rollFactor: 0.8, restitution: 0.18, friction: 1.8, restTilt: 0.7 };
+      case 'galho':
+      case 'galho_seco':
+        return { rollFactor: 0.55, restitution: 0.15, friction: 2, restTilt: 1.25 };
+      case 'bambu':
+        return { rollFactor: 0.2, restitution: 0, friction: 2.4, restTilt: 0.65 };
+      case 'flor':
+        return { rollFactor: 0.08, restitution: 0, friction: 3, restTilt: 1.0 };
+      default:
+        return { rollFactor: 0.14, restitution: 0, friction: 2.8, restTilt: 0.8 };
+    }
+  }
+
+  private itemRadius(item: ResourceItem): number {
+    const base = item.type === 'fruta' ? 0.72
+      : item.type === 'fruta_dourada' ? 0.62
+      : item.type === 'bambu' ? 0.55
+      : isSource(item.type) ? 0.45
+      : 0.3;
+    return base * item.scale;
+  }
+
+  private syncItemBody(item: ResourceItem): void {
+    item.x = item.body.x;
+    item.y = item.body.y;
+    item.z = item.body.z;
+    const zone = this.brushZones.find((z) => z.id === item.id);
+    if (zone) {
+      zone.x = item.x;
+      zone.y = item.y;
+      zone.z = item.z;
+    }
+    this.refreshInstance(item, this.aimed === item);
+  }
+
+  private itemSupport(item: ResourceItem) {
+    const radius = this.itemRadius(item);
+    const depCenter = this.wildlife.depressionAt(item.body.x, item.body.z);
+    let depMax = depCenter;
+    let unsupported = depCenter > 0.12 ? 1 : 0;
+    let groundMin = this.groundHeightAt(item.body.x, item.body.z);
+    let ux = 0;
+    let uz = 0;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const sx = item.body.x + Math.cos(a) * radius;
+      const sz = item.body.z + Math.sin(a) * radius;
+      const dep = this.wildlife.depressionAt(sx, sz);
+      depMax = Math.max(depMax, dep);
+      groundMin = Math.min(groundMin, this.groundHeightAt(sx, sz));
+      if (dep > 0.12) {
+        unsupported++;
+        ux += Math.cos(a);
+        uz += Math.sin(a);
+      }
+    }
+    return {
+      depCenter, depMax,
+      unsupportedFraction: unsupported / 9,
+      groundCenter: this.groundHeightAt(item.body.x, item.body.z),
+      groundMin,
+      unsupportedDir: { x: ux, z: uz },
+    };
+  }
+
+  /** Fatia escavada/aterrada: objetos e estruturas conferem apoio. */
+  private onExcavationChanged(x: number, z: number): void {
+    this.excavationCenter = { x, z };
+    for (const item of this.items) {
+      if (Math.hypot(item.x - x, item.z - z) > 3.4) continue;
+      const support = this.itemSupport(item);
+      if (support.depMax > 0.12 || item.body.y < support.groundCenter - 0.05) {
+        if (!item.falling) {
+          item.falling = true;
+          item.body.settled = false;
+          const dir = support.unsupportedDir;
+          const len = Math.hypot(dir.x, dir.z);
+          if (len > 0.1 && support.unsupportedFraction < 0.8) {
+            item.body.tiltVx += (dir.z / len) * 1.3;
+            item.body.tiltVz += -(dir.x / len) * 1.3;
+          }
+          if (item.type === 'concha') item.shellSpread = 1;
+        }
+      }
+    }
+    this.evaluateAllSupports(false);
+    this.wildlife.refreshEnvironment();
+  }
+
+  private updateFallingItems(dt: number): void {
+    let settledAny = false;
+    for (const item of this.items) {
+      if (!item.falling) continue;
+      const support = this.itemSupport(item);
+      // Fonte com metade da base apoiada inclina, sem cair: o
+      // resto da raiz/base segura (mesma regra das estruturas).
+      if (isSource(item.type) && support.depCenter <= 0.12
+        && support.unsupportedFraction < 0.5 && !item.body.airborne) {
+        const dir = support.unsupportedDir;
+        const len = Math.hypot(dir.x, dir.z) || 1;
+        const tilt = Math.min(0.32, support.depMax * 0.4);
+        item.body.tiltX += ((dir.z / len) * tilt - item.body.tiltX)
+          * Math.min(1, dt * 5);
+        item.body.tiltZ += ((-(dir.x / len)) * tilt - item.body.tiltZ)
+          * Math.min(1, dt * 5);
+        const targetY = item.originY - support.depMax * 0.12;
+        item.body.y += (targetY - item.body.y) * Math.min(1, dt * 5);
+        this.syncItemBody(item);
+        if (support.depMax <= 0.12) item.falling = false;
+        continue;
+      }
+      const e = 0.35;
+      const gradient = {
+        x: (this.groundHeightAt(item.body.x + e, item.body.z)
+          - this.groundHeightAt(item.body.x - e, item.body.z)) / (2 * e),
+        z: (this.groundHeightAt(item.body.x, item.body.z + e)
+          - this.groundHeightAt(item.body.x, item.body.z - e)) / (2 * e),
+      };
+      const floor = Math.min(
+        support.groundCenter, support.groundMin + 0.05,
+      );
+      stepLooseBody(
+        item.body, dt, floor, gradient, this.itemLooseOptions(item),
+      );
+      this.syncItemBody(item);
+      if (item.body.settled && !item.body.airborne) {
+        item.falling = false;
+        settledAny = true;
+      }
+    }
+    if (settledAny) {
+      this.wildlife.refreshEnvironment();
+      this.save();
+    }
+  }
+
+  private settleItemsOnLoad(): void {
+    for (const item of this.items) {
+      const support = this.itemSupport(item);
+      if (support.depMax <= 0.12) continue;
+      if (isSource(item.type) && support.depCenter <= 0.12
+        && support.unsupportedFraction < 0.5) {
+        const dir = support.unsupportedDir;
+        const len = Math.hypot(dir.x, dir.z) || 1;
+        const tilt = Math.min(0.32, support.depMax * 0.4);
+        item.body.tiltX = (dir.z / len) * tilt;
+        item.body.tiltZ = -(dir.x / len) * tilt;
+        item.body.y = item.originY - support.depMax * 0.12;
+      } else {
+        item.body.y = Math.min(
+          support.groundCenter, support.groundMin + 0.05,
+        );
+        const dir = support.unsupportedDir;
+        const len = Math.hypot(dir.x, dir.z) || 1;
+        const tilt = Math.min(
+          this.itemLooseOptions(item).restTilt, support.depMax * 0.45,
+        );
+        item.body.tiltX = (dir.z / len) * tilt;
+        item.body.tiltZ = -(dir.x / len) * tilt;
+        if (item.type === 'concha') item.shellSpread = 1;
+      }
+      item.body.settled = true;
+      item.x = item.body.x;
+      item.y = item.body.y;
+      item.z = item.body.z;
+      const zone = this.brushZones.find((z) => z.id === item.id);
+      if (zone) { zone.x = item.x; zone.y = item.y; zone.z = item.z; }
+    }
+  }
+
+  private supportPoints(
+    points: Array<{ x: number; z: number }>,
+    tolerance: number,
+  ): SupportPoint[] {
+    return points.map((point) => {
+      const depression = this.wildlife.depressionAt(point.x, point.z);
+      return {
+        x: point.x, z: point.z, depression,
+        supported: pointSupported(depression, tolerance),
+      };
+    });
+  }
+
+  private placedSupportSpec(pl: PlacedStructure): {
+    tips: Array<{ x: number; z: number }>;
+    base: Array<{ x: number; z: number }>;
+    tipTolerance: number;
+  } {
+    const local = (lx: number, lz: number) => rotatedPoint(
+      pl.x, pl.z, lx, lz, pl.rot,
+    );
+    if (pl.kind === 'mesa') {
+      return {
+        tips: [local(-0.8, -0.42), local(0.8, -0.42),
+          local(-0.8, 0.42), local(0.8, 0.42)],
+        base: footprintSamples(pl.x, pl.z, 0.95, 0.55, pl.rot, 5),
+        tipTolerance: 0.12,
+      };
+    }
+    if (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado') {
+      const k = pl.kind === 'abrigo_reforcado' ? 1.22 : 1;
+      return {
+        tips: [local(-1.55 * k, -1.05 * k), local(1.55 * k, -1.05 * k),
+          local(-1.55 * k, 1.05 * k), local(1.55 * k, 1.05 * k)],
+        base: footprintSamples(pl.x, pl.z, 1.55 * k, 1.2 * k, pl.rot, 6),
+        tipTolerance: 0.12,
+      };
+    }
+    const scale = pl.kind === 'fogueira_grande' ? 1.42 : 1;
+    const radius = campfireRadius(pl.kind as CampfireKind);
+    const tips = Array.from({ length: 6 }, (_, i) => {
+      const a = (i / 6) * Math.PI * 2 + pl.rot;
+      return {
+        x: pl.x + Math.cos(a) * 0.64 * scale,
+        z: pl.z + Math.sin(a) * 0.64 * scale,
+      };
+    });
+    const base: Array<{ x: number; z: number }> = [{ x: pl.x, z: pl.z }];
+    for (const ring of [0.45, 0.85]) {
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + pl.rot;
+        base.push({
+          x: pl.x + Math.cos(a) * radius * ring,
+          z: pl.z + Math.sin(a) * radius * ring,
+        });
+      }
+    }
+    return { tips, base, tipTolerance: 0.12 };
+  }
+
+  private tiltForDirection(
+    rot: number, dir: { x: number; z: number }, amount: number,
+  ): { tiltX: number; tiltZ: number } {
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const lx = dir.x * cos - dir.z * sin;
+    const lz = dir.x * sin + dir.z * cos;
+    return { tiltX: lz * amount, tiltZ: -lx * amount };
+  }
+
+  private evaluateAllSupports(instant: boolean): void {
+    for (const pl of this.placed) this.evaluatePlacedSupport(pl, instant);
+    this.evaluateCabinSupport(instant);
+  }
+
+  private evaluatePlacedSupport(pl: PlacedStructure, instant: boolean): void {
+    if (pl.collapsed) {
+      this.placedPoseTarget.set(pl, {
+        drop: pl.drop ?? 0.8, tiltX: pl.tiltX ?? 0, tiltZ: pl.tiltZ ?? 0,
+      });
+      if (instant) this.applyPlacedPose(pl);
+      return;
+    }
+    const spec = this.placedSupportSpec(pl);
+    const support = evaluateStructureSupport(
+      this.supportPoints(spec.tips, spec.tipTolerance),
+      this.supportPoints(spec.base, 0.12),
+    );
+    // Tripé sobre a fogueira: três pés próprios; sem apoio ele
+    // tomba (carne volta para a mochila, nada some).
+    if (isCampfireKind(pl.kind) && pl.tripe) {
+      const scale = pl.kind === 'fogueira_grande' ? 1.42 : 1;
+      const feet = Array.from({ length: 3 }, (_, i) => {
+        const a = (i / 3) * Math.PI * 2 + 0.5 + pl.rot;
+        return {
+          x: pl.x + Math.cos(a) * 0.78 * scale,
+          z: pl.z + Math.sin(a) * 0.78 * scale,
+        };
+      });
+      const tripeSupport = evaluateStructureSupport(
+        this.supportPoints(feet, 0.12),
+        this.supportPoints(feet, 0.12),
+      );
+      if (!support.stable || !tripeSupport.stable) {
+        this.toppleTripe(pl, instant);
+      }
+    }
+    if (support.stable) {
+      const dir = collapseDirection(support, pl.x, pl.z, pl.rot);
+      const amount = Math.min(
+        0.14,
+        (1 - support.baseFraction) * 0.16
+          + support.unsupportedDepression * 0.03,
+      );
+      const tilt = support.unsupportedDepression > 0.02
+        ? this.tiltForDirection(pl.rot, dir, amount)
+        : { tiltX: 0, tiltZ: 0 };
+      this.placedPoseTarget.set(pl, {
+        drop: Math.min(0.4, support.unsupportedDepression * 0.28),
+        ...tilt,
+      });
+      if (instant) {
+        const target = this.placedPoseTarget.get(pl)!;
+        pl.drop = target.drop;
+        pl.tiltX = target.tiltX;
+        pl.tiltZ = target.tiltZ;
+        this.applyPlacedPose(pl);
+      }
+      return;
+    }
+    // Sem base: desaba para o lado que perdeu o solo.
+    const dir = collapseDirection(support, pl.x, pl.z, pl.rot + 1.3);
+    const depCenter = this.wildlife.depressionAt(pl.x, pl.z);
+    const tiltAmount = isCampfireKind(pl.kind) ? 0.3
+      : pl.kind === 'mesa' ? 0.52 : 0.56;
+    const tilt = this.tiltForDirection(pl.rot, dir, tiltAmount);
+    pl.collapsed = true;
+    pl.collapseDirX = dir.x;
+    pl.collapseDirZ = dir.z;
+    const target = {
+      drop: Math.min(2.2, Math.max(0.55, depCenter + 0.3)),
+      ...tilt,
+    };
+    this.placedPoseTarget.set(pl, target);
+    if (isCampfireKind(pl.kind) && pl.fire?.state === 'acesa') {
+      pl.fire = smotherCampfire(pl.fire);
+    }
+    if (instant) {
+      pl.drop = target.drop;
+      pl.tiltX = target.tiltX;
+      pl.tiltZ = target.tiltZ;
+      this.applyPlacedPose(pl);
+    } else {
+      this.pushPlayerOut(pl.x, pl.z, pl.kind === 'mesa' ? 1.3 : 2.1);
+      this.wildlife.spawnDust(
+        new THREE.Vector3(pl.x, pl.y + 0.4, pl.z), 46,
+      );
+      this.showTextPopup(
+        pl.kind === 'mesa'
+          ? 'A mesa desabou sem base — escombros coletáveis'
+          : pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'
+            ? 'O abrigo desabou sem base — escombros coletáveis'
+            : 'A fogueira desabou sem base — pedras e cinzas ficam',
+        pl.kind,
+      );
+    }
+    this.save();
+  }
+
+  private toppleTripe(pl: PlacedStructure, instant: boolean): void {
+    if (!pl.tripe) return;
+    const meat = pl.tripe.meat;
+    pl.tripe = undefined;
+    this.inventory.tripe++;
+    if (meat) {
+      this.inventory[meat.burned ? 'carne_queimada'
+        : meat.ready ? 'carne_assada' : 'carne_crua']++;
+    }
+    if (!instant) {
+      this.wildlife.spawnDust(
+        new THREE.Vector3(pl.x, pl.y + 0.7, pl.z), 22,
+      );
+      this.showTextPopup(
+        'O tripé tombou sem apoio — voltou para a mochila', 'tripe',
+      );
+    }
+    this.rebuildPlaced();
+    this.refreshCounts();
+    this.save();
+  }
+
+  private evaluateCabinSupport(instant: boolean): void {
+    if (this.exploration.cabinGone || this.exploration.cabinCollapsed) {
+      return;
+    }
+    const points = this.exploration.cabinSupportPoints();
+    const support = evaluateStructureSupport(
+      this.supportPoints(points.tips, 0.3),
+      this.supportPoints(points.base, 0.12),
+    );
+    if (support.stable) {
+      const dir = collapseDirection(
+        support, points.center.x, points.center.z, points.rot,
+      );
+      const amount = Math.min(
+        0.13,
+        (1 - support.baseFraction) * 0.15
+          + support.unsupportedDepression * 0.025,
+      );
+      const tilt = support.unsupportedDepression > 0.02
+        ? this.exploration.cabinTiltForDirection(dir.x, dir.z, amount)
+        : { tiltX: 0, tiltZ: 0 };
+      const drop = Math.min(0.45, support.unsupportedDepression * 0.3);
+      this.exploration.setCabinPose(drop, tilt.tiltX, tilt.tiltZ, instant);
+      this.exploration.state.cabinCollapse = drop > 0.01 || amount > 0.01
+        ? {
+          collapsed: false, dirX: dir.x, dirZ: dir.z,
+          drop, tiltX: tilt.tiltX, tiltZ: tilt.tiltZ,
+        }
+        : null;
+      return;
+    }
+    const dir = collapseDirection(
+      support, points.center.x, points.center.z, points.rot + 0.7,
+    );
+    const depCenter = this.wildlife.depressionAt(
+      points.center.x, points.center.z,
+    );
+    const drop = Math.min(1.9, Math.max(0.85, depCenter + 0.45));
+    const tilt = this.exploration.cabinTiltForDirection(dir.x, dir.z, 0.42);
+    this.exploration.state.cabinCollapse = {
+      collapsed: true, dirX: dir.x, dirZ: dir.z,
+      drop, tiltX: tilt.tiltX, tiltZ: tilt.tiltZ,
+    };
+    if (!instant) this.pushPlayerOutOfCabin();
+    this.exploration.setCabinPose(drop, tilt.tiltX, tilt.tiltZ, instant);
+    if (!instant) {
+      const groundY = this.groundHeightAt(points.center.x, points.center.z);
+      this.wildlife.spawnDust(
+        new THREE.Vector3(points.center.x, groundY + 0.8, points.center.z), 70,
+      );
+      for (const tip of points.tips) {
+        this.wildlife.spawnDust(
+          new THREE.Vector3(tip.x, this.groundHeightAt(tip.x, tip.z) + 0.4, tip.z),
+          18,
+        );
+      }
+      this.showTextPopup(
+        'A cabana desabou sem base — o que restou está nos escombros',
+        'abrigo',
+      );
+    }
+    this.save();
+  }
+
+  /** Empurra o jogador para fora da pegada que vai desabar. */
+  private pushPlayerOut(cx: number, cz: number, radius: number): void {
+    const pos = this.currentPlayerPos ?? this.lastPlayerPos;
+    const dx = pos.x - cx;
+    const dz = pos.z - cz;
+    const dist = Math.hypot(dx, dz);
+    if (dist >= radius) return;
+    const len = dist || 1;
+    const nx = dist > 0.01 ? dx / len : 1;
+    const nz = dist > 0.01 ? dz / len : 0;
+    pos.x = cx + nx * (radius + 0.35);
+    pos.z = cz + nz * (radius + 0.35);
+  }
+
+  private pushPlayerOutOfCabin(): void {
+    const points = this.exploration.cabinSupportPoints();
+    const pos = this.currentPlayerPos ?? this.lastPlayerPos;
+    const dx = pos.x - points.center.x;
+    const dz = pos.z - points.center.z;
+    const cos = Math.cos(points.rot);
+    const sin = Math.sin(points.rot);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    if (Math.abs(lx) > 2.9 || Math.abs(lz) > 2.5) return;
+    // Sai pelo lado mais perto (porta ou parede mais próxima).
+    const options = [
+      { lx: -3.1, lz }, { lx: 3.1, lz },
+      { lx, lz: -2.7 }, { lx, lz: 2.7 },
+    ].sort((a, b) => Math.hypot(a.lx - lx, a.lz - lz)
+      - Math.hypot(b.lx - lx, b.lz - lz));
+    const out = rotatedPoint(
+      points.center.x, points.center.z,
+      options[0].lx, options[0].lz, points.rot,
+    );
+    pos.x = out.x;
+    pos.z = out.z;
+  }
+
+  private applyPlacedPose(pl: PlacedStructure): void {
+    const group = this.placedGroups.get(pl)
+      ?? this.fireVisuals.get(pl)?.group;
+    if (!group) return;
+    group.position.set(pl.x, pl.y - (pl.drop ?? 0), pl.z);
+    group.rotation.order = 'YXZ';
+    group.rotation.set(pl.tiltX ?? 0, pl.rot, pl.tiltZ ?? 0);
+  }
+
+  private updatePlacedPoses(dt: number): void {
+    for (const pl of this.placed) {
+      const target = this.placedPoseTarget.get(pl);
+      if (!target) continue;
+      const k = 1 - Math.exp(-dt * (pl.collapsed ? 2.6 : 3.2));
+      const drop = (pl.drop ?? 0) + (target.drop - (pl.drop ?? 0)) * k;
+      const tiltX = (pl.tiltX ?? 0) + (target.tiltX - (pl.tiltX ?? 0)) * k;
+      const tiltZ = (pl.tiltZ ?? 0) + (target.tiltZ - (pl.tiltZ ?? 0)) * k;
+      if (Math.abs(drop - (pl.drop ?? 0)) < 0.0004
+        && Math.abs(tiltX - (pl.tiltX ?? 0)) < 0.0004
+        && Math.abs(tiltZ - (pl.tiltZ ?? 0)) < 0.0004) continue;
+      pl.drop = drop;
+      pl.tiltX = tiltX;
+      pl.tiltZ = tiltZ;
+      this.applyPlacedPose(pl);
+    }
+  }
+
+  /** Coletar escombros de mesa/abrigo desabado: recursos voltam. */
+  private collectRubble(pl: PlacedStructure): void {
+    const returns: Array<[ItemId, number]> = pl.kind === 'mesa'
+      ? [['tabua', 1], ['madeira', 2], ['corda', 1]]
+      : pl.kind === 'abrigo_reforcado'
+        ? [['madeira', 7], ['corda_grossa', 1]]
+        : [['madeira', 4], ['corda', 1]];
+    for (const [id, qty] of returns) this.gainItem(id, qty, true);
+    this.placed = this.placed.filter((other) => other !== pl);
+    this.placedGroups.delete(pl);
+    this.placedPoseTarget.delete(pl);
+    this.aimedRubble = null;
+    this.rebuildPlaced();
+    this.showTextPopup('Escombros coletados', pl.kind);
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
   }
 
   // --- Posicionamento determinístico por bioma ---------------------------
@@ -1031,6 +1630,11 @@ export class ResourceSystem {
           tint: rng(),
           available: true,
           respawnAt: 0,
+          originX: x,
+          originY: terrainHeight(x, z),
+          originZ: z,
+          body: looseBodyAt(x, terrainHeight(x, z), z),
+          falling: false,
         };
         if (type === 'fruta') {
           item.berries = [];
@@ -1243,10 +1847,18 @@ export class ResourceSystem {
       // ponto esconde o conjunto inteiro, como antes.
       const cosR = Math.cos(item.rotation);
       const sinR = Math.sin(item.rotation);
+      const spread = 1 + (item.shellSpread ?? 0) * 0.85;
       item.shells.forEach((shell, i) => {
-        const wx = item.x + shell.dx * cosR + shell.dz * sinR;
-        const wz = item.z - shell.dx * sinR + shell.dz * cosR;
-        dummy.position.set(wx, terrainHeight(wx, wz) - 0.01, wz);
+        const wx = item.x + (shell.dx * cosR + shell.dz * sinR) * spread;
+        const wz = item.z + (-shell.dx * sinR + shell.dz * cosR) * spread;
+        // Caindo, o conjunto desce junto; pousado, cada concha
+        // assenta no chão escavado do seu ponto, espalhada.
+        const wy = item.body.airborne
+          ? item.y - 0.01 - (item.shellSpread ?? 0) * 0.04 * i
+          : this.wildlife
+            ? this.groundHeightAt(wx, wz) - 0.01
+            : terrainHeight(wx, wz) - 0.01;
+        dummy.position.set(wx, wy, wz);
         dummy.quaternion.copy(
           groundAlignQuaternion(wx, wz, 0.95, item.rotation + shell.rotation),
         ).multiply(new THREE.Quaternion().setFromEuler(
@@ -1276,7 +1888,10 @@ export class ResourceSystem {
     const swayQ = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(sway * 0.6, 0, sway),
     );
-    const itemQ = baseQ.clone().multiply(swayQ);
+    const fallQ = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(item.body.tiltX, 0, item.body.tiltZ),
+    );
+    const itemQ = baseQ.clone().multiply(fallQ).multiply(swayQ);
     dummy.position.set(item.x + sway * 0.35, item.y - (item.type === 'concha' ? 0.01 : 0.03), item.z);
     dummy.quaternion.copy(itemQ);
     dummy.scale.setScalar(s);
@@ -1373,6 +1988,19 @@ export class ResourceSystem {
             item.respawnAt = at;
           }
         }
+        const displaced = data.displaced?.[item.id];
+        if (displaced && Number.isFinite(displaced.x)
+          && Number.isFinite(displaced.y) && Number.isFinite(displaced.z)) {
+          item.x = displaced.x;
+          item.y = displaced.y;
+          item.z = displaced.z;
+          item.body = looseBodyAt(displaced.x, displaced.y, displaced.z);
+          item.body.tiltX = displaced.tiltX ?? 0;
+          item.body.tiltZ = displaced.tiltZ ?? 0;
+          if (item.type === 'concha' && displaced.y < item.originY - 0.08) {
+            item.shellSpread = 1;
+          }
+        }
       }
       // --- Camada 3 ---
       if (Array.isArray(data.crafted)) {
@@ -1402,6 +2030,15 @@ export class ResourceSystem {
       if (Array.isArray(data.pagesTaken)) {
         this.exploration.state.pagesTaken = data.pagesTaken.filter(
           (spot): spot is BookSpot => spot === 'naufragio' || spot === 'cabana' || spot === 'caverna',
+        );
+      }
+      if (data.cabinCollapse && typeof data.cabinCollapse === 'object') {
+        this.exploration.state.cabinCollapse = data.cabinCollapse;
+        this.exploration.setCabinPose(
+          data.cabinCollapse.drop ?? 0,
+          data.cabinCollapse.tiltX ?? 0,
+          data.cabinCollapse.tiltZ ?? 0,
+          true,
         );
       }
       if (data.cabinComponents) {
@@ -1465,6 +2102,12 @@ export class ResourceSystem {
               integrity: typeof pl.integrity === 'number' && Number.isFinite(pl.integrity)
                 ? pl.integrity
                 : pl.kind === 'abrigo_reforcado' ? 2 : 1,
+              collapsed: sameLayout && pl.collapsed === true,
+              collapseDirX: pl.collapseDirX,
+              collapseDirZ: pl.collapseDirZ,
+              drop: sameLayout && Number.isFinite(pl.drop) ? pl.drop : 0,
+              tiltX: sameLayout && Number.isFinite(pl.tiltX) ? pl.tiltX : 0,
+              tiltZ: sameLayout && Number.isFinite(pl.tiltZ) ? pl.tiltZ : 0,
             };
             if (isCampfireKind(pl.kind)) {
               // Save antigo (acesa com prazo / apagada) migra para
@@ -1567,6 +2210,18 @@ export class ResourceSystem {
         const rock = this.vegetation.rockSpots[index];
         if (rock && state.remaining < rockYield(rock.scale)) rocks[String(index)] = { ...state };
       }
+      const displaced: NonNullable<SaveData['displaced']> = {};
+      for (const item of this.items) {
+        if (Math.hypot(item.x - item.originX, item.z - item.originZ) > 0.05
+          || Math.abs(item.y - item.originY) > 0.05
+          || Math.abs(item.body.tiltX) > 0.05
+          || Math.abs(item.body.tiltZ) > 0.05) {
+          displaced[item.id] = {
+            x: item.x, y: item.y, z: item.z,
+            tiltX: item.body.tiltX, tiltZ: item.body.tiltZ,
+          };
+        }
+      }
       const data: SaveData = {
         layoutVersion: WORLD_LAYOUT_VERSION,
         inventory: { ...this.inventory },
@@ -1582,6 +2237,8 @@ export class ResourceSystem {
         bookPage: this.bookPage,
         wreckComponents: { ...this.exploration.state.wreckComponents },
         cabinComponents: { ...this.exploration.state.cabinComponents },
+        cabinCollapse: this.exploration.state.cabinCollapse ?? null,
+        displaced,
         placed: [...this.placed],
         skewerMeat: this.skewerMeat,
         trees,
@@ -2783,6 +3440,21 @@ export class ResourceSystem {
         : this.placement.reason;
     }
     else if (this.aimedLayer4) label = this.aimedLayer4.label;
+    else if (this.aimedRubble) {
+      label = this.aimedRubble.kind === 'mesa'
+        ? 'Coletar escombros da mesa desabada'
+        : 'Coletar escombros do abrigo desabado';
+    }
+    else if (AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+      && this.wildlife.rootAimLabel(
+        this.lastPlayerPos, this.lastCamDir,
+        this.equipped()!.kind, this.equipped()!.quality,
+      )) {
+      label = this.wildlife.rootAimLabel(
+        this.lastPlayerPos, this.lastCamDir,
+        this.equipped()!.kind, this.equipped()!.quality,
+      );
+    }
     else if (this.aimed) label = `Coletar ${META[this.aimed.type].label.toLowerCase()}`;
     else if (this.aimedExtra) {
       label = this.aimedExtra.labelFor
@@ -2839,6 +3511,14 @@ export class ResourceSystem {
         ? 'PEGAR'
         : this.aimedCampfire
           ? this.campfirePrompt(this.aimedCampfire).button
+          : this.aimedRubble
+            ? 'COLETAR'
+          : AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+            && this.wildlife.rootAimLabel(
+              this.lastPlayerPos, this.lastCamDir,
+              this.equipped()!.kind, this.equipped()!.quality,
+            )
+            ? 'CORTAR'
           : this.equipped()?.kind === 'pa' && !this.aimed && !this.aimedExtra
             ? 'CAVAR'
             : PICK_KINDS.includes(this.equipped()?.kind ?? 'adaga')
@@ -2974,6 +3654,12 @@ export class ResourceSystem {
       action();
       this.refreshPrompt();
     }
+    else if (this.aimedRubble) this.collectRubble(this.aimedRubble);
+    else if (AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+      && this.wildlife.rootAimLabel(
+        this.lastPlayerPos, this.lastCamDir,
+        this.equipped()!.kind, this.equipped()!.quality,
+      )) this.useTool();
     else if (this.aimed) this.collectAimed();
     else if (this.aimedExtra) this.aimedExtra.action();
     else if (this.aimedRock !== null) this.collectRock(this.aimedRock);
@@ -3301,7 +3987,23 @@ export class ResourceSystem {
     if (nowMs < this.nextSwingAt) return;
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
     this.swingT = 0;
-    if ((tool.kind === 'pa' || PICK_KINDS.includes(tool.kind))
+    if (this.aimedRubble) {
+      this.collectRubble(this.aimedRubble);
+    } else if (AXE_KINDS.includes(tool.kind)
+      && this.wildlife.rootAimLabel(
+        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
+      )) {
+      // Machado no chão da raiz corta a raiz exposta; a base em
+      // cone continua firme e a árvore em pé.
+      const result = this.wildlife.dig(
+        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
+      );
+      this.showTextPopup(result.message, tool.kind);
+      if (result.wear > 0) this.wearTool(tool, result.wear);
+      this.nextSwingAt = Math.max(
+        this.nextSwingAt, nowMs + result.cooldown * 1000,
+      );
+    } else if ((tool.kind === 'pa' || PICK_KINDS.includes(tool.kind))
       && this.aimedRock === null && !this.aimedExtra
       && !this.aimedAnimalLabel) {
       // Escavação segue a mira (fundo ou parede): pá tira solo,
@@ -3356,6 +4058,7 @@ export class ResourceSystem {
       // Renasce devagar (10 min) e só longe do jogador — fonte no ciclo.
       state.felledUntil = Date.now() + 10 * 60 * 1000;
       this.vegetation.setTreeFelled(index, true);
+      this.wildlife.refreshEnvironment();
       if (tool.kind === 'machado_grande') this.gainItem('madeira', 2, true);
       this.showTextPopup(tool.kind === 'machado_grande'
         ? 'Árvore derrubada — +2 madeiras do tronco'
@@ -3906,12 +4609,16 @@ export class ResourceSystem {
   private rebuildPlaced(): void {
     this.placedGroup.clear();
     this.fireVisuals.clear();
+    this.placedGroups.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
     const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 });
     for (const pl of this.placed) {
       if (isCampfireKind(pl.kind)) {
-        this.placedGroup.add(this.buildCampfireVisual(pl));
+        const fireGroup = this.buildCampfireVisual(pl);
+        this.placedGroups.set(pl, fireGroup);
+        this.placedGroup.add(fireGroup);
+        this.applyPlacedPose(pl);
         continue;
       }
       const g = new THREE.Group();
@@ -3982,14 +4689,27 @@ export class ResourceSystem {
         ridge.position.y = 1.78;
         g.add(ridge);
       }
+      this.placedGroups.set(pl, g);
       this.placedGroup.add(g);
+      this.applyPlacedPose(pl);
     }
   }
 
   /** Chamado a cada quadro: mira, destaque, respawn longe do jogador. */
   update(dt: number, camera: THREE.PerspectiveCamera, playerPos: THREE.Vector3): void {
     camera.getWorldDirection(tmpDir);
+    this.currentPlayerPos = playerPos;
     this.lastPlayerPos.copy(playerPos);
+    // Queda de objetos/vegetação e pose de estruturas (v13).
+    this.updateFallingItems(dt);
+    this.vegetation.updateExcavation(
+      dt,
+      (x, z) => this.groundHeightAt(x, z),
+      (x, z) => this.wildlife.depressionAt(x, z),
+      this.excavationCenter,
+    );
+    this.exploration.update(dt);
+    this.updatePlacedPoses(dt);
     this.lastCamDir.copy(tmpDir);
     const touch = document.body.classList.contains('touch');
     // Lança longa alcança mais longe (haste tripla).
@@ -4173,7 +4893,7 @@ export class ResourceSystem {
     };
 
     for (const item of this.items) {
-      if (!item.available) continue;
+      if (!item.available || item.body.airborne) continue;
       consider(tmpVec.set(item.x, item.y + 0.45, item.z).clone(), (score) => ({ kind: 'resource', item, score }));
     }
     for (const extra of this.interactables) {
@@ -4223,12 +4943,26 @@ export class ResourceSystem {
     this.aimedCampfire = null;
     for (const pl of this.placed) {
       if (!isCampfireKind(pl.kind) || !pl.fire) continue;
-      tmpVec.set(pl.x, pl.y + 0.5, pl.z).sub(playerPos);
+      tmpVec.set(pl.x, pl.y - (pl.drop ?? 0) + 0.5, pl.z).sub(playerPos);
       const dist = tmpVec.length();
       if (dist > reach + 0.4) continue;
       if (tmpVec.normalize().dot(tmpDir) > 0.82 || dist < 1.2) {
         this.aimedCampfire = pl;
         break;
+      }
+    }
+    // Escombro de mesa/abrigo desabado: coletável mirando nele.
+    this.aimedRubble = null;
+    let rubbleDist = Infinity;
+    for (const pl of this.placed) {
+      if (!pl.collapsed || (pl.kind !== 'mesa'
+        && pl.kind !== 'abrigo' && pl.kind !== 'abrigo_reforcado')) continue;
+      tmpVec.set(pl.x, pl.y - (pl.drop ?? 0) + 0.4, pl.z).sub(playerPos);
+      const dist = tmpVec.length();
+      if (dist > reach + 0.7 || dist >= rubbleDist) continue;
+      if (tmpVec.normalize().dot(tmpDir) > 0.8 || dist < 1.3) {
+        this.aimedRubble = pl;
+        rubbleDist = dist;
       }
     }
     this.setAimed(chosen?.kind === 'resource' && !this.aimedLayer4 ? chosen.item : null);
@@ -4478,6 +5212,7 @@ export class ResourceSystem {
           state.felledUntil = 0;
           state.hits = 0;
           this.vegetation.setTreeFelled(index, false);
+          this.wildlife.refreshEnvironment();
           changed = true;
         }
       }
@@ -4491,7 +5226,9 @@ export class ResourceSystem {
       if (Math.hypot(rock.x - playerPos.x, rock.z - playerPos.z) < RESPAWN_MIN_PLAYER_DIST) continue;
       state.remaining = rockYield(rock.scale);
       state.respawnAt = 0;
+      this.vegetation.resetRock(index);
       this.vegetation.setRockFraction(index, 1);
+      this.excavationCenter = { x: rock.x, z: rock.z };
       changed = true;
     }
 
@@ -4519,7 +5256,15 @@ export class ResourceSystem {
       } else if (!item.available && item.respawnAt > 0 && now >= item.respawnAt) {
         item.available = true;
         item.respawnAt = 0;
+        // Renasce no ponto original declarado; se o buraco
+        // continuar lá, cai de novo para onde pousar.
+        item.body = looseBodyAt(item.originX, item.originY, item.originZ);
+        item.x = item.originX;
+        item.y = item.originY;
+        item.z = item.originZ;
+        item.shellSpread = 0;
         this.refreshInstance(item);
+        this.onExcavationChanged(item.originX, item.originZ);
         changed = true;
       }
     }

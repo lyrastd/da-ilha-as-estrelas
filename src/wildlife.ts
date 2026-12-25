@@ -9,10 +9,11 @@ import {
   groupAlarmDelay, habitatOk, holeCellAt, migrateCarcassParts,
   holeCenter, holeDepression, holeKey, huntDamage, initialAnimalSpots,
   migrateLegacyHoles, populationHealth, resolveAnimalCollision,
-  rollTemperament, soilLayerAt, stepPerception,
+  rollTemperament, rootAllowedDepression, rootSoilLayer, rootZoneAtCell,
+  rootZoneRadius, soilLayerAt, stepPerception,
   type AnimalBrushZone, type AnimalObstacle, type AnimalTemperament,
-  type AnimalWaterState, type BuriedSpot, type HoleCell, type SoilLayer,
-  type Species,
+  type AnimalWaterState, type BuriedSpot, type HoleCell,
+  type RootObstacle, type SoilLayer, type Species,
 } from './animals';
 import { CONFIG } from './config';
 import { coastMetrics } from './density';
@@ -74,6 +75,8 @@ export interface Layer4Callbacks {
   popup: (text: string, icon?: string) => void;
   discover: (key: string) => void;
   save: () => void;
+  /** Fatia escavada/aterrada: apoio de objetos/estruturas muda. */
+  excavationChanged?: (x: number, z: number) => void;
 }
 
 export interface AimedLayer4 {
@@ -149,6 +152,10 @@ interface Animal {
   brushEffort: number;
   /** Último desvio de obstáculo, para não tremer no tronco/pedra. */
   avoidSide: number;
+  /** Queda sem apoio (cavaram embaixo): velocidade e altura inicial. */
+  fallVy: number;
+  fallStartY: number;
+  airborne: boolean;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -711,6 +718,10 @@ export class Wildlife {
   private staticObstacles: CircleCollider[] = [];
   private brushZones: AnimalBrushZone[] = [];
   private environmentRefreshT = 0;
+  /** Bases de raiz das árvores/tocos (escavação respeita a base). */
+  private rootProvider: (() => RootObstacle[]) | null = null;
+  private roots: RootObstacle[] = [];
+  private rootGrid = new Map<string, RootObstacle[]>();
   /** Partículas de impacto da escavação (terra/pedra voando). */
   private digParticles: Array<{
     points: THREE.Points;
@@ -752,10 +763,13 @@ export class Wildlife {
     staticColliders: readonly CircleCollider[],
     brushZones: readonly AnimalBrushZone[],
     dynamicColliders?: () => CircleCollider[],
+    roots?: () => RootObstacle[],
   ): void {
     this.staticObstacles = [...staticColliders];
     this.brushZones = [...brushZones];
     this.dynamicObstacles = dynamicColliders ?? null;
+    this.rootProvider = roots ?? null;
+    this.refreshRoots();
     this.rebuildEnvironmentGrid();
     // Quem nasceu dentro de tronco/pedra sai para a borda já.
     for (const animal of this.animals) {
@@ -763,6 +777,40 @@ export class Wildlife {
       this.resolveObstacleCollision(animal);
       this.placeOnGround(animal, 0, true);
     }
+  }
+
+  /** Relê colisores dinâmicos/arbustos/raízes (estrutura caiu/mudou). */
+  refreshEnvironment(): void {
+    this.refreshRoots();
+    this.rebuildEnvironmentGrid();
+  }
+
+  private refreshRoots(): void {
+    this.roots = this.rootProvider ? this.rootProvider() : [];
+    this.rootGrid.clear();
+    const cell = 4;
+    for (const root of this.roots) {
+      const radius = rootZoneRadius(root.trunkRadius);
+      const minX = Math.floor((root.x - radius) / cell);
+      const maxX = Math.floor((root.x + radius) / cell);
+      const minZ = Math.floor((root.z - radius) / cell);
+      const maxZ = Math.floor((root.z + radius) / cell);
+      for (let ix = minX; ix <= maxX; ix++) {
+        for (let iz = minZ; iz <= maxZ; iz++) {
+          const key = `${ix},${iz}`;
+          const list = this.rootGrid.get(key) ?? [];
+          list.push(root);
+          this.rootGrid.set(key, list);
+        }
+      }
+    }
+  }
+
+  private nearbyRoots(x: number, z: number): RootObstacle[] {
+    const cell = 4;
+    return this.rootGrid.get(
+      `${Math.floor(x / cell)},${Math.floor(z / cell)}`,
+    ) ?? [];
   }
 
   private rebuildEnvironmentGrid(): void {
@@ -880,7 +928,22 @@ export class Wildlife {
   }
 
   depressionAt(x: number, z: number): number {
-    return holeDepression(this.holes, x, z);
+    const depression = holeDepression(this.holes, x, z);
+    if (depression <= 0 || this.roots.length === 0) return depression;
+    // Pedestal em CONE da raiz: mesmo buraco antigo (save da
+    // v12) sob o tronco não deixa a árvore flutuando. A
+    // depressão permitida cresce com a distância do tronco
+    // (rampa do cone) até o raio máximo; além dele, parede
+    // vertical livre. O solo que sobra ao cavar o entorno tem
+    // exatamente esse perfil inclinado, abrindo para baixo.
+    let allowed = depression;
+    for (const root of this.nearbyRoots(x, z)) {
+      const dist = Math.hypot(x - root.x, z - root.z);
+      allowed = Math.min(
+        allowed, rootAllowedDepression(root.trunkRadius, dist),
+      );
+    }
+    return Math.min(depression, allowed);
   }
 
   /** Chão de verdade: terreno menos a depressão escavada. */
@@ -893,8 +956,15 @@ export class Wildlife {
     return this.holes.get(holeKey(cell.cx, cell.cz))?.level ?? 0;
   }
 
+  /** Zona de raiz da célula: base intocável, raiz cortável ou nada. */
+  rootZoneAt(cx: number, cz: number, level: number): 'base' | 'raiz' | null {
+    const c = holeCenter(cx, cz);
+    return rootZoneAtCell(cx, cz, level, this.nearbyRoots(c.x, c.z));
+  }
+
   /** Camada do subsolo na fatia atual de uma célula. */
   private layerAtCell(cx: number, cz: number, level: number): SoilLayer {
+    if (this.rootZoneAt(cx, cz, level) === 'raiz') return rootSoilLayer();
     const c = holeCenter(cx, cz);
     return soilLayerAt(
       CONFIG.seed, c.x, c.z, level * HOLE_STEP + HOLE_STEP / 2,
@@ -1101,6 +1171,37 @@ export class Wildlife {
     }
   }
 
+  /** Poeira de impacto/desabamento num ponto (estrutura caindo). */
+  spawnDust(pos: THREE.Vector3, count = 42): void {
+    this.spawnDigParticles(pos, 0xa68a63, count);
+    this.spawnDigParticles(
+      pos.clone().add(new THREE.Vector3(0, 0.35, 0)), 0xcbb489,
+      Math.round(count * 0.6),
+    );
+  }
+
+  /** Soterrado revelado cai solto se cavarem mais embaixo dele. */
+  private updateBuriedFalls(dt: number): void {
+    for (const child of this.buriedGroup.children) {
+      if (typeof child.userData.buriedId !== 'number') continue;
+      const target = this.groundHeightAt(child.position.x, child.position.z)
+        + 0.18;
+      if (child.position.y > target + 0.015) {
+        child.userData.vy = (child.userData.vy ?? 0) - 9.8 * dt;
+        child.position.y += child.userData.vy * dt;
+        child.rotation.x += dt * 2.4;
+        child.rotation.z += dt * 1.7;
+        if (child.position.y <= target) {
+          child.position.y = target;
+          child.userData.vy = 0;
+        }
+      } else if (child.position.y < target) {
+        child.position.y = target;
+        child.userData.vy = 0;
+      }
+    }
+  }
+
   /**
    * Alvo da escavação pela mira: marcha o raio até a superfície
    * escavada. Mirando o fundo, a célula é a do ponto; mirando a
@@ -1164,6 +1265,9 @@ export class Wildlife {
   ): string | null {
     const c = holeCenter(cx, cz);
     const surfaceY = terrainHeight(c.x, c.z);
+    if (this.rootZoneAt(cx, cz, level) === 'base') {
+      return 'Base da raiz — a árvore se apoia aqui; cave só o entorno';
+    }
     if (surfaceY < -0.25) return 'Debaixo d\'água não se cava';
     if (level >= HOLE_MAX_LEVEL) return 'Fundo demais — a terra não cede mais';
     if (surfaceY - (level + 1) * HOLE_STEP < HOLE_MIN_FLOOR_Y) {
@@ -1192,15 +1296,38 @@ export class Wildlife {
     if (!hit.effective) {
       return layer.tool === 'picareta'
         ? `${layer.label} — precisa da picareta`
-        : `${layer.label} — a picareta só fura, tire com a pá`;
+        : layer.tool === 'machado'
+          ? `${layer.label} — raiz dura, corte com o machado`
+          : `${layer.label} — a picareta só fura, tire com a pá`;
     }
     const cell = this.holes.get(holeKey(target.cx, target.cz));
     const progress = (cell?.hits ?? 0) > 0
       ? ` (${cell!.hits}/${hit.hitsNeeded})` : '';
+    if (layer.material === 'raiz') {
+      return `Cortar a raiz exposta${progress} — a base fica firme`;
+    }
     if (target.wall) return `Cavar a parede — ${layer.label}${progress}`;
     return target.level > 0
       ? `Cavar mais fundo — ${layer.label}${progress}`
       : `Cavar aqui — ${layer.label}${progress}`;
+  }
+
+  /**
+   * Mira numa raiz/base de árvore? Devolve o rótulo de escavação
+   * só nesse caso — machado mirando o chão da raiz corta a raiz;
+   * mirando o tronco, continua cortando a árvore.
+   */
+  rootAimLabel(
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    toolKind: ToolKind,
+    quality = 0,
+  ): string | null {
+    const target = this.aimedExcavation(playerPos, camDir);
+    if (!target) return null;
+    const zone = this.rootZoneAt(target.cx, target.cz, target.level);
+    if (zone === null) return null;
+    return this.digLabel(playerPos, camDir, toolKind, quality);
   }
 
   /**
@@ -1234,7 +1361,9 @@ export class Wildlife {
         ok: false,
         message: layer.tool === 'picareta'
           ? `A pá raspa na ${layer.label} e não tira nada`
-          : `A picareta só fura a ${layer.label} — tire com a pá`,
+          : layer.tool === 'machado'
+            ? 'A ferramenta enrosca na raiz — corte com o machado'
+            : `A picareta só fura a ${layer.label} — tire com a pá`,
         wear: hit.wear, cooldown: hit.cooldown + 0.15,
       };
     }
@@ -1277,25 +1406,37 @@ export class Wildlife {
     }
     if (cell.level >= TRAP_LEVEL) this.cb.discover('fosso');
     // Pedra escavada vira pedra na mochila; cascalho, às vezes.
+    // Raiz cortada rende madeira na primeira fatia da célula;
+    // a coroa sob o tronco continua intocável e a árvore em pé.
     let yielded = false;
+    let rootYielded = false;
     if (layer.material === 'pedra' || layer.material === 'rocha'
       || (layer.material === 'cascalho'
         && ((target.cx * 31 + target.cz * 17 + cell.level) % 3 + 3) % 3 === 0)) {
       this.cb.gainItem('pedra');
       yielded = true;
+    } else if (layer.material === 'raiz' && cell.level === 1) {
+      this.cb.gainItem('madeira');
+      rootYielded = true;
     }
+    if (this.buriedRevealed.size > 0) this.rebuildBuriedMarkers();
+    this.cb.excavationChanged?.(center.x, center.z);
     this.cb.save();
     return {
       ok: true,
       message: revealed
         ? 'Algo estava enterrado aqui!'
-        : yielded
-          ? `${layer.label} quebrada — +1 pedra`
-          : target.wall
-            ? 'Parede escavada — passagem abrindo'
-            : cell.level >= TRAP_LEVEL
-              ? 'Fosso fundo — bicho pequeno que cair fica preso'
-              : `${layer.label} removida`,
+        : rootYielded
+          ? 'Raiz cortada — +1 madeira; a base da árvore continua firme'
+          : layer.material === 'raiz'
+            ? 'Raiz cortada — a base da árvore continua firme'
+            : yielded
+              ? `${layer.label} quebrada — +1 pedra`
+              : target.wall
+                ? 'Parede escavada — passagem abrindo'
+                : cell.level >= TRAP_LEVEL
+                  ? 'Fosso fundo — bicho pequeno que cair fica preso'
+                  : `${layer.label} removida`,
       wear: hit.wear, cooldown: hit.cooldown,
     };
   }
@@ -1345,12 +1486,23 @@ export class Wildlife {
         changed = true;
       }
     }
-    if (changed) this.rebuildBuriedMarkers();
+    if (changed || this.buriedRevealed.size > 0) {
+      this.rebuildBuriedMarkers();
+    }
+    this.cb.excavationChanged?.(center.x, center.z);
     this.cb.save();
     return true;
   }
 
   private rebuildBuriedMarkers(): void {
+    // Item revelado que já estava no mundo mantém a altura e
+    // CAI para o fundo novo, em vez de teleportar com a fatia.
+    const previousY = new Map<number, number>();
+    for (const child of this.buriedGroup.children) {
+      if (typeof child.userData.buriedId === 'number') {
+        previousY.set(child.userData.buriedId, child.position.y);
+      }
+    }
     this.buriedGroup.clear();
     const colors: Partial<Record<ItemId, number>> = {
       metal: 0xaab4bc, corda: 0xc2a878, tabua: 0xb0824e, pedra: 0x8d8578,
@@ -1364,8 +1516,15 @@ export class Wildlife {
           color: colors[spot.loot] ?? 0xffffff, flatShading: true, roughness: 0.8,
         });
         const item = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), mat);
-        item.position.set(spot.x, this.groundHeightAt(spot.x, spot.z) + 0.18, spot.z);
+        item.position.set(
+          spot.x,
+          previousY.get(spot.id)
+            ?? this.groundHeightAt(spot.x, spot.z) + 0.18,
+          spot.z,
+        );
         item.rotation.set(0.4, spot.id * 1.3, 0.2);
+        item.userData.buriedId = spot.id;
+        item.userData.vy = 0;
         item.castShadow = true;
         this.buriedGroup.add(item);
       } else {
@@ -1528,6 +1687,7 @@ export class Wildlife {
         : species === 'borboleta' ? 'voar' : 'terra',
       swimStamina: 1, brushFactor: 1, brushEffort: 0,
       avoidSide: rng() < 0.5 ? -1 : 1,
+      fallVy: 0, fallStartY: 0, airborne: false,
     };
     this.placeOnGround(animal, 0, true);
     this.animateAnimal(animal, 0, flying ? SPECIES[species].walkSpeed : 0);
@@ -1536,6 +1696,7 @@ export class Wildlife {
 
   private placeOnGround(animal: Animal, dt = 0, snap = false): void {
     const { x, z } = animal.group.position;
+    const prevY = animal.group.position.y;
     const ground = this.groundHeightAt(x, z);
     const water = animalWaterState(animal.species, ground);
     animal.waterState = animal.state === 'voar' ? 'voar' : water.state;
@@ -1567,6 +1728,8 @@ export class Wildlife {
         pitch, animal.heading, animal.bank, 'YXZ',
       ));
     } else if (water.state === 'nadar' || water.state === 'flutuar') {
+      // Cair na água também é queda: sem apoio, desce com
+      // gravidade até a linha d'água em vez de teleportar.
       // Corpo na linha d'água, nunca andando no fundo: quem nada
       // bem flutua alto; quem nada mal fica baixo, debatendo-se,
       // com a cabeça fora e o corpo inclinado pelo esforço.
@@ -1601,6 +1764,67 @@ export class Wildlife {
         ));
         animal.group.position.y += 0.1;
       }
+    }
+    // Sem apoio (cavaram embaixo, borda do fosso, carcaça sobre
+    // o buraco): cai solto com gravidade, sem teleportar para o
+    // fundo. Descida normal de encosta (poucos cm por quadro)
+    // continua assentando direto, sem virar queda.
+    const canFall = animal.species !== 'peixe' && animal.state !== 'voar';
+    if (canFall && !snap && dt > 0) {
+      const desiredY = animal.group.position.y;
+      if (!animal.airborne && prevY > desiredY + 0.14) {
+        animal.airborne = true;
+        animal.fallStartY = prevY;
+        animal.fallVy = Math.min(animal.fallVy, 0);
+      }
+      if (animal.airborne) {
+        animal.fallVy -= 9.8 * dt;
+        const nextY = prevY + animal.fallVy * dt;
+        if (nextY <= desiredY) {
+          const fallHeight = animal.fallStartY - desiredY;
+          animal.group.position.y = desiredY;
+          animal.airborne = false;
+          animal.fallVy = 0;
+          // Pouso de queda de verdade assusta: ave levanta voo,
+          // terrestre foge se der (fosso fundo prende no quadro
+          // seguinte pela regra do fosso). Carcaça só assenta.
+          if (animal.state !== 'morto' && animal.state !== 'preso'
+            && fallHeight > 0.32) {
+            this.spawnDust(
+              new THREE.Vector3(x, desiredY + 0.12, z), 12,
+            );
+            if (animal.species === 'gaivota' || animal.species === 'garca'
+              || animal.species === 'borboleta') {
+              animal.state = 'voar';
+              animal.timer = Math.max(animal.timer, 7);
+              animal.flyHeight = Math.max(animal.flyHeight, 0.5);
+              animal.identified = true;
+              animal.suspicion = animal.temperament.threshold;
+              this.startFlee(animal);
+            } else {
+              animal.identified = true;
+              animal.suspicion = animal.temperament.threshold;
+              animal.distractedT = 0;
+              animal.reactionT = animal.species === 'caranguejo'
+                ? 0
+                : Math.max(0.08, animal.temperament.responseDelay * 0.45);
+              this.alertGroup(animal);
+            }
+          }
+        } else {
+          animal.group.position.y = nextY;
+          // Corpo tomba um pouco na queda, sem girar como peça.
+          targetQ.multiply(new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(
+              clamp(-animal.fallVy * 0.045, 0, 0.34), 0,
+              animal.avoidSide * 0.08,
+            ),
+          ));
+        }
+      }
+    } else if (snap) {
+      animal.airborne = false;
+      animal.fallVy = 0;
     }
     if (snap || dt <= 0) animal.group.quaternion.copy(targetQ);
     else animal.group.quaternion.slerp(targetQ, 1 - Math.exp(-dt * 7));
@@ -2270,6 +2494,18 @@ export class Wildlife {
         return h < -0.85 && h > -3.0;
       }
       if (terrainSlope(x, z) > maxSlope && h > -0.2) return false;
+      // Parede de escavação: bicho não escala parede de fosso
+      // (subida de chão escavado acima de ~2 fatias barra o
+      // rumo; rampa rasa ele sobe) e andando normal não entra
+      // de propósito em fosso fundo — fugindo, pode cair nele.
+      const candidateGround = this.groundHeightAt(x, z);
+      const currentGround = this.groundHeightAt(pos.x, pos.z);
+      if (candidateGround - currentGround > 0.58) return false;
+      if (animal.state !== 'fugir' && animal.state !== 'alerta'
+        && this.depressionAt(x, z) >= TRAP_LEVEL * HOLE_STEP
+        && this.depressionAt(pos.x, pos.z) < TRAP_LEVEL * HOLE_STEP) {
+        return false;
+      }
       const depth = Math.max(0, -h);
       const inWater = currentWater.state === 'nadar'
         || currentWater.state === 'flutuar' || currentWater.state === 'vadear';
@@ -2496,6 +2732,7 @@ export class Wildlife {
   ): void {
     this.elapsed += dt;
     this.updateDigParticles(dt);
+    this.updateBuriedFalls(dt);
     const now = Date.now();
     // Ilha nunca vazia: a cada poucos segundos confere se a
     // população viva basta e se há bicho por perto; se não,
@@ -2527,6 +2764,8 @@ export class Wildlife {
         continue;
       }
       if (animal.state === 'morto') {
+        // Carcaça sem apoio cai para o fundo onde pousar.
+        this.placeOnGround(animal, dt);
         if (now >= animal.expiresAt) {
           animal.state = 'sumido';
           animal.group.visible = false;
@@ -2547,7 +2786,7 @@ export class Wildlife {
       // preso — vale poço ou trincheira, pela profundidade real
       // sob os pés, não pela célula.
       const holeLevel = this.depressionAt(pos.x, pos.z) / HOLE_STEP;
-      if (spec.trappable && animal.state !== 'preso' && holeLevel >= TRAP_LEVEL) {
+      if (spec.trappable && animal.state !== 'preso' && !animal.airborne && holeLevel >= TRAP_LEVEL) {
         const cell = holeCellAt(pos.x, pos.z);
         const center = holeCenter(cell.cx, cell.cz);
         if (Math.hypot(pos.x - center.x, pos.z - center.z) < 0.55) {
@@ -2570,7 +2809,7 @@ export class Wildlife {
           animal.phase += dt * 6;
           animal.heading = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
           this.placeOnGround(animal, dt);
-          pos.y += Math.abs(Math.sin(animal.phase)) * 0.22;
+          if (!animal.airborne) pos.y += Math.abs(Math.sin(animal.phase)) * 0.22;
           this.animateAnimal(animal, dt, 0);
           continue;
         }

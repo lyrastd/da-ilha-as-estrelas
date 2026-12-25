@@ -213,6 +213,48 @@ total. Save antigo (grade grossa de 1,4 m) migra cada célula
 para o bloco 2×2 da grade fina, mesmo centro e profundidade.
 Closes e simulação em `preview-mao/v36-*.png` / `v36.ts`.
 
+Na v13, apoio é de verdade (lógica pura em `src/support.ts`):
+cavar embaixo de planta, pedra pequena, galho, flor, fonte
+coletável, pedra do cenário, grama/mato/flor decorativa ou
+bicho tira o apoio e o objeto cai solto — desce com a
+escavação, tomba/rola para o fundo ou para a borda conforme o
+formato (planta tomba sem rolar, pedra/concha rolam, galho
+deita, matacão afunda e inclina), sem flutuar nem ficar preso
+na célula. Bicho cai com gravidade, assusta e foge se der
+(ave levanta voo; fosso fundo prende ao pousar); carcaça e
+soterrado revelado também caem. Fonte que cai continua
+coletável onde pousar e as porções renascem nela; item solto
+coletado renasce no ponto original declarado e, se o buraco
+continuar, cai de novo; pedra do cenário idem. Posições
+pousadas persistem no save. Junto ao tronco, a base da árvore
+é um CONE de raiz: o limite de escavação abre conforme desce
+(0,62 m de raio por metro de profundidade) até o raio máximo
+(2,15× a coroa) e só daí a parede pode descer vertical
+encostada nesse raio — coroa e raízes radiais visíveis
+acompanham o perfil na parede escavada, e o pedestal que sobra
+tem exatamente essa rampa. Raiz lateral exposta na parede do
+cone é material duro cortável com machado (rende madeira na
+primeira fatia); a base em cone é intocável e a árvore continua
+em pé — cortar raízes não derruba a árvore (derrubada continua
+só pelo tronco). Casa/barraca abandonada e estruturas
+colocáveis grandes (cabana, abrigo, mesa; fogueira pelo círculo
+de pedras e tripé pelos três pés) seguem a regra do Thiago:
+em pé enquanto duas ou mais pontas/apoios ainda estiverem
+sobre o solo OU metade da base, em qualquer orientação, ainda
+estiver sobre o solo — cavar embaixo de uma parede é permitido,
+quem sustenta é o resto da estrutura. Com apoio parcial a
+estrutura inclina/afunda um pouco para o lado sem solo e
+continua utilizável (aterrar devolve a pose); sem base, desaba
+com movimento legível e poeira, o jogador é empurrado para
+fora da pegada, e vira escombro baixo atravessável: componentes
+da cabana continuam coletáveis nos escombros (livro/página
+pousa neles), mesa/abrigo viram escombros coletáveis que
+devolvem recursos, fogueira apaga abafada mantendo pedras/
+cinzas/combustível recuperáveis e tripé tombado volta para a
+mochila com a carne. Desabamento é irreversível e persiste no
+save; cerca e fogueira-ruína do quintal da cabana não tombam
+junto com a casa. Closes em `preview-mao/v37-*.png`.
+
 ## Como rodar
 
 ```bash
@@ -520,6 +562,8 @@ cisalhamento/rajadas.
 - `src/campfire.ts` — lógica pura da fogueira como sistema:
   combustível por material, queima/cinzas, acender/abafar,
   região de armar, migração do save antigo.
+- `src/support.ts` — lógica pura de apoio/queda/desabamento:
+  regra das duas pontas/metade da base e corpo solto caindo.
 - `src/roasting.ts` — lógica pura do assado por lados (espeto e
   tripé): tempos, virada, queima, pausa sem fogo, cor da carne.
 - `src/geometry.ts` — mescla de geometrias simples.

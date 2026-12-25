@@ -6,6 +6,9 @@ import {
 } from './density';
 import { mergeGeometries } from './geometry';
 import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
+import {
+  looseBodyAt, stepLooseBody, type LooseBody, type LooseBodyOptions,
+} from './support';
 
 /**
  * A ilha: altura analítica determinística sobre a costa assimétrica
@@ -570,6 +573,25 @@ export interface Vegetation {
   setRockFraction: (index: number, fraction: number) => void;
   /** Grama maleável: dobra perto do jogador (uniform do shader). */
   updateGrass: (playerPos: THREE.Vector3, time: number) => void;
+  /**
+   * Objetos pequenos sem apoio caem (v13): grama, mato, flor
+   * decorativa e pedra do cenário descem/tombam/rolam para o
+   * fundo quando escavam embaixo. `center` limita a varredura
+   * ao entorno da fatia mexida; corpos já caindo continuam.
+   */
+  updateExcavation: (
+    dt: number,
+    groundHeightAt: (x: number, z: number) => number,
+    depressionAt: (x: number, z: number) => number,
+    center?: { x: number; z: number } | null,
+  ) => void;
+  /** Assenta tudo de uma vez (save carregado com buracos). */
+  settleExcavation: (
+    groundHeightAt: (x: number, z: number) => number,
+    depressionAt: (x: number, z: number) => number,
+  ) => void;
+  /** Pedra renascida volta ao ponto original (e cai de novo se houver buraco). */
+  resetRock: (index: number) => void;
 }
 
 /** Raio da clareira ao redor do nascimento: nada grande bloqueando a vista. */
@@ -785,6 +807,67 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   group.add(stumps);
   dummy.quaternion.identity();
 
+  // Raiz em CONE (v13): coroa que abre conforme desce — raio
+  // estreito junto ao tronco, prato largo embaixo, seguindo o
+  // mesmo perfil do limite de escavação (animals.ts). Sob o
+  // solo ela fica escondida; ao cavar o entorno, a parede do
+  // buraco revela a coroa inclinada e as raízes radiais
+  // descendo para fora, em vez de tronco cortado flutuando.
+  const rootCrownGeo = new THREE.CylinderGeometry(0.38, 0.86, 1.02, 9, 3);
+  rootCrownGeo.translate(0, -0.39, 0);
+  const rootMat = new THREE.MeshStandardMaterial({
+    color: 0x5d4126, flatShading: true, roughness: 1,
+  });
+  const rootCrowns = new THREE.InstancedMesh(
+    rootCrownGeo, rootMat, treeSpots.length,
+  );
+  rootCrowns.name = 'coroas-de-raiz';
+  rootCrowns.castShadow = true;
+  rootCrowns.receiveShadow = true;
+  group.add(rootCrowns);
+  const ROOTS_PER_TREE = 5;
+  const rootSpokeGeo = new THREE.CylinderGeometry(0.035, 0.095, 1.28, 5);
+  rootSpokeGeo.translate(0, 0.64, 0);
+  const rootSpokes = new THREE.InstancedMesh(
+    rootSpokeGeo, rootMat, treeSpots.length * ROOTS_PER_TREE,
+  );
+  rootSpokes.name = 'raizes-radiais';
+  rootSpokes.castShadow = true;
+  group.add(rootSpokes);
+  const writeRoots = (index: number, felled: boolean, shake = 0): void => {
+    const p = treeSpots[index];
+    if (!p) return;
+    // Toco morto mantém coroa menor; árvore viva, cone inteiro.
+    const k = felled ? 0.68 : 1;
+    dummy.position.set(p.x + shake, p.y - 0.15, p.z);
+    dummy.rotation.set(0, p.rotation, shake * 0.4);
+    dummy.scale.set(p.scale * k * 0.94, p.scale, p.scale * k * 0.94);
+    dummy.updateMatrix();
+    rootCrowns.setMatrixAt(index, dummy.matrix);
+    for (let r = 0; r < ROOTS_PER_TREE; r++) {
+      const angle = p.rotation + (r / ROOTS_PER_TREE) * Math.PI * 2
+        + p.tint * 1.3;
+      // Direção da raiz: para fora e para baixo na inclinação
+      // do cone (abre ~0,62 de raio por metro de profundidade).
+      const dir = new THREE.Vector3(
+        Math.cos(angle) * 0.53, -0.85, Math.sin(angle) * 0.53,
+      ).normalize();
+      dummy.position.set(
+        p.x + shake + Math.cos(angle) * 0.16 * p.scale,
+        p.y - 0.08,
+        p.z + Math.sin(angle) * 0.16 * p.scale,
+      );
+      dummy.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      dummy.scale.setScalar(p.scale * (felled ? 0.55 : 1));
+      dummy.updateMatrix();
+      rootSpokes.setMatrixAt(index * ROOTS_PER_TREE + r, dummy.matrix);
+    }
+    dummy.quaternion.identity();
+    rootCrowns.instanceMatrix.needsUpdate = true;
+    rootSpokes.instanceMatrix.needsUpdate = true;
+  };
+  treeSpots.forEach((_, i) => writeRoots(i, false));
+
   const felledTrees = new Set<number>();
   const writeTree = (index: number, shake = 0): void => {
     const p = treeSpots[index];
@@ -815,6 +898,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     canopies.instanceMatrix.needsUpdate = true;
     branches.instanceMatrix.needsUpdate = true;
     stumps.instanceMatrix.needsUpdate = true;
+    writeRoots(index, felled, shake);
     const collider = colliders[index];
     if (collider) collider.radius = (felled ? 0.34 : 0.28) * p.scale;
     const canopy = canopyColliders[index];
@@ -867,6 +951,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     });
   }
   const rockSpots = [...inlandRocks, ...coastalRocks];
+  // Origem de cada pedra: renascer volta para cá (e cai de novo
+  // se o buraco continuar); x/y/z vivos acompanham a queda.
+  const rockOrigins = rockSpots.map((p) => ({ x: p.x, y: p.y, z: p.z }));
+  const rockBodies = rockSpots.map((p) => looseBodyAt(p.x, p.y, p.z));
+  const rockFractions = rockSpots.map(() => 1);
   const rockColliders: Array<CircleCollider | null> = rockSpots.map((p) => {
     const radius = rockColliderRadius(p.scale);
     if (radius <= 0) return null;
@@ -905,21 +994,37 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     const p = rockSpots[index];
     if (!p) return;
     const f = Math.max(0, Math.min(1, fraction));
+    rockFractions[index] = f;
     // Mesmo esgotando, mantém um resto visível até o último pedaço.
     const visual = f <= 0 ? 0.0001 : rockVisualScale(p.scale, f);
+    const body = rockBodies[index];
     dummy.position.set(p.x, p.y + visual * 0.18, p.z);
-    dummy.rotation.set(p.tint * 0.8, p.rotation, p.tint * 0.5);
+    dummy.rotation.set(
+      p.tint * 0.8 + body.tiltX, p.rotation, p.tint * 0.5 + body.tiltZ,
+    );
     dummy.scale.set(visual, visual * (0.65 + p.tint * 0.4), visual);
     dummy.updateMatrix();
     rockMesh.setMatrixAt(index, dummy.matrix);
     rockMesh.instanceMatrix.needsUpdate = true;
     const collider = rockColliders[index];
     if (collider) {
+      collider.x = p.x;
+      collider.z = p.z;
       collider.radius = rockColliderRadius(p.scale, f);
       collider.topY = rockTopHeight(p, f) ?? undefined;
     }
   };
   const setRockFraction = (index: number, fraction: number): void => writeRock(index, fraction);
+  const resetRock = (index: number): void => {
+    const p = rockSpots[index];
+    const origin = rockOrigins[index];
+    if (!p || !origin) return;
+    p.x = origin.x;
+    p.y = origin.y;
+    p.z = origin.z;
+    rockBodies[index] = looseBodyAt(origin.x, origin.y, origin.z);
+    writeRock(index, rockFractions[index]);
+  };
 
   // --- Tufos de grama: 3 lâminas finas inclinadas em direções diferentes,
   // mescladas numa geometria só (continua um InstancedMesh, sem sombra).
@@ -996,10 +1101,19 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         #endif`,
       );
   };
+  const grassMeshes: Array<{
+    mesh: THREE.InstancedMesh;
+    entries: Array<{ spot: Placement; instance: number }>;
+  }> = [];
   GRASS_VARIANTS.forEach((_, variant) => {
-    const spots = grassSpots.filter((_, i) => grassVariant(i) === variant);
+    const entries = grassSpots
+      .map((spot, i) => ({ spot, i }))
+      .filter(({ i }) => grassVariant(i) === variant)
+      .map(({ spot }, instance) => ({ spot, instance }));
+    const spots = entries.map((e) => e.spot);
     const mesh = new THREE.InstancedMesh(grassGeos[variant], grassMat, spots.length);
     mesh.name = `grama-${variant}`;
+    grassMeshes.push({ mesh, entries });
     fillInstances(
       mesh,
       spots,
@@ -1137,21 +1251,252 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   );
   group.add(stems, heads);
 
+  // --- Objetos pequenos sem apoio caem (v13) -------------------------
+  // Grama, mato baixo, flor decorativa e pedra do cenário são
+  // corpos soltos: cavar embaixo tira o apoio e eles descem com
+  // a escavação, tombam/rolam para o fundo ou para a borda
+  // conforme o formato — planta tomba sem rolar, pedra pequena
+  // rola e quica um pouco, matacão afunda e tomba sem rolar
+  // longe. Nada flutua nem fica preso na célula.
+  interface LooseEntry {
+    kind: 'grama' | 'mato' | 'flor' | 'pedra';
+    spot: Placement;
+    body: LooseBody;
+    originY: number;
+    radius: number;
+    options: LooseBodyOptions;
+    active: boolean;
+    write: () => void;
+  }
+  const looseEntries: LooseEntry[] = [];
+  const tiltEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  for (const { mesh, entries } of grassMeshes) {
+    for (const { spot, instance } of entries) {
+      const entry: LooseEntry = {
+        kind: 'grama', spot, body: looseBodyAt(spot.x, spot.y, spot.z),
+        originY: spot.y, radius: 0.24, active: false,
+        options: { rollFactor: 0.12, restitution: 0, friction: 3, restTilt: 0.85 },
+        write: () => {
+          dummy.position.set(entry.body.x, entry.body.y - 0.05, entry.body.z);
+          tiltEuler.set(
+            entry.body.tiltX + (spot.tint - 0.5) * 0.25,
+            spot.rotation,
+            entry.body.tiltZ + (spot.tint - 0.5) * 0.25,
+          );
+          dummy.quaternion.setFromEuler(tiltEuler);
+          dummy.scale.set(
+            spot.scale * (0.8 + spot.tint * 0.55),
+            spot.scale * (0.75 + ((spot.tint * 7) % 1) * 0.7),
+            spot.scale * (0.8 + ((spot.tint * 13) % 1) * 0.55),
+          );
+          dummy.updateMatrix();
+          mesh.setMatrixAt(instance, dummy.matrix);
+          mesh.instanceMatrix.needsUpdate = true;
+        },
+      };
+      looseEntries.push(entry);
+    }
+  }
+  coverSpots.forEach((spot, instance) => {
+    const entry: LooseEntry = {
+      kind: 'mato', spot, body: looseBodyAt(spot.x, spot.y, spot.z),
+      originY: spot.y, radius: 0.26, active: false,
+      options: { rollFactor: 0.18, restitution: 0, friction: 3, restTilt: 0.8 },
+      write: () => {
+        dummy.position.set(entry.body.x, entry.body.y - 0.03, entry.body.z);
+        tiltEuler.set(entry.body.tiltX, spot.rotation, entry.body.tiltZ);
+        dummy.quaternion.setFromEuler(tiltEuler);
+        dummy.scale.setScalar(spot.scale);
+        dummy.updateMatrix();
+        coverMesh.setMatrixAt(instance, dummy.matrix);
+        coverMesh.instanceMatrix.needsUpdate = true;
+      },
+    };
+    looseEntries.push(entry);
+  });
+  flowerSpots.forEach((spot, instance) => {
+    const entry: LooseEntry = {
+      kind: 'flor', spot, body: looseBodyAt(spot.x, spot.y, spot.z),
+      originY: spot.y, radius: 0.18, active: false,
+      options: { rollFactor: 0.08, restitution: 0, friction: 3.5, restTilt: 1.0 },
+      write: () => {
+        dummy.position.set(entry.body.x, entry.body.y - 0.02, entry.body.z);
+        tiltEuler.set(
+          entry.body.tiltX + (spot.tint - 0.5) * 0.3,
+          spot.rotation,
+          entry.body.tiltZ + (spot.tint - 0.5) * 0.3,
+        );
+        dummy.quaternion.setFromEuler(tiltEuler);
+        dummy.scale.setScalar(spot.scale);
+        dummy.updateMatrix();
+        stems.setMatrixAt(instance, dummy.matrix);
+        heads.setMatrixAt(instance, dummy.matrix);
+        stems.instanceMatrix.needsUpdate = true;
+        heads.instanceMatrix.needsUpdate = true;
+      },
+    };
+    looseEntries.push(entry);
+  });
+  rockSpots.forEach((spot, index) => {
+    const cls = rockClass(spot.scale);
+    const entry: LooseEntry = {
+      kind: 'pedra', spot, body: rockBodies[index],
+      originY: spot.y, radius: Math.max(0.3, 0.62 * rockVisualScale(spot.scale)),
+      active: false,
+      options: cls === 'pequena'
+        ? { rollFactor: 0.85, restitution: 0.22, friction: 1.6, restTilt: 1.2 }
+        : cls === 'media'
+          ? { rollFactor: 0.45, restitution: 0.12, friction: 2.4, restTilt: 0.7 }
+          : { rollFactor: 0.22, restitution: 0.05, friction: 3.2, restTilt: 0.45 },
+      write: () => {
+        // x/y/z vivos da pedra acompanham o corpo: mira, colisor
+        // e plataforma leem o lugar onde ela pousou.
+        spot.x = entry.body.x;
+        spot.y = entry.body.y;
+        spot.z = entry.body.z;
+        writeRock(index, rockFractions[index]);
+      },
+    };
+    looseEntries.push(entry);
+  });
+
+  const sampleSupport = (
+    entry: LooseEntry,
+    groundHeightAt: (x: number, z: number) => number,
+    depressionAt: (x: number, z: number) => number,
+  ) => {
+    const { x, z } = entry.body;
+    const depCenter = depressionAt(x, z);
+    let depMax = depCenter;
+    let depSum = depCenter;
+    let unsupported = depCenter > 0.12 ? 1 : 0;
+    let groundMin = groundHeightAt(x, z);
+    let ux = 0;
+    let uz = 0;
+    const samples = 8;
+    for (let i = 0; i < samples; i++) {
+      const a = (i / samples) * Math.PI * 2;
+      const sx = x + Math.cos(a) * entry.radius;
+      const sz = z + Math.sin(a) * entry.radius;
+      const dep = depressionAt(sx, sz);
+      depMax = Math.max(depMax, dep);
+      depSum += dep;
+      groundMin = Math.min(groundMin, groundHeightAt(sx, sz));
+      if (dep > 0.12) {
+        unsupported++;
+        ux += Math.cos(a);
+        uz += Math.sin(a);
+      }
+    }
+    return {
+      depCenter, depMax,
+      depAvg: depSum / (samples + 1),
+      unsupportedFraction: unsupported / (samples + 1),
+      groundCenter: groundHeightAt(x, z),
+      groundMin,
+      unsupportedDir: { x: ux, z: uz },
+    };
+  };
+
+  const updateExcavation = (
+    dt: number,
+    groundHeightAt: (x: number, z: number) => number,
+    depressionAt: (x: number, z: number) => number,
+    center?: { x: number; z: number } | null,
+  ): void => {
+    for (const entry of looseEntries) {
+      if (!entry.active && center
+        && Math.hypot(entry.body.x - center.x, entry.body.z - center.z) > 3.2) {
+        continue;
+      }
+      const support = sampleSupport(entry, groundHeightAt, depressionAt);
+      const buried = entry.body.y < support.groundCenter - 0.05;
+      if (!entry.active) {
+        if (support.depMax <= 0.12 && !buried
+          && entry.body.y <= support.groundCenter + 0.05) continue;
+        entry.active = true;
+        entry.body.settled = false;
+        // Apoio parcial: tomba para o lado que perdeu o solo.
+        const dir = support.unsupportedDir;
+        const len = Math.hypot(dir.x, dir.z);
+        if (len > 0.1 && support.unsupportedFraction < 0.75) {
+          entry.body.tiltVx += (dir.z / len) * 1.4;
+          entry.body.tiltVz += -(dir.x / len) * 1.4;
+          entry.body.vx += (dir.x / len) * 0.22 * entry.options.rollFactor;
+          entry.body.vz += (dir.z / len) * 0.22 * entry.options.rollFactor;
+        }
+      }
+      // Pedra grande com maioria da base apoiada: afunda e
+      // inclina um pouco, sem cair — o resto da base segura.
+      if (entry.kind === 'pedra' && support.depCenter <= 0.12
+        && support.unsupportedFraction < 0.5 && !entry.body.airborne) {
+        const targetY = entry.originY - support.depAvg * 0.3;
+        entry.body.y += (targetY - entry.body.y) * Math.min(1, dt * 5);
+        const dir = support.unsupportedDir;
+        const len = Math.hypot(dir.x, dir.z) || 1;
+        const tilt = Math.min(0.2, support.depAvg * 0.35);
+        entry.body.tiltX += ((dir.z / len) * tilt - entry.body.tiltX)
+          * Math.min(1, dt * 5);
+        entry.body.tiltZ += ((-(dir.x / len)) * tilt - entry.body.tiltZ)
+          * Math.min(1, dt * 5);
+        entry.write();
+        if (Math.abs(entry.body.y - targetY) < 0.01) entry.active = false;
+        continue;
+      }
+      const e = 0.35;
+      const gradient = {
+        x: (groundHeightAt(entry.body.x + e, entry.body.z)
+          - groundHeightAt(entry.body.x - e, entry.body.z)) / (2 * e),
+        z: (groundHeightAt(entry.body.x, entry.body.z + e)
+          - groundHeightAt(entry.body.x, entry.body.z - e)) / (2 * e),
+      };
+      const floor = entry.kind === 'pedra'
+        ? Math.min(support.groundCenter, support.groundMin + entry.radius * 0.3)
+        : Math.min(support.groundCenter, support.groundMin + 0.06);
+      stepLooseBody(entry.body, dt, floor, gradient, entry.options);
+      entry.write();
+      if (entry.body.settled && !entry.body.airborne) entry.active = false;
+    }
+  };
+
+  const settleExcavation = (
+    groundHeightAt: (x: number, z: number) => number,
+    depressionAt: (x: number, z: number) => number,
+  ): void => {
+    for (const entry of looseEntries) {
+      const support = sampleSupport(entry, groundHeightAt, depressionAt);
+      if (support.depMax <= 0.12) continue;
+      const floor = entry.kind === 'pedra'
+        ? Math.min(support.groundCenter, support.groundMin + entry.radius * 0.3)
+        : Math.min(support.groundCenter, support.groundMin + 0.06);
+      entry.body.y = floor;
+      const dir = support.unsupportedDir;
+      const len = Math.hypot(dir.x, dir.z) || 1;
+      const tilt = Math.min(entry.options.restTilt, support.depAvg * 0.5);
+      entry.body.tiltX = (dir.z / len) * tilt;
+      entry.body.tiltZ = -(dir.x / len) * tilt;
+      entry.body.settled = true;
+      entry.active = false;
+      entry.write();
+    }
+  };
+
   return {
     group,
     colliders,
-    treeSpots: treeSpots.map((p) => ({ x: p.x, y: p.y, z: p.z, scale: p.scale, rotation: p.rotation })),
+    treeSpots,
     setTreeFelled,
     shakeTree,
-    rockSpots: rockSpots.map((p) => ({
-      x: p.x, y: p.y, z: p.z, scale: p.scale, rotation: p.rotation, tint: p.tint,
-    })),
+    rockSpots,
     rockColliders,
     setRockFraction,
     updateGrass: (playerPos: THREE.Vector3, time: number): void => {
       grassUniforms.uPlayerPos.value.copy(playerPos);
       grassUniforms.uTime.value = time;
     },
+    updateExcavation,
+    settleExcavation,
+    resetRock,
   };
 }
 
