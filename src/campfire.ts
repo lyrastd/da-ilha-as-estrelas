@@ -69,7 +69,11 @@ export const FUEL_SPECS: Partial<Record<ItemId, FuelSpec>> = {
   tecido: { seconds: 75, ash: 0.08, heat: 0.8, tinder: 0.85 },
   corda: { seconds: 150, ash: 0.12, heat: 0.75, tinder: 0.45 },
   corda_grossa: { seconds: 360, ash: 0.25, heat: 0.9, tinder: 0.3 },
-  galho: { seconds: 240, ash: 0.3, heat: 1, tinder: 0.25 },
+  // Galho fresco (verde): úmido, demora a pegar e fumega — mau
+  // combustível; o destino dele é virar espeto, não lenha.
+  galho: { seconds: 150, ash: 0.14, heat: 0.55, tinder: 0.05 },
+  // Galho seco: lenha de verdade, pega fácil e sustenta a chama.
+  galho_seco: { seconds: 240, ash: 0.3, heat: 1, tinder: 0.35 },
   bambu: { seconds: 180, ash: 0.22, heat: 1.05, tinder: 0.35 },
   madeira: { seconds: 420, ash: 0.45, heat: 1.15, tinder: 0.15 },
   tabua: { seconds: 360, ash: 0.38, heat: 1.05, tinder: 0.2 },
@@ -97,12 +101,12 @@ export function makeFuelLoad(
 
 /**
  * Fogueira recém-armada do kit construído: nasce apagada, com a
- * lenha da receita dentro (3 galhos = 12 min; 5 madeiras = 35 min,
+ * lenha da receita dentro (3 galhos secos = 12 min; 5 madeiras = 35 min,
  * os tempos de antes) e as pedras da borda recuperáveis.
  */
 export function initialCampfire(kind: CampfireKind): Campfire {
   const grande = kind === 'fogueira_grande';
-  const load = makeFuelLoad(grande ? 'madeira' : 'galho', grande ? 5 : 3)!;
+  const load = makeFuelLoad(grande ? 'madeira' : 'galho_seco', grande ? 5 : 3)!;
   return {
     state: 'apagada',
     fuel: [load],
@@ -132,7 +136,7 @@ export function migrateCampfire(
     if (remainingSec <= 0) {
       return { state: 'cinzas', fuel: [], ash: grande ? 2 : 1, stones };
     }
-    const item: ItemId = grande ? 'madeira' : 'galho';
+    const item: ItemId = grande ? 'madeira' : 'galho_seco';
     const perUnit = FUEL_SPECS[item]!.seconds;
     const qty = Math.max(1, Math.ceil(remainingSec / perUnit));
     return {

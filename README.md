@@ -7,8 +7,9 @@ ferramentas com componentes reaproveitáveis, fogueira/abrigo/mesa de
 trabalho colocáveis e pontos de exploração com livro de receitas
 escondido. O naufrágio é escalável e desmontável por componente. Na
 Camada 4 entram animais caçáveis (caranguejo, gaivota, tartaruga, porco
-do mato e peixe), carcaça coletável por partes, carne que assa na
-fogueira e a pá: cavar areia/terra macia em grade, desenterrar itens
+do mato e peixe), carcaça coletável por partes, fogueira como sistema
+(armar, acender, alimentar, cinzas), carne assada no espeto de
+galho ou no tripé sobre a fogueira e a pá: cavar areia/terra macia em grade, desenterrar itens
 soterrados, abrir fosso-armadilha que prende bicho pequeno e aterrar de
 volta. Fome/sede, aparato de construções grandes, barco navegável e
 espaço entram nas próximas camadas, uma de cada vez, após validação.
@@ -113,6 +114,71 @@ persiste no chão até coletar, sem prazo nem renascimento por
 cima; save antigo com carcaça fora de ordem migra reordenando
 o que resta, no estágio equivalente.
 
+Na v10, a fogueira virou sistema (lógica pura em
+`src/campfire.ts`). Armar é selecionar a região no chão: com o
+kit na mochila, "Armar aqui" mostra prévia do anel de pedras
+seguindo a mira — verde só em chão firme e nivelado, fora de
+água/areia molhada, arbusto denso, pedra/tronco/estrutura e
+buraco, ao alcance sem colar no jogador; vermelho diz o motivo.
+Armada nasce APAGADA, com a lenha da receita dentro e as pedras
+recuperáveis; acender é gesto separado (fricção com isca:
+1,5 s com fibra/tecido na pilha, até ~3,4 s só com lenha).
+Qualquer combustível alimenta, acesa ou apagada — fibra 45 s,
+erva 35 s, flor 25 s, pena 20 s, tecido 75 s, corda 150 s, corda
+grossa 360 s, galho 150 s (fresco fumega), galho seco 240 s,
+bambu 180 s, madeira 420 s, tábua 360 s, couro 180 s — inclusive
+ferramenta montada: queima pelo material de cada parte, parte
+gasta queima proporcionalmente menos e o que não queima (pedra,
+concha, metal) volta para a mochila. Queima carga a carga,
+virando cinza proporcional (cinzas coletáveis); acabando tudo,
+restam cinzas e pedras. Apagar é abafar/espalhar as brasas, sem
+molhar: preserva o combustível não queimado e reacender é o
+mesmo gesto de acender. Desmontar devolve pedras, cinzas e o
+combustível não queimado (inteiro volta inteiro, resto parcial
+volta gasto, quase queimado vira cinza). O fogo é orgânico:
+línguas de chama com fase própria, fumaça, brasas e luz
+tremulando conforme intensidade, material e reserva; pilha
+encolhe/escurece e o monte de cinzas cresce. Painel da fogueira
+(tecla F ou botão) reúne estado, reserva, alimentar, acender/
+abafar, coletar cinzas e desmontar, com gestos em barra de
+progresso. Queima offline conta pelo tempo real; save antigo
+migra (acesa com prazo vira combustível equivalente, apagada
+vira cinzas com pedras, legado sem prazo entra acesa com a lenha
+cheia). Closes da bancada em `preview-mao/v34-*.png`.
+
+Na v11, assar é de verdade (lógica pura em `src/roasting.ts`):
+carne crua não assa mais solta mirando a fogueira. Galho é o
+fresco, ainda verde — cai no chão perto de árvores (com folhas)
+e sai da árvore viva cortando com ferramenta de corte (até 3
+galhos baixos por árvore, rebrota em 5 min; machado: clique no
+tronco, E corta o galho). GALHO SECO é outro recurso: nasce
+longe das árvores, sem folha, é lenha boa e nunca vira espeto.
+ESPETO DE GALHO é 1 galho preparado — descascar e apontar exige
+ferramenta de corte de verdade (mesa sozinha não prepara);
+galho excedente reforça o cabo. Com o espeto equipado e carne
+crua na mochila, E/botão espeta um pedaço (visível na ponta) e
+SEGURAR o clique (ou E, ou o botão no celular) estica o braço
+sobre a fogueira com a mesma animação da lança — soltou, recua
+para o repouso e para de assar. Assa por lados: 12 s por lado
+segurando; lado assado, soltar e apertar de novo vira a carne;
+pronta nos dois lados, E coleta a carne assada. Segurar um lado
+além do ponto ou esquecer a pronta no fogo queima (graça de
+10 s) e vira carne queimada. O galho fresco não pega fogo fácil,
+mas gasta enquanto assa (~6% por assada completa — muitas
+assadas antes de quebrar; se quebrar com carne, ela cai no fogo
+e queima). TRIPÉ DE CHURRASCO é 3 galhos + 1 amarra, construível
+à mão e montável sobre fogueira armada ou acesa: pendurada a
+carne, assa sozinha em 18 s por lado, vira sozinha, avisa quando
+pronta e queima se esquecida (graça de 15 s); fogo apagando
+pausa o assado, e o tempo offline só conta enquanto o fogo
+esteve aceso. Retirar o tripé devolve o kit e a carne no estágio
+em que estava; desmontar a fogueira devolve tripé e carne. A
+carne muda de cor conforme assa (vermelha → marrom → preta) e o
+prompt orienta a ação sem ensinar receita — espeto, tripé e a
+diferença galho × galho seco estão no livro e no diário. Save
+preserva carne espetada, carne no tripé e galhos cortados por
+árvore. Closes em `preview-mao/v35-*.png`.
+
 ## Como rodar
 
 ```bash
@@ -135,7 +201,9 @@ npm run preview
   (Shift = nado rápido, Espaço sobe, Ctrl/C mergulha).
 - Celular: joystick virtual move, arrastar na tela olha, botões PULAR/CORRER
   (nadando viram SUBIR/MERGULHAR), COLETAR contextual e USAR com
-  ferramenta equipada.
+  ferramenta equipada. F (ou botão) abre o painel da fogueira mirada;
+  com espeto equipado e carne espetada, SEGURAR o clique/E/botão
+  mantém assando sobre o fogo e soltar recua.
 - Coleta com MIRA PRECISA: mire de verdade no item a até 2,7 m — E
   coleta no desktop, botão COLETAR no celular (só aparece com alvo bem
   mirado). Tolerância diminuída: alcance 3,4 → 2,7 m; ângulo de mira
@@ -267,8 +335,8 @@ npm run preview
   com a condição na mochila, e a construção consome as mais gastas
   primeiro — o cabo talhado e gasto do machado vira cabo talhado e
   gasto da adaga, nada volta novo. Corda trançada de fibra gasta
-  nasce gasta. Fogueira/abrigo ainda não têm desmontar/recuperar
-  nesta camada, então não ganharam sistema novo de desgaste.
+  nasce gasta. Fogueira desmonta recuperando pedras/cinzas/
+  combustível (v10); abrigo ainda não tem desmontar.
 - Fogueira, abrigo e mesa de trabalho criados são colocáveis pelo
   botão "Colocar aqui" (mesa tem colisão e dá para subir nela).
 - Exploração: naufrágio, cabana abandonada e caverna existem sempre;
@@ -415,6 +483,11 @@ cisalhamento/rajadas.
 - `src/icons.ts` — ícones desenhados da interface (SVG inline por
   item/ferramenta/símbolo). Nenhum emoji na interface: emoji novo
   (galho/pedra) nem glifo tinha em aparelho antigo.
+- `src/campfire.ts` — lógica pura da fogueira como sistema:
+  combustível por material, queima/cinzas, acender/abafar,
+  região de armar, migração do save antigo.
+- `src/roasting.ts` — lógica pura do assado por lados (espeto e
+  tripé): tempos, virada, queima, pausa sem fogo, cor da carne.
 - `src/geometry.ts` — mescla de geometrias simples.
 - `src/main.ts` — montagem da cena e laço principal.
 - `src/handview.ts` — viewmodel da mão + ferramenta/concha em

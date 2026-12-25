@@ -13,7 +13,7 @@
 const PATHS: Record<string, string> = {
   // --- Recursos ------------------------------------------------------
   galho:
-    '<path d="M14 54 L48 12" stroke="#7a5230" stroke-width="7"/><path d="M30 34 L18 24 M39 23 L46 11 M23 43 L11 39" stroke="#7a5230" stroke-width="4"/><circle cx="48" cy="12" r="3.4" fill="#a97c4c"/>',
+    '<path d="M14 54 L48 12" stroke="#5d7a38" stroke-width="7"/><path d="M30 34 L18 24 M39 23 L46 11 M23 43 L11 39" stroke="#5d7a38" stroke-width="4"/><path d="M18 24 q-11 -2 -13 -12 q11 0 14 8 Z" fill="#7fae4e"/><path d="M46 11 q3 -9 11 -10 q-1 10 -9 12 Z" fill="#87c25e"/><circle cx="48" cy="12" r="3.4" fill="#d8e6b8"/>',
   pedra:
     '<path d="M9 45 L17 20 L38 11 L55 25 L51 47 L28 53 Z" fill="#8d8578"/><path d="M17 20 L34 33 L51 47 M34 33 L38 11 M9 45 L34 33" stroke="#6e675c" stroke-width="2.4" fill="none"/><path d="M17 20 L38 11 L34 33 Z" fill="#a79c8c"/>',
   fibra:
@@ -66,6 +66,12 @@ const PATHS: Record<string, string> = {
     '<path d="M46 6 C30 12 18 28 16 50 L12 58 L20 54 C40 50 52 30 46 6 Z" fill="#eef2f4"/><path d="M44 10 C34 24 24 40 16 54" stroke="#aab8c0" stroke-width="3" fill="none"/><path d="M36 22 l10 -2 M29 34 l11 -1 M23 45 l10 0" stroke="#c8d4da" stroke-width="2.6"/>',
   cinza:
     '<path d="M10 52 C16 38 26 32 34 34 C44 32 52 40 55 52 Z" fill="#b9b3aa"/><path d="M18 48 C24 40 34 38 42 42" stroke="#8f887e" stroke-width="3" fill="none"/><circle cx="27" cy="30" r="3" fill="#cfc9c0"/><circle cx="39" cy="24" r="2.4" fill="#cfc9c0"/><path d="M32 18 C29 13 33 10 31 5" stroke="#a9a29a" stroke-width="3" fill="none"/>',
+  galho_seco:
+    '<path d="M14 54 L48 12" stroke="#8a6a44" stroke-width="6"/><path d="M30 34 L17 26 M39 23 L47 10 M23 43 L10 40 M34 28 L30 15" stroke="#8a6a44" stroke-width="3.6"/><circle cx="48" cy="12" r="3.2" fill="#c9a06a"/>',
+  tripe:
+    '<path d="M32 8 L12 56 M32 8 L52 56 M32 8 L32 56" stroke="#7a5230" stroke-width="5.4"/><path d="M25 15 L39 15" stroke="#c2a878" stroke-width="5"/><path d="M32 18 L32 30" stroke="#8a7a68" stroke-width="3.4"/><path d="M23 42 C21 33 29 28 36 30 C44 32 46 40 41 46 C36 52 26 50 23 42 Z" fill="#9a5a30"/><path d="M18 58 L46 58" stroke="#e87a2e" stroke-width="4"/>',
+  carne_queimada:
+    '<path d="M14 38 C10 24 24 10 38 13 C52 16 57 30 50 42 C43 54 26 57 18 49 Z" fill="#2e2622"/><path d="M20 28 l10 8 M32 20 l10 8 M24 42 l10 -6" stroke="#120e0c" stroke-width="3.4"/><path d="M28 12 C25 7 30 5 28 1 M40 13 C37 8 42 6 40 2" stroke="#a9a29a" stroke-width="3" fill="none"/><circle cx="20" cy="48" r="5" fill="#d8cbb0"/>',
   caranguejo:
     '<ellipse cx="32" cy="36" rx="15" ry="10" fill="#d95f3d"/><circle cx="26" cy="26" r="3" fill="#8a3420"/><circle cx="38" cy="26" r="3" fill="#8a3420"/><circle cx="12" cy="24" r="8" fill="#e87a4e"/><circle cx="52" cy="24" r="8" fill="#e87a4e"/><path d="M18 44 L8 52 M22 47 L14 57 M46 44 L56 52 M42 47 L50 57" stroke="#c24e30" stroke-width="4"/>',
   gaivota:
@@ -112,6 +118,9 @@ const PATHS: Record<string, string> = {
     '<path d="M20 60 L36 28" stroke="#6e4c28" stroke-width="8"/><path d="M13 6 L57 11 L53 33 L16 30 Z" fill="#7e7668"/><path d="M13 6 L35 18 L16 30 Z" fill="#a79c8c"/><path d="M33 32 l8 3 M31 38 l8 3" stroke="#b08c54" stroke-width="4.4"/>',
   pa:
     '<path d="M26 58 L38 24" stroke="#7a5230" stroke-width="7"/><path d="M30 8 L50 8 L52 26 C52 36 30 36 30 26 Z" fill="#8d8578"/><path d="M33 12 L47 12" stroke="#a79c8c" stroke-width="3.4"/><path d="M35 30 l7 3" stroke="#c2a878" stroke-width="4"/>',
+
+  espeto:
+    '<path d="M10 58 L50 14" stroke="#5d7a38" stroke-width="5.4"/><path d="M50 14 L57 5 L53 18 Z" fill="#d8e6b8"/><path d="M34 38 C31 29 39 23 46 26 C53 29 54 37 49 42 C44 47 36 46 34 38 Z" fill="#c9574a"/><path d="M18 50 q-9 0 -11 -9 q9 1 12 6 Z" fill="#7fae4e"/>',
 
   // --- Interface -------------------------------------------------------
   livro:

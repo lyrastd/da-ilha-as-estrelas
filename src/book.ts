@@ -432,6 +432,17 @@ const DIAGRAMS: Record<string, { ingredients: SketchItem[]; result: SketchItem }
     ],
     result: { icon: 'pa', label: 'pá' },
   },
+  espeto: {
+    ingredients: [{ icon: 'galho', label: '1× galho + corte' }],
+    result: { icon: 'espeto', label: 'espeto preparado' },
+  },
+  tripe: {
+    ingredients: [
+      { icon: 'galho', label: '3× galho' },
+      { icon: 'fibra', label: '1× amarra' },
+    ],
+    result: { icon: 'tripe', label: 'tripé' },
+  },
   caca: {
     ingredients: [
       { icon: 'lanca', label: 'chegar devagar' },
@@ -450,7 +461,7 @@ const SKETCH_PATHS: Record<string, string> = {
   pedra:
     '<path d="M10 44 L18 20 L38 12 L54 26 L50 46 L28 52 Z" fill="rgba(120,120,125,.35)"/><path d="M18 20 L34 34 L50 46 M34 34 L38 12" fill="none"/>',
   galho:
-    '<path d="M12 54 L46 14" fill="none" stroke-width="5"/><path d="M30 34 L20 24 M38 24 L44 12 M24 42 L12 38" fill="none"/>',
+    '<path d="M12 54 L46 14" fill="none" stroke-width="5"/><path d="M30 34 L20 24 M38 24 L44 12 M24 42 L12 38" fill="none"/><path d="M20 24 q-10 -2 -12 -11 q10 0 13 7 Z M44 12 q3 -9 11 -10 q-1 10 -9 12 Z" fill="rgba(106,140,74,.4)"/>',
   concha:
     '<path d="M32 54 L12 30 A24 24 0 0 1 52 30 Z" fill="rgba(242,167,184,.4)"/><path d="M32 54 L18 22 M32 54 L32 14 M32 54 L46 22" fill="none"/>',
   machado:
@@ -481,6 +492,10 @@ const SKETCH_PATHS: Record<string, string> = {
     '<path d="M28 58 L38 26" fill="none" stroke-width="5"/><path d="M30 8 L50 8 L52 26 C52 36 30 36 30 26 Z" fill="rgba(120,120,125,.45)"/>',
   carne:
     '<path d="M14 38 C10 24 24 10 38 13 C52 16 57 30 50 42 C43 54 26 57 18 49 Z" fill="rgba(201,87,74,.45)"/><circle cx="18" cy="50" r="5" fill="none"/>',
+  espeto:
+    '<path d="M10 58 L50 14" fill="none" stroke-width="4.4"/><path d="M50 14 L57 5 L53 18 Z" fill="rgba(216,230,184,.6)"/><path d="M34 38 C31 29 39 23 46 26 C53 29 54 37 49 42 C44 47 36 46 34 38 Z" fill="rgba(201,87,74,.5)"/>',
+  tripe:
+    '<path d="M32 8 L12 56 M32 8 L52 56 M32 8 L32 56" fill="none" stroke-width="4.4"/><path d="M25 15 L39 15 M32 18 L32 30" fill="none"/><path d="M23 42 C21 33 29 28 36 30 C44 32 46 40 41 46 C36 52 26 50 23 42 Z" fill="rgba(154,90,48,.5)"/>',
   pegadas:
     '<ellipse cx="22" cy="20" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><ellipse cx="42" cy="38" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><circle cx="16" cy="9" r="2.4"/><circle cx="22" cy="7" r="2.4"/><circle cx="28" cy="9" r="2.4"/><circle cx="36" cy="27" r="2.4"/><circle cx="42" cy="25" r="2.4"/><circle cx="48" cy="27" r="2.4"/>',
 };

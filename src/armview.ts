@@ -161,6 +161,20 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
       [-30, 10, 5], [-74, 40, -2, 39],
     ),
   },
+  // Espeto (v11): MESMA animação da lança, por desenho do
+  // Thiago — inicial é o repouso da lança e final é a estocada
+  // dela, mantida enquanto ele segura o clique assando.
+  espeto: {
+    inicial: inicialPadrao(),
+    final: encaixe(
+      [-0.034, 0.134, 0.082], [9, 81, 46], 1.65,
+      [-18.5, -6, -1], [-65, 24, -3, 23],
+      {
+        geral: 0, indicador: -24, medio: -11,
+        anelar: -6, minimo: 25.5, polegar: -25.5,
+      },
+    ),
+  },
   // Pá (Camada 4): pose completada no padrão do martelo dele —
   // cavar é golpe para baixo com o cotovelo esticando.
   pa: {
@@ -254,6 +268,7 @@ export class ArmView {
   private toolHolder = new THREE.Group();
   private shellHolder = new THREE.Group();
   private tools: Map<ToolKind, THREE.Group>;
+  private skewerMeat: THREE.Mesh;
   private shell: THREE.Group;
   private shellWater: THREE.Mesh;
   private kind: ToolKind | null = null;
@@ -269,6 +284,7 @@ export class ArmView {
   constructor(private onReady: () => void) {
     const built = buildToolModels();
     this.tools = built.models;
+    this.skewerMeat = built.skewerMeat;
     this.shell = built.shell;
     this.shellWater = built.shellWater;
     for (const model of this.tools.values()) this.toolHolder.add(model);
@@ -509,6 +525,23 @@ export class ArmView {
     this.swingKind = this.kind;
     this.swingDurationMs = Math.max(1, durationSeconds * 1000);
     this.swingStartedAt = performance.now();
+  }
+
+  /**
+   * Segurar assando (espeto): fixa a interpolação inicial→final
+   * da lança na fração dada — 0 repouso, 1 esticado sobre o
+   * fogo. null devolve o golpe normal. Quem chama anima a
+   * fração conforme o clique pressionado/solto.
+   */
+  setHoldAmount(amount: number | null): void {
+    this.previewSwing(amount);
+  }
+
+  /** Carne no espeto: visível, cor do assado e giro da virada. */
+  setSkewerMeat(visible: boolean, colorHex: number, flipAngle: number): void {
+    this.skewerMeat.visible = visible;
+    (this.skewerMeat.material as THREE.MeshStandardMaterial).color.setHex(colorHex);
+    this.skewerMeat.rotation.y = flipAngle;
   }
 
   /** Bancada de closes: fixa o golpe numa fração inicial→final. */

@@ -20,7 +20,7 @@ import {
   type CircleCollider, type RockSpot, type SlowZone, type Vegetation,
 } from './island';
 import {
-  AXE_KINDS, BOOK_RECIPES, IMPACT_KINDS, ITEM_IDS, ITEM_META, MAX_COMPONENTS, MAX_QTY_PER_TYPE,
+  AXE_KINDS, BOOK_RECIPES, CUT_KINDS, IMPACT_KINDS, ITEM_IDS, ITEM_META, MAX_COMPONENTS, MAX_QTY_PER_TYPE,
   PAGE_RECIPES, PICK_KINDS, RECIPE_TEXT, TOOL_META,
   allocateConsumption, assignPartConditions, breakTool, disassemble,
   emptyInventory, evaluateConstruction, migrateCrafted, migrateLoose,
@@ -33,6 +33,11 @@ import {
 import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
+import {
+  advanceRoast, flipRoast, heatRate, meatColorHex, newRoast,
+  normalizeRoast, roastProgress, roastStage, ROAST_TIMES,
+  type RoastState,
+} from './roasting';
 import {
   addFuel, advanceCampfire, campfirePlacement, campfireRadius, collectAsh,
   collectableAsh, dismantleReturns, fireIntensity, formatBurnTime, fuelSpec,
@@ -64,13 +69,16 @@ import {
 
 export type ResourceType =
   | 'galho' | 'pedra' | 'fibra' | 'fruta' | 'concha'
-  | 'fruta_dourada' | 'erva' | 'bambu' | 'flor';
+  | 'fruta_dourada' | 'erva' | 'bambu' | 'flor' | 'galho_seco';
 
 // Ordem importa: tipos antigos primeiro (posições/índices do save
 // não mudam), flora nova entra depois no mesmo sorteio.
 const TYPES: ResourceType[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
   'fruta_dourada', 'erva', 'bambu', 'flor',
+  // Galho seco entra por último: o sorteio dos tipos antigos (e
+  // os índices do save) não se desloca.
+  'galho_seco',
 ];
 
 const META: Record<ResourceType, { label: string; plural: string }> = {
@@ -83,6 +91,7 @@ const META: Record<ResourceType, { label: string; plural: string }> = {
   erva: { label: 'Erva', plural: 'Ervas' },
   bambu: { label: 'Bambu', plural: 'Bambus' },
   flor: { label: 'Flor', plural: 'Flores' },
+  galho_seco: { label: 'Galho seco', plural: 'Galhos secos' },
 };
 
 const SAVE_KEY = 'da-ilha-as-estrelas-camada3-v1';
@@ -156,11 +165,13 @@ export interface PlacedStructure {
   expired?: boolean;
   /** Estado da fogueira como sistema (v10): combustível, cinzas, pedras. */
   fire?: Campfire;
+  /** Tripé de churrasco montado sobre a fogueira (v11) + carne. */
+  tripe?: { meat: RoastState | null };
   /** Integridade da estrutura (abrigo reforçado = 2, simples = 1). */
   integrity?: number;
 }
 const PLACED_KINDS: PlacedKind[] = ['fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa'];
-function isCampfireKind(kind: PlacedKind): kind is CampfireKind {
+function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
   return kind === 'fogueira' || kind === 'fogueira_grande';
 }
 
@@ -188,6 +199,8 @@ interface SaveData {
   wreckComponents?: Partial<Record<WreckComponentId, number>>;
   cabinComponents?: Partial<Record<CabinComponentId, number>>;
   placed?: PlacedStructure[];
+  /** Carne espetada no espeto (v11), com o assado por lados. */
+  skewerMeat?: { toolId: string; roast: RoastState } | null;
   trees?: Record<string, { hits: number; felledUntil: number }>;
   /** Pedras do cenário já coletadas: resto e renascimento por índice. */
   rocks?: Record<string, { remaining: number; respawnAt: number }>;
@@ -314,11 +327,25 @@ function buildShellGeometry(): THREE.BufferGeometry {
 function buildGeometry(type: ResourceType): THREE.BufferGeometry {
   switch (type) {
     case 'galho': {
-      // Galho caído: tronco fino deitado + dois gravetos saindo dele.
+      // Galho fresco caído perto da árvore: tronco fino deitado,
+      // gravetos e folhas ainda verdes denunciando o frescor —
+      // é o galho do espeto (o seco é outro recurso, sem folha).
       const main = place(new THREE.CylinderGeometry(0.06, 0.095, 1.55, 6), 0, 0.09, 0, [0, 0, Math.PI / 2]);
       const twigA = place(new THREE.CylinderGeometry(0.028, 0.045, 0.7, 5), 0.34, 0.2, 0.18, [0.9, 0, 1.05]);
       const twigB = place(new THREE.CylinderGeometry(0.024, 0.04, 0.58, 5), -0.36, 0.18, -0.15, [-0.8, 0, 2.0]);
-      return mergeGeometries([main, twigA, twigB]);
+      const leafA = place(new THREE.ConeGeometry(0.17, 0.42, 5), 0.52, 0.3, 0.3, [0.7, 0, -0.8], [1, 1, 0.45]);
+      const leafB = place(new THREE.ConeGeometry(0.14, 0.36, 5), -0.52, 0.26, -0.26, [-0.6, 0, 0.9], [1, 1, 0.45]);
+      const leafC = place(new THREE.ConeGeometry(0.12, 0.3, 5), 0.1, 0.3, -0.14, [0.4, 0, -0.4], [1, 1, 0.45]);
+      return mergeGeometries([main, twigA, twigB, leafA, leafB, leafC]);
+    }
+    case 'galho_seco': {
+      // Galho seco longe das árvores: fino, quebradiço, sem folha
+      // nenhuma — lenha, não espeto.
+      const main = place(new THREE.CylinderGeometry(0.045, 0.075, 1.45, 6), 0, 0.08, 0, [0, 0, Math.PI / 2]);
+      const twigA = place(new THREE.CylinderGeometry(0.02, 0.036, 0.62, 5), 0.3, 0.18, 0.16, [0.9, 0, 1.05]);
+      const twigB = place(new THREE.CylinderGeometry(0.018, 0.032, 0.52, 5), -0.32, 0.16, -0.14, [-0.8, 0, 2.0]);
+      const twigC = place(new THREE.CylinderGeometry(0.015, 0.028, 0.44, 5), 0.02, 0.2, -0.1, [-0.5, 0, 1.2]);
+      return mergeGeometries([main, twigA, twigB, twigC]);
     }
     case 'pedra': {
       // Três pedras pequenas agrupadas — lê como "pedra coletável".
@@ -411,6 +438,7 @@ function buildMaterial(type: ResourceType): THREE.MeshStandardMaterial {
   const base = { flatShading: true, roughness: 1 };
   switch (type) {
     case 'galho':
+    case 'galho_seco':
       return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
     case 'pedra':
       return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
@@ -441,7 +469,11 @@ function buildMaterial(type: ResourceType): THREE.MeshStandardMaterial {
 function instanceColor(type: ResourceType, tint: number): THREE.Color {
   switch (type) {
     case 'galho':
-      return tmpColor.setHSL(0.07, 0.5, 0.34 + tint * 0.14).clone();
+      // Fresco: verde-amarronzado, com folha.
+      return tmpColor.setHSL(0.19 + tint * 0.03, 0.42, 0.3 + tint * 0.12).clone();
+    case 'galho_seco':
+      // Seco: marrom acinzentado, sem verde nenhum.
+      return tmpColor.setHSL(0.07, 0.32, 0.3 + tint * 0.12).clone();
     case 'pedra':
       return tmpColor.setHSL(0.08, 0.06 + tint * 0.05, 0.46 + tint * 0.18).clone();
     case 'fibra':
@@ -477,6 +509,10 @@ interface CampfireVisual {
   phase: number;
   /** Assinatura do combustível/cinza: reconstrói a pilha só ao mudar. */
   fuelSignature: string;
+  /** Carne pendurada no tripé (cor/giro atualizados por quadro). */
+  tripeMeat: THREE.Mesh | null;
+  tripeMeatGroup: THREE.Group | null;
+  tripeFlipAngle: number;
 }
 
 export class ResourceSystem {
@@ -498,8 +534,15 @@ export class ResourceSystem {
   private aimedAnimalLabel: string | null = null;
   /** Fogueira mirada em qualquer estado (assar/acender/painel). */
   private aimedCampfire: PlacedStructure | null = null;
-  /** Fogueira acesa mirada com carne crua na mochila (assar). */
-  private aimedFire: PlacedStructure | null = null;
+  /** Carne espetada no espeto (assa segurando o clique/botão). */
+  private skewerMeat: { toolId: string; roast: RoastState } | null = null;
+  /** Clique/botão pressionado mantendo o espeto sobre o fogo. */
+  private roastHold = false;
+  /** Fração repouso→esticado do espeto (animação da lança). */
+  private roastAmount = 0;
+  private skewerFlipAngle = 0;
+  private skewerWearAcc = 0;
+  private roastSaveT = 0;
   /** Modo de armar: prévia da região seguindo a mira no chão. */
   private placement: {
     kind: CampfireKind;
@@ -539,7 +582,11 @@ export class ResourceSystem {
   private nextSwingAt = 0;
   private placedGroup = new THREE.Group();
   private fireVisuals = new Map<PlacedStructure, CampfireVisual>();
-  private treeState = new Map<number, { hits: number; felledUntil: number }>();
+  private treeState = new Map<number, {
+    hits: number; felledUntil: number;
+    /** Galhos frescos cortados dela + quando rebrotam. */
+    green: number; greenUntil: number;
+  }>();
   private treeShake = new Map<number, number>();
   /** Pedras do cenário: resto coletável e renascimento por índice. */
   private rockState = new Map<number, { remaining: number; respawnAt: number }>();
@@ -557,6 +604,7 @@ export class ResourceSystem {
   /** Concha-recipiente equipada na mão (barra, como ferramenta). */
   private shellEquipped = false;
   private shellModel: THREE.Group | null = null;
+  private fallbackSkewerMeat: THREE.Mesh | null = null;
   /** Braço importado (viewmodel principal); procedural é fallback. */
   private armView: ArmView | null = null;
   private prevSwingT = 1;
@@ -885,6 +933,11 @@ export class ResourceSystem {
         }
         case 'flor':
           return h > 0.9 && h < 13.5 && s < 0.55;
+        case 'galho_seco':
+          // Seco nasce longe das árvores (clareira, orla, encosta):
+          // perto de árvore o galho caído ainda está fresco.
+          return h > 0.35 && h < 14 && s < 0.62
+            && treeSpots.every((t) => Math.hypot(t.x - x, t.z - z) > 6.5);
       }
     };
 
@@ -1421,12 +1474,25 @@ export class ResourceSystem {
                 until: typeof pl.until === 'number' && Number.isFinite(pl.until) ? pl.until : undefined,
                 expired: pl.expired === true,
               });
+              let litSeconds = 0;
               if (fire.state === 'acesa' && fire.lastBurnAt !== undefined) {
                 const elapsed = Math.max(0, (Date.now() - fire.lastBurnAt) / 1000);
+                litSeconds = Math.min(elapsed, totalFuelSeconds(fire));
                 fire = advanceCampfire(fire, elapsed).fire;
                 if (fire.state === 'acesa') fire.lastBurnAt = Date.now();
               }
               placed.fire = fire;
+              // Tripé montado sobre a fogueira + carne pendurada:
+              // o assado avança pelo tempo em que o fogo ficou
+              // aceso fora do jogo (vira sozinho, pode queimar).
+              const rawTripe = (pl as PlacedStructure).tripe;
+              if (rawTripe && typeof rawTripe === 'object') {
+                let meat = normalizeRoast(rawTripe.meat, 'tripe');
+                if (meat && litSeconds > 0) {
+                  meat = advanceRoast(meat, litSeconds, 1).state;
+                }
+                placed.tripe = { meat };
+              }
             }
             return placed;
           });
@@ -1448,12 +1514,25 @@ export class ResourceSystem {
         for (const [key, value] of Object.entries(data.trees)) {
           const index = Number(key);
           if (Number.isInteger(index) && value && typeof value === 'object') {
+            const v = value as {
+              hits?: number; felledUntil?: number;
+              green?: number; greenUntil?: number;
+            };
             this.treeState.set(index, {
-              hits: Math.max(0, Math.floor(value.hits ?? 0)),
-              felledUntil: Math.max(0, value.felledUntil ?? 0),
+              hits: Math.max(0, Math.floor(v.hits ?? 0)),
+              felledUntil: Math.max(0, v.felledUntil ?? 0),
+              green: Math.max(0, Math.floor(v.green ?? 0)),
+              greenUntil: Math.max(0, v.greenUntil ?? 0),
             });
           }
         }
+      }
+      // Carne espetada guardada no espeto (save antigo: nenhuma).
+      if (data.skewerMeat && typeof data.skewerMeat === 'object'
+        && this.crafted.some((c) => c.id === data.skewerMeat!.toolId
+          && c.kind === 'espeto')) {
+        const roast = normalizeRoast(data.skewerMeat.roast, 'espeto');
+        if (roast) this.skewerMeat = { toolId: data.skewerMeat.toolId, roast };
       }
     } catch {
       // localStorage indisponível (arquivo local restrito): joga sem salvar.
@@ -1478,7 +1557,10 @@ export class ResourceSystem {
       }
       const trees: NonNullable<SaveData['trees']> = {};
       for (const [index, state] of this.treeState) {
-        if (state.hits > 0 || state.felledUntil > Date.now()) trees[String(index)] = { ...state };
+        if (state.hits > 0 || state.felledUntil > Date.now()
+          || state.green > 0 || state.greenUntil > Date.now()) {
+          trees[String(index)] = { ...state };
+        }
       }
       const rocks: NonNullable<SaveData['rocks']> = {};
       for (const [index, state] of this.rockState) {
@@ -1501,6 +1583,7 @@ export class ResourceSystem {
         wreckComponents: { ...this.exploration.state.wreckComponents },
         cabinComponents: { ...this.exploration.state.cabinComponents },
         placed: [...this.placed],
+        skewerMeat: this.skewerMeat,
         trees,
         rocks,
         layer4: this.wildlife.saveData(),
@@ -1617,14 +1700,16 @@ export class ResourceSystem {
         }
         const actions = document.createElement('div');
         actions.className = 'cell-actions';
-        if ((PLACED_KINDS as string[]).includes(id) && this.inventory[id] > 0) {
+        if (((PLACED_KINDS as string[]).includes(id) || id === 'tripe')
+          && this.inventory[id] > 0) {
           const placeBtn = document.createElement('button');
           placeBtn.type = 'button';
           const isFire = id === 'fogueira' || id === 'fogueira_grande';
-          placeBtn.textContent = isFire ? 'Armar no chão…' : 'Colocar aqui';
+          placeBtn.textContent = isFire ? 'Armar no chão…'
+            : id === 'tripe' ? 'Montar na fogueira mirada' : 'Colocar aqui';
           placeBtn.addEventListener('click', () => {
             if (isFire) this.startCampfirePlacement(id as CampfireKind);
-            else this.placeStructure(id as PlacedKind);
+            else this.placeStructure(id as PlacedKind | 'tripe');
           });
           actions.appendChild(placeBtn);
         }
@@ -1670,7 +1755,7 @@ export class ResourceSystem {
     if (!grid || !slots || !fuseBtn) return;
     grid.innerHTML = '';
     for (const id of ITEM_IDS) {
-      if ((PLACED_KINDS as string[]).includes(id) || id === 'concha_agua') continue;
+      if ((PLACED_KINDS as string[]).includes(id) || id === 'concha_agua' || id === 'tripe') continue;
       const have = this.total(id);
       const selected = (this.fusionSelection[id] ?? 0) > 0;
       if (have === 0 && !selected) continue;
@@ -1921,7 +2006,7 @@ export class ResourceSystem {
     } else if (!this.discoveries.has('pa')) {
       text = 'Experimente construir uma pá e cavar areia e terra macia';
     } else if (this.inventory.carne_crua > 0) {
-      text = 'Asse a carne crua numa fogueira acesa';
+      text = 'Prepare a carne no fogo: espeto de galho ou tripé sobre a fogueira';
     } else {
       text = 'Cace, cave e continue explorando a ilha';
     }
@@ -1977,7 +2062,11 @@ export class ResourceSystem {
         return;
       }
       if (e.repeat) return;
-      if (e.code === 'KeyE') this.interact();
+      if (e.code === 'KeyE') {
+        // Segurar E também mantém o espeto sobre o fogo.
+        if (this.canRoastHold()) this.startRoastHold();
+        else this.interact();
+      }
       if (e.code === 'KeyF' && this.aimedCampfire && !this.placement) {
         this.openCampfirePanel(this.aimedCampfire);
       }
@@ -2008,23 +2097,53 @@ export class ResourceSystem {
         if (document.pointerLockElement) this.confirmCampfirePlacement();
         return;
       }
-      if (document.pointerLockElement && (this.equipped() || this.shellEquipped)) this.useTool();
+      if (!document.pointerLockElement) return;
+      // Espeto na mão: clique LONGO mantém assando (esticado
+      // sobre o fogo); soltou, recua. Clique curto não golpeia.
+      if (this.equipped()?.kind === 'espeto') {
+        if (this.canRoastHold()) this.startRoastHold();
+        else this.skewerHint();
+        return;
+      }
+      if (this.equipped() || this.shellEquipped) this.useTool();
+    });
+    window.addEventListener('mouseup', () => this.stopRoastHold());
+    window.addEventListener('blur', () => this.stopRoastHold());
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'KeyE') this.stopRoastHold();
     });
     if (this.collectBtn) {
       const collect = (e: Event) => {
         e.preventDefault();
-        this.interact();
+        // Botão ASSAR segurado = clique longo no celular.
+        if (this.canRoastHold()) this.startRoastHold();
+        else this.interact();
       };
       this.collectBtn.addEventListener('touchstart', collect, { passive: false });
       this.collectBtn.addEventListener('pointerdown', collect);
+      const release = () => this.stopRoastHold();
+      this.collectBtn.addEventListener('touchend', release);
+      this.collectBtn.addEventListener('pointerup', release);
+      this.collectBtn.addEventListener('pointerleave', release);
+      this.collectBtn.addEventListener('pointercancel', release);
     }
     if (this.useBtn) {
       const use = (e: Event) => {
         e.preventDefault();
+        if (this.equipped()?.kind === 'espeto') {
+          if (this.canRoastHold()) this.startRoastHold();
+          else this.skewerHint();
+          return;
+        }
         this.useTool();
       };
       this.useBtn.addEventListener('touchstart', use, { passive: false });
       this.useBtn.addEventListener('pointerdown', use);
+      const release = () => this.stopRoastHold();
+      this.useBtn.addEventListener('touchend', release);
+      this.useBtn.addEventListener('pointerup', release);
+      this.useBtn.addEventListener('pointerleave', release);
+      this.useBtn.addEventListener('pointercancel', release);
     }
     document.getElementById('btn-fuse')?.addEventListener('click', () => this.tryFuse());
     document.querySelectorAll('.backpack-tab').forEach((el) => {
@@ -2065,6 +2184,9 @@ export class ResourceSystem {
     this.fusionSelection = {};
     this.fusionMsg = '';
     this.placed = [];
+    this.skewerMeat = null;
+    this.roastHold = false;
+    this.roastAmount = 0;
     this.rebuildPlaced();
     this.closeBook(true);
     this.bookPage = 0;
@@ -2170,7 +2292,7 @@ export class ResourceSystem {
     const status = document.getElementById('campfire-status');
     if (status) {
       status.textContent = fire.state === 'acesa'
-        ? `Queimando — combustível para mais ${formatBurnTime(total)}. Mire com carne crua e aperte E para assar.`
+        ? `Queimando — combustível para mais ${formatBurnTime(total)}. Carne só assa no espeto segurado sobre o fogo ou pendurada no tripé.`
         : fire.state === 'apagada'
           ? `Armada e apagada, com combustível para ${formatBurnTime(total)}. Acenda por fricção quando quiser.`
           : 'Só restam cinzas e as pedras da borda. Coloque combustível novo ou desmonte para recuperar as pedras.';
@@ -2192,6 +2314,18 @@ export class ResourceSystem {
       stoneChip.className = 'cf-chip';
       stoneChip.innerHTML = `${iconSvg('pedra', 18)}<span>Pedras da borda · ${fire.stones}</span>`;
       fuelEl.appendChild(stoneChip);
+      if (pl.tripe) {
+        const tripeChip = document.createElement('span');
+        tripeChip.className = 'cf-chip';
+        const meat = pl.tripe.meat;
+        const meatLabel = !meat ? 'sem carne'
+          : roastStage(meat) === 'pronta' ? 'carne pronta!'
+            : roastStage(meat) === 'queimada' ? 'carne queimada'
+              : roastStage(meat) === 'virar' ? 'virando a carne…'
+                : `carne assando (${Math.round(roastProgress(meat) * 100)}%)`;
+        tripeChip.innerHTML = `${iconSvg('tripe', 18)}<span>Tripé · ${meatLabel}</span>`;
+        fuelEl.appendChild(tripeChip);
+      }
     }
 
     const actions = document.getElementById('campfire-actions');
@@ -2216,9 +2350,23 @@ export class ResourceSystem {
       if (fire.state === 'acesa') {
         addAction('Abafar as brasas (apagar sem molhar)', () => this.startFireGesture('abafar', pl),
           this.fireGesture !== null);
-        if (this.inventory.carne_crua > 0) {
-          addAction('Assar 1 carne', () => { this.aimedFire = pl; this.roastMeat(); this.refreshCampfirePanel(); });
-        }
+      }
+      // Tripé sobre a fogueira (armada ou acesa): pendurar, coletar,
+      // retirar. Assar direto mirando a fogueira não existe mais.
+      if (!pl.tripe && this.inventory.tripe > 0) {
+        addAction('Montar tripé de churrasco sobre a fogueira', () => this.mountTripe(pl));
+      }
+      if (pl.tripe && !pl.tripe.meat && this.inventory.carne_crua > 0) {
+        addAction('Pendurar 1 carne crua no tripé', () => this.hangTripeMeat(pl));
+      }
+      if (pl.tripe?.meat && (pl.tripe.meat.ready || pl.tripe.meat.burned)) {
+        addAction(
+          pl.tripe.meat.burned ? 'Coletar carne queimada do tripé' : 'Coletar carne assada do tripé',
+          () => this.collectTripeMeat(pl),
+        );
+      }
+      if (pl.tripe) {
+        addAction('Retirar o tripé', () => this.removeTripe(pl));
       }
       if (collectableAsh(fire) > 0) {
         addAction(`Coletar cinzas (${collectableAsh(fire)})`, () => this.collectCampfireAsh(pl));
@@ -2273,7 +2421,8 @@ export class ResourceSystem {
     const note = document.getElementById('campfire-note');
     if (note) {
       note.textContent = 'Abafar espalha e cobre as brasas sem molhar: apaga preservando o combustível que não queimou, '
-        + 'para reacender depois. O que queima até o fim vira cinza coletável; as pedras da borda sempre voltam ao desmontar.';
+        + 'para reacender depois. Carne assa no espeto de galho segurado sobre o fogo ou pendurada no tripé, por lados; '
+        + 'esquecer no fogo queima. O que queima até o fim vira cinza coletável; as pedras da borda sempre voltam ao desmontar.';
     }
   }
 
@@ -2347,9 +2496,18 @@ export class ResourceSystem {
         part.origin ?? ITEM_META[part.item].label.toLowerCase());
       recovered.push(`${part.qty}× ${ITEM_META[part.item].label.toLowerCase()}`);
     }
+    if (pl.tripe) {
+      this.inventory.tripe++;
+      recovered.push('tripé');
+      if (pl.tripe.meat) {
+        const meatItem = pl.tripe.meat.burned ? 'carne_queimada'
+          : pl.tripe.meat.ready ? 'carne_assada' : 'carne_crua';
+        this.inventory[meatItem]++;
+        recovered.push(ITEM_META[meatItem].label.toLowerCase());
+      }
+    }
     this.placed = this.placed.filter((other) => other !== pl);
     if (this.aimedCampfire === pl) this.aimedCampfire = null;
-    if (this.aimedFire === pl) this.aimedFire = null;
     this.closeCampfirePanel();
     this.rebuildPlaced();
     this.showTextPopup(`Fogueira desmontada — recuperou ${recovered.join(', ')}`, pl.kind);
@@ -2395,6 +2553,227 @@ export class ResourceSystem {
     this.afterCampfireChange(pl);
   }
 
+  // --- Assar de verdade: espeto segurado + tripé --------------------------
+
+  /** Espeto equipado com carne espetada nele. */
+  private skewerReady(): boolean {
+    const tool = this.equipped();
+    return tool?.kind === 'espeto' && this.skewerMeat?.toolId === tool.id;
+  }
+
+  /** Dá para manter assando agora (espeto com carne + fogo aceso mirado). */
+  private canRoastHold(): boolean {
+    return this.skewerReady()
+      && !this.skewerMeat!.roast.ready && !this.skewerMeat!.roast.burned
+      && this.aimedCampfire?.fire?.state === 'acesa';
+  }
+
+  private startRoastHold(): void {
+    if (this.roastHold || !this.canRoastHold()) return;
+    // Soltar e apertar de novo com o lado assado VIRA a carne.
+    const flip = flipRoast(this.skewerMeat!.roast);
+    if (flip.flipped) {
+      this.skewerMeat!.roast = flip.state;
+      this.showTextPopup('Virou a carne no espeto', 'espeto');
+      this.save();
+    }
+    this.roastHold = true;
+    this.refreshPrompt();
+  }
+
+  private stopRoastHold(): void {
+    if (!this.roastHold) return;
+    this.roastHold = false;
+    this.refreshPrompt();
+  }
+
+  /** Orientação curta do espeto, sem virar dica de receita. */
+  private skewerHint(): void {
+    if (this.skewerReady() && this.skewerMeat!.roast.ready) {
+      this.showTextPopup('Carne pronta no espeto — mire a fogueira e aperte E para coletar', 'carne_assada');
+    } else if (this.skewerReady() && this.skewerMeat!.roast.burned) {
+      this.showTextPopup('A carne queimou no espeto — mire a fogueira e aperte E para tirar', 'carne_queimada');
+    } else if (this.skewerReady()) {
+      this.showTextPopup('Segure o clique sobre a fogueira acesa para assar', 'espeto');
+    } else if (this.inventory.carne_crua > 0) {
+      this.showTextPopup('Mire a fogueira acesa e espete a carne crua', 'espeto');
+    } else {
+      this.showTextPopup('Espeto pronto para carne crua', 'espeto');
+    }
+  }
+
+  private loadSkewerMeat(): void {
+    const tool = this.equipped();
+    if (tool?.kind !== 'espeto' || this.skewerMeat || this.inventory.carne_crua <= 0) return;
+    this.inventory.carne_crua--;
+    this.skewerMeat = { toolId: tool.id, roast: newRoast('espeto') };
+    this.skewerFlipAngle = 0;
+    this.showTextPopup('Carne espetada — segure o clique sobre o fogo para assar', 'espeto');
+    this.refreshCounts('carne_crua');
+    this.refreshHand();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  private collectSkewerMeat(): void {
+    if (!this.skewerMeat) return;
+    const roast = this.skewerMeat.roast;
+    if (!roast.ready && !roast.burned) return;
+    this.skewerMeat = null;
+    this.stopRoastHold();
+    if (roast.burned) {
+      this.gainItem('carne_queimada', 1);
+    } else {
+      this.discoveries.add('carne_assada');
+      this.gainItem('carne_assada', 1);
+    }
+    this.refreshHand();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  private mountTripe(pl: PlacedStructure): void {
+    if (pl.tripe || this.inventory.tripe <= 0) return;
+    this.inventory.tripe--;
+    pl.tripe = { meat: null };
+    this.rebuildPlaced();
+    this.showTextPopup('Tripé montado sobre a fogueira — pendure a carne', 'tripe');
+    this.refreshCounts('tripe');
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.refreshCampfirePanel();
+    this.save();
+  }
+
+  private hangTripeMeat(pl: PlacedStructure): void {
+    if (!pl.tripe || pl.tripe.meat || this.inventory.carne_crua <= 0) return;
+    this.inventory.carne_crua--;
+    pl.tripe.meat = newRoast('tripe');
+    this.rebuildPlaced();
+    this.showTextPopup(
+      pl.fire?.state === 'acesa'
+        ? 'Carne pendurada — assa sozinha, vira sozinha'
+        : 'Carne pendurada — acenda o fogo para assar',
+      'tripe',
+    );
+    this.refreshCounts('carne_crua');
+    this.refreshPrompt();
+    this.refreshCampfirePanel();
+    this.save();
+  }
+
+  private collectTripeMeat(pl: PlacedStructure): void {
+    const meat = pl.tripe?.meat;
+    if (!meat || (!meat.ready && !meat.burned)) return;
+    pl.tripe!.meat = null;
+    this.rebuildPlaced();
+    if (meat.burned) {
+      this.gainItem('carne_queimada', 1);
+    } else {
+      this.discoveries.add('carne_assada');
+      this.gainItem('carne_assada', 1);
+    }
+    this.refreshPrompt();
+    this.refreshCampfirePanel();
+    this.save();
+  }
+
+  private removeTripe(pl: PlacedStructure): void {
+    if (!pl.tripe) return;
+    const meat = pl.tripe.meat;
+    pl.tripe = undefined;
+    this.inventory.tripe++;
+    if (meat) {
+      const item = meat.burned ? 'carne_queimada'
+        : meat.ready ? 'carne_assada' : 'carne_crua';
+      this.inventory[item]++;
+    }
+    this.rebuildPlaced();
+    this.showTextPopup('Tripé retirado e guardado', 'tripe');
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.refreshCampfirePanel();
+    this.save();
+  }
+
+  /**
+   * Prompt/botão da fogueira mirada: assado manda (coletar,
+   * espetar, pendurar, segurar), depois acender/cinzas/painel.
+   * Orienta a ação sem ensinar receita — receita é do livro.
+   */
+  private campfirePrompt(pl: PlacedStructure): { label: string; button: string } {
+    const fire = pl.fire!;
+    const tripeMeat = pl.tripe?.meat;
+    if (tripeMeat?.ready) {
+      return { label: 'Coletar carne assada do tripé (F — fogueira)', button: 'COLETAR' };
+    }
+    if (tripeMeat?.burned) {
+      return { label: 'Coletar carne queimada do tripé (F — fogueira)', button: 'COLETAR' };
+    }
+    if (this.skewerReady() && this.skewerMeat!.roast.ready) {
+      return { label: 'Coletar carne assada do espeto (F — fogueira)', button: 'COLETAR' };
+    }
+    if (this.skewerReady() && this.skewerMeat!.roast.burned) {
+      return { label: 'Tirar carne queimada do espeto (F — fogueira)', button: 'COLETAR' };
+    }
+    if (this.roastHold && this.skewerMeat) {
+      const roast = this.skewerMeat.roast;
+      const stage = roastStage(roast);
+      return {
+        label: stage === 'virar'
+          ? 'Lado assado — solte e aperte de novo para virar (segurar além queima)'
+          : `Assando no espeto, lado ${roast.side + 1} (${Math.round(roastProgress(roast) * 100)}%) — segure para manter`,
+        button: 'ASSAR',
+      };
+    }
+    if (this.canRoastHold()) {
+      const stage = roastStage(this.skewerMeat!.roast);
+      return {
+        label: stage === 'virar'
+          ? 'Segure o clique para virar e assar o outro lado (F — fogueira)'
+          : 'Segure o clique para assar no espeto (F — fogueira)',
+        button: 'ASSAR',
+      };
+    }
+    if (fire.state === 'acesa' && this.equipped()?.kind === 'espeto'
+      && !this.skewerMeat && this.inventory.carne_crua > 0) {
+      return { label: 'Espetar 1 carne crua (F — fogueira)', button: 'ESPETAR' };
+    }
+    if (pl.tripe && !tripeMeat && this.inventory.carne_crua > 0) {
+      return { label: 'Pendurar 1 carne crua no tripé (F — fogueira)', button: 'PENDURAR' };
+    }
+    if (tripeMeat) {
+      return {
+        label: fire.state === 'acesa'
+          ? `Carne assando no tripé (${Math.round(roastProgress(tripeMeat) * 100)}%) — vira sozinha (F — fogueira)`
+          : 'Carne pendurada no tripé — acenda o fogo para assar (F — fogueira)',
+        button: 'FOGUEIRA',
+      };
+    }
+    if (fire.state === 'acesa' && this.inventory.carne_crua > 0
+      && this.equipped()?.kind !== 'espeto' && !pl.tripe) {
+      return {
+        label: 'Carne crua não assa solta no fogo (F — fogueira)',
+        button: 'FOGUEIRA',
+      };
+    }
+    if (fire.state === 'apagada') {
+      return totalFuelSeconds(fire) > 0
+        ? { label: 'Acender a fogueira por fricção (F — combustível e ações)', button: 'ACENDER' }
+        : { label: 'Fogueira sem combustível (F — colocar combustível)', button: 'FOGUEIRA' };
+    }
+    if (fire.state === 'cinzas') {
+      return collectableAsh(fire) > 0
+        ? { label: 'Coletar cinzas (F — fogueira)', button: 'COLETAR' }
+        : { label: 'Cinzas e pedras (F — fogueira)', button: 'FOGUEIRA' };
+    }
+    return {
+      label: `Fogueira acesa — combustível para ${formatBurnTime(totalFuelSeconds(fire))} (F — ações)`,
+      button: 'FOGUEIRA',
+    };
+  }
+
   private refreshPrompt(): void {
     const touch = document.body.classList.contains('touch');
     let label: string | null = null;
@@ -2410,20 +2789,12 @@ export class ResourceSystem {
         ? this.aimedExtra.labelFor(this.equipped()?.kind ?? null)
         : this.aimedExtra.label;
     } else if (this.aimedRock !== null) label = this.rockRequirement(this.aimedRock).hint;
-    else if (this.aimedTree !== null) label = 'Cortar árvore';
-    else if (this.aimedFire) label = 'Assar carne na fogueira (F — fogueira)';
-    else if (this.aimedCampfire) {
-      const fire = this.aimedCampfire.fire!;
-      label = fire.state === 'apagada'
-        ? totalFuelSeconds(fire) > 0
-          ? `Acender a fogueira por fricção (F — combustível e ações)`
-          : 'Fogueira sem combustível (F — colocar combustível)'
-        : fire.state === 'cinzas'
-          ? collectableAsh(fire) > 0
-            ? `Coletar cinzas (F — fogueira)`
-            : 'Cinzas e pedras (F — fogueira)'
-          : `Fogueira acesa — combustível para ${formatBurnTime(totalFuelSeconds(fire))} (F — ações)`;
+    else if (this.aimedTree !== null) {
+      label = AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+        ? 'Cortar árvore (E — cortar galho fresco dela)'
+        : 'Cortar galho fresco da árvore';
     }
+    else if (this.aimedCampfire) label = this.campfirePrompt(this.aimedCampfire).label;
     else if (this.equipped()?.kind === 'pa' && !this.aimedAnimalLabel) {
       label = this.wildlife.digLabel(this.lastPlayerPos, this.lastCamDir);
     }
@@ -2461,14 +2832,12 @@ export class ResourceSystem {
         ? 'ARMAR'
         : this.aimedLayer4
         ? 'PEGAR'
-        : this.aimedFire
-          ? 'ASSAR'
-          : this.aimedCampfire
-            ? this.aimedCampfire.fire!.state === 'apagada' ? 'ACENDER' : 'FOGUEIRA'
+        : this.aimedCampfire
+          ? this.campfirePrompt(this.aimedCampfire).button
           : this.equipped()?.kind === 'pa' && !this.aimed && !this.aimedExtra
             ? 'CAVAR'
             : this.aimedTree !== null
-              ? 'CORTAR'
+              ? AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga') ? 'GALHO' : 'CORTAR'
         : rockCls && rockCls !== 'pequena'
           ? 'QUEBRAR'
           : this.waterAction
@@ -2476,6 +2845,9 @@ export class ResourceSystem {
             : 'COLETAR';
     }
     this.useBtn?.classList.toggle('visible', this.equipped() !== null || (this.shellEquipped && this.waterAction !== null));
+    if (this.useBtn) {
+      this.useBtn.textContent = this.canRoastHold() || this.roastHold ? 'ASSAR' : 'USAR';
+    }
   }
 
   private setAimed(item: ResourceItem | null): void {
@@ -2597,22 +2969,72 @@ export class ResourceSystem {
     else if (this.aimed) this.collectAimed();
     else if (this.aimedExtra) this.aimedExtra.action();
     else if (this.aimedRock !== null) this.collectRock(this.aimedRock);
-    else if (this.aimedTree !== null) this.useTool();
-    else if (this.aimedFire) this.roastMeat();
+    else if (this.aimedTree !== null) this.cutGreenBranch(this.aimedTree);
+    else if (this.aimedCampfire) this.interactCampfire(this.aimedCampfire);
     else if (this.equipped()?.kind === 'pa') this.useTool();
     else if (this.waterAction === 'encher') this.fillShellWater();
     else if (this.waterAction === 'beber') this.drinkShellWater();
   }
 
-  /** Assar carne crua na fogueira acesa mirada (sem fome ainda). */
-  private roastMeat(): void {
-    if (!this.aimedFire || this.inventory.carne_crua <= 0) return;
-    this.inventory.carne_crua--;
-    this.discoveries.add('carne_assada');
-    this.gainItem('carne_assada', 1);
-    this.refreshCounts('carne_crua');
-    this.refreshPanel();
+  /**
+   * E/botão na fogueira: coletar carne pronta, espetar, pendurar,
+   * acender, coletar cinzas — ou abrir o painel. Assar direto
+   * mirando a fogueira não existe mais (espeto segurado/tripé).
+   */
+  private interactCampfire(pl: PlacedStructure): void {
+    const fire = pl.fire!;
+    if (pl.tripe?.meat && (pl.tripe.meat.ready || pl.tripe.meat.burned)) {
+      this.collectTripeMeat(pl);
+    } else if (this.skewerReady()
+      && (this.skewerMeat!.roast.ready || this.skewerMeat!.roast.burned)) {
+      this.collectSkewerMeat();
+    } else if (fire.state === 'acesa' && this.equipped()?.kind === 'espeto'
+      && !this.skewerMeat && this.inventory.carne_crua > 0) {
+      this.loadSkewerMeat();
+    } else if (pl.tripe && !pl.tripe.meat && this.inventory.carne_crua > 0) {
+      this.hangTripeMeat(pl);
+    } else if (fire.state === 'apagada' && totalFuelSeconds(fire) > 0) {
+      this.startFireGesture('acender', pl);
+      this.refreshPrompt();
+    } else if (fire.state === 'cinzas' && collectableAsh(fire) > 0) {
+      this.collectCampfireAsh(pl);
+    } else {
+      this.openCampfirePanel(pl);
+    }
+  }
+
+  /**
+   * Cortar galho fresco da árvore viva com ferramenta de corte:
+   * é o GALHO do espeto (o seco do chão, longe das árvores, é
+   * lenha). Cada árvore dá poucos galhos baixos e depois precisa
+   * rebrotar — fonte ≠ rendimento, como o resto da ilha.
+   */
+  private cutGreenBranch(index: number): void {
+    const tool = this.equipped();
+    if (!tool || !CUT_KINDS.includes(tool.kind)) return;
+    const state = this.treeState.get(index)
+      ?? { hits: 0, felledUntil: 0, green: 0, greenUntil: 0 };
+    if (state.felledUntil > Date.now()) return;
+    if (state.greenUntil > 0 && state.greenUntil <= Date.now()) {
+      state.green = 0;
+      state.greenUntil = 0;
+    }
+    if (state.green >= 3) {
+      this.showTextPopup('Os galhos baixos acabaram — a árvore precisa rebrotar', 'galho');
+      this.treeState.set(index, state);
+      return;
+    }
+    state.green++;
+    if (state.green >= 3) state.greenUntil = Date.now() + 5 * 60 * 1000;
+    this.treeState.set(index, state);
+    this.swingT = 0;
+    this.treeShake.set(index, 0.07);
+    this.vegetation.shakeTree(index, 0.07);
+    this.discoveries.add('galho');
+    this.wearTool(tool, 0.015);
+    this.gainItem('galho', 1);
     this.refreshPrompt();
+    this.save();
   }
 
   private collectAimed(): void {
@@ -2668,6 +3090,7 @@ export class ResourceSystem {
   }
 
   private equip(id: string): void {
+    this.stopRoastHold();
     this.shellEquipped = false;
     this.equippedId = this.equippedId === id ? null : id;
     this.refreshHotbar();
@@ -2695,6 +3118,14 @@ export class ResourceSystem {
   private dismantle(id: string): void {
     const tool = this.crafted.find((c) => c.id === id);
     if (!tool) return;
+    // Carne espetada volta para a mochila antes de desmontar.
+    if (this.skewerMeat?.toolId === id) {
+      const roast = this.skewerMeat.roast;
+      this.inventory[roast.burned ? 'carne_queimada'
+        : roast.ready ? 'carne_assada' : 'carne_crua']++;
+      this.skewerMeat = null;
+      this.stopRoastHold();
+    }
     const parts = disassemble(this.inventory, tool, this.looseParts);
     this.crafted = this.crafted.filter((c) => c.id !== id);
     if (this.equippedId === id) this.equippedId = this.crafted[0]?.id ?? null;
@@ -2802,6 +3233,7 @@ export class ResourceSystem {
     const built = buildHandViewModels();
     this.handModels = built.models;
     this.shellModel = built.shell;
+    this.fallbackSkewerMeat = built.skewerMeat;
     this.shellWaterMesh = built.shellWater;
     this.handGroup.add(built.shell);
     for (const model of built.models.values()) this.handGroup.add(model);
@@ -2818,11 +3250,20 @@ export class ResourceSystem {
     // Beber: a água some no meio do gesto, não no clique.
     const drinking = this.shellAnim?.kind === 'beber' && this.shellAnim.t < 0.55;
     const waterVisible = this.inventory.concha_agua > 0 || drinking;
+    const meatVisible = this.skewerReady();
+    const meatColor = meatVisible ? meatColorHex(this.skewerMeat!.roast) : 0xc9574a;
     if (this.armView?.ready) {
       for (const model of this.handModels.values()) model.visible = false;
       if (this.shellModel) this.shellModel.visible = false;
       this.armView.show(tool?.kind ?? null, showShell, waterVisible);
+      this.armView.setSkewerMeat(meatVisible, meatColor, this.skewerFlipAngle);
       return;
+    }
+    if (this.fallbackSkewerMeat) {
+      this.fallbackSkewerMeat.visible = meatVisible;
+      (this.fallbackSkewerMeat.material as THREE.MeshStandardMaterial)
+        .color.setHex(meatColor);
+      this.fallbackSkewerMeat.rotation.y = this.skewerFlipAngle;
     }
     for (const [kind, model] of this.handModels) {
       model.visible = !showShell && tool?.kind === kind;
@@ -2841,6 +3282,12 @@ export class ResourceSystem {
     }
     // Ferramenta grande é pesada: golpe mais lento, com intervalo
     // mínimo entre golpes (machado grande/martelo maciço/lança longa).
+    // Espeto não golpeia: segurar o clique assa (startRoastHold).
+    if (tool.kind === 'espeto') {
+      if (this.canRoastHold()) this.startRoastHold();
+      else this.skewerHint();
+      return;
+    }
     const nowMs = performance.now();
     if (nowMs < this.nextSwingAt) return;
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
@@ -2864,6 +3311,8 @@ export class ResourceSystem {
       this.aimedExtra.action();
     } else if (AXE_KINDS.includes(tool.kind) && this.aimedTree !== null) {
       this.chopTree(this.aimedTree, tool);
+    } else if (CUT_KINDS.includes(tool.kind) && this.aimedTree !== null) {
+      this.cutGreenBranch(this.aimedTree);
     } else if ((tool.kind === 'adaga' || tool.kind === 'espada' || tool.kind === 'faca' || tool.kind === 'faca_pedra') && this.aimed && isSource(this.aimed.type)) {
       this.collectAimed();
     } else {
@@ -2874,7 +3323,8 @@ export class ResourceSystem {
   }
 
   private chopTree(index: number, tool: CraftedItem): void {
-    const state = this.treeState.get(index) ?? { hits: 0, felledUntil: 0 };
+    const state = this.treeState.get(index)
+      ?? { hits: 0, felledUntil: 0, green: 0, greenUntil: 0 };
     if (state.felledUntil > Date.now()) return;
     // Machado grande corta mais rápido: cada golpe vale por ~dois.
     state.hits += tool.kind === 'machado_grande' ? 2 : 1;
@@ -2900,12 +3350,28 @@ export class ResourceSystem {
 
   // --- Fogueira / abrigo colocáveis ----------------------------------------
 
-  private placeStructure(kind: PlacedKind): void {
+  private placeStructure(kind: PlacedKind | 'tripe'): void {
     if (isCampfireKind(kind)) {
       this.startCampfirePlacement(kind);
       return;
     }
-    if (this.inventory[kind] <= 0) return;
+    if (kind === 'tripe') {
+      // Tripé monta SOBRE a fogueira mirada (armada ou acesa).
+      const pl = this.aimedCampfire;
+      if (!pl) {
+        this.showTextPopup('Mire numa fogueira para montar o tripé sobre ela', 'tripe');
+        return;
+      }
+      if (pl.tripe) {
+        this.showTextPopup('Essa fogueira já tem tripé', 'tripe');
+        return;
+      }
+      this.togglePanel(false);
+      this.mountTripe(pl);
+      return;
+    }
+    const placedKind = kind as PlacedKind;
+    if (this.inventory[placedKind] <= 0) return;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
     const x = this.lastPlayerPos.x + dir.x * 2.3;
     const z = this.lastPlayerPos.z + dir.z * 2.3;
@@ -2915,17 +3381,17 @@ export class ResourceSystem {
       this.refreshFusionUi();
       return;
     }
-    this.inventory[kind]--;
+    this.inventory[placedKind]--;
     this.placed.push({
-      kind, x, y, z, rot: Math.atan2(dir.x, dir.z),
-      integrity: kind === 'abrigo_reforcado' ? 2 : 1,
+      kind: placedKind, x, y, z, rot: Math.atan2(dir.x, dir.z),
+      integrity: placedKind === 'abrigo_reforcado' ? 2 : 1,
     });
     this.rebuildPlaced();
     this.togglePanel(false);
     this.showTextPopup(
-      kind === 'mesa' ? 'Mesa de trabalho colocada'
-        : kind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
-          : 'Abrigo colocado', kind,
+      placedKind === 'mesa' ? 'Mesa de trabalho colocada'
+        : placedKind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
+          : 'Abrigo colocado', placedKind,
     );
     this.refreshCounts();
     this.refreshPanel();
@@ -3272,6 +3738,64 @@ export class ResourceSystem {
     light.position.y = 1.05 * scale;
     g.add(light);
 
+    // Tripé de churrasco sobre a fogueira: três pernas amarradas
+    // no topo, gancho e carne pendurada sobre a chama — a carne
+    // muda de cor com o assado e gira ao virar de lado.
+    let tripeMeat: THREE.Mesh | null = null;
+    let tripeMeatGroup: THREE.Group | null = null;
+    if (pl.tripe) {
+      const poleMat = new THREE.MeshStandardMaterial({
+        color: 0x7a5230, flatShading: true, roughness: 1,
+      });
+      const apex = new THREE.Vector3(0, 1.32 * scale, 0);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + 0.5;
+        const foot = new THREE.Vector3(
+          Math.cos(a) * 0.78 * scale, 0, Math.sin(a) * 0.78 * scale,
+        );
+        const dir = apex.clone().sub(foot);
+        const pole = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.032 * scale, 0.042 * scale, dir.length(), 6),
+          poleMat,
+        );
+        pole.position.copy(foot).add(apex).multiplyScalar(0.5);
+        pole.quaternion.setFromUnitVectors(
+          new THREE.Vector3(0, 1, 0), dir.normalize(),
+        );
+        pole.castShadow = true;
+        g.add(pole);
+      }
+      const lashing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.09 * scale, 0.028 * scale, 6, 12),
+        new THREE.MeshStandardMaterial({ color: 0xc2a878, flatShading: true, roughness: 1 }),
+      );
+      lashing.position.copy(apex).y -= 0.06 * scale;
+      lashing.rotation.x = Math.PI / 2;
+      g.add(lashing);
+      if (pl.tripe.meat) {
+        tripeMeatGroup = new THREE.Group();
+        tripeMeatGroup.position.set(0, apex.y - 0.08 * scale, 0);
+        const hook = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.012 * scale, 0.012 * scale, 0.34 * scale, 5),
+          poleMat,
+        );
+        hook.position.y = -0.17 * scale;
+        tripeMeatGroup.add(hook);
+        tripeMeat = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.17 * scale, 0),
+          new THREE.MeshStandardMaterial({
+            color: meatColorHex(pl.tripe.meat), flatShading: true, roughness: 0.85,
+          }),
+        );
+        tripeMeat.position.y = -0.52 * scale;
+        tripeMeat.scale.set(1.3, 1.05, 1);
+        tripeMeat.rotation.set(0.4, pl.tripe.meat.side * Math.PI, 0.2);
+        tripeMeat.castShadow = true;
+        tripeMeatGroup.add(tripeMeat);
+        g.add(tripeMeatGroup);
+      }
+    }
+
     const visual: CampfireVisual = {
       group: g, flames, flameTongues,
       smoke: smoke.points, smokeData: smoke.data,
@@ -3279,6 +3803,9 @@ export class ResourceSystem {
       light, fuelGroup, ashMesh,
       phase: (pl.x * 1.7 + pl.z * 2.3) % 10,
       fuelSignature: '',
+      tripeMeat,
+      tripeMeatGroup,
+      tripeFlipAngle: pl.tripe?.meat ? pl.tripe.meat.side * Math.PI : 0,
     };
     this.fireVisuals.set(pl, visual);
     this.refreshCampfireFuel(pl, visual);
@@ -3454,22 +3981,124 @@ export class ResourceSystem {
 
     // Queima por tempo real: cada combustível consome o seu tempo;
     // acabando tudo, restam cinzas e pedras (sem apagar por prazo).
+    const nowMs = performance.now();
     let campfireChanged = false;
+    let roastingActive = false;
     for (const pl of this.placed) {
-      if (!isCampfireKind(pl.kind) || !pl.fire || pl.fire.state !== 'acesa') continue;
-      const advanced = advanceCampfire(pl.fire, dt);
-      pl.fire = advanced.fire;
-      if (pl.fire.state === 'acesa') pl.fire.lastBurnAt = Date.now();
-      if (advanced.burnedOut) {
-        campfireChanged = true;
-        this.showTextPopup(
-          pl.kind === 'fogueira_grande'
-            ? 'A fogueira grande queimou até as cinzas'
-            : 'A fogueira queimou até as cinzas', pl.kind,
-        );
-      }
+      if (!isCampfireKind(pl.kind) || !pl.fire) continue;
       const visual = this.fireVisuals.get(pl);
+      if (pl.fire.state === 'acesa') {
+        const intensity = fireIntensity(pl.kind, pl.fire);
+        const advanced = advanceCampfire(pl.fire, dt);
+        pl.fire = advanced.fire;
+        if (pl.fire.state === 'acesa') pl.fire.lastBurnAt = Date.now();
+        if (advanced.burnedOut) {
+          campfireChanged = true;
+          this.showTextPopup(
+            pl.kind === 'fogueira_grande'
+              ? 'A fogueira grande queimou até as cinzas'
+              : 'A fogueira queimou até as cinzas', pl.kind,
+          );
+        }
+        // Carne no tripé assa sozinha com o fogo aceso, vira
+        // sozinha e queima se esquecida depois de pronta.
+        const meat = pl.tripe?.meat;
+        if (meat && !meat.burned) {
+          roastingActive = true;
+          const result = advanceRoast(meat, dt, heatRate(intensity));
+          pl.tripe!.meat = result.state;
+          for (const event of result.events) {
+            if (event === 'virou') {
+              this.showTextPopup('A carne virou no tripé', 'tripe');
+            } else if (event === 'pronta' && !result.state.notifiedReady) {
+              result.state.notifiedReady = true;
+              this.showTextPopup('Carne pronta no tripé!', 'carne_assada');
+              campfireChanged = true;
+            } else if (event === 'queimou' && !result.state.notifiedBurned) {
+              result.state.notifiedBurned = true;
+              this.showTextPopup('A carne queimou no tripé — esquecida no fogo', 'carne_queimada');
+              campfireChanged = true;
+            }
+          }
+          if (result.events.length > 0) campfireChanged = true;
+        }
+      }
       if (visual) this.refreshCampfireFuel(pl, visual);
+      // Cor/giro da carne pendurada acompanham o assado.
+      if (visual?.tripeMeat && pl.tripe?.meat) {
+        const meat = pl.tripe.meat;
+        (visual.tripeMeat.material as THREE.MeshStandardMaterial)
+          .color.setHex(meatColorHex(meat));
+        const target = meat.side * Math.PI;
+        visual.tripeFlipAngle += (target - visual.tripeFlipAngle)
+          * Math.min(1, dt * 3.5);
+        visual.tripeMeat.rotation.y = visual.tripeFlipAngle;
+        if (visual.tripeMeatGroup) {
+          visual.tripeMeatGroup.rotation.z = Math.sin(nowMs * 0.0016 + visual.phase) * 0.045;
+        }
+      }
+    }
+    // Espeto segurado: estica sobre o fogo mantendo o clique,
+    // recua ao soltar; só assa esticado, mirando fogo aceso.
+    const skewerEquipped = this.equipped()?.kind === 'espeto';
+    if (this.roastHold && !this.canRoastHold()) this.roastHold = false;
+    const roastTarget = this.roastHold ? 1 : 0;
+    const roastRate = this.roastHold ? dt / 0.35 : dt / 0.3;
+    this.roastAmount += Math.max(-roastRate,
+      Math.min(roastRate, roastTarget - this.roastAmount));
+    if (this.skewerMeat) {
+      const target = this.skewerMeat.roast.side * Math.PI;
+      this.skewerFlipAngle += (target - this.skewerFlipAngle)
+        * Math.min(1, dt * 4);
+    }
+    if (this.roastHold && this.roastAmount > 0.85 && this.skewerMeat
+      && this.aimedCampfire?.fire?.state === 'acesa') {
+      roastingActive = true;
+      const pl = this.aimedCampfire;
+      const intensity = fireIntensity(pl.kind as CampfireKind, pl.fire!);
+      const result = advanceRoast(
+        this.skewerMeat.roast, dt, heatRate(intensity),
+      );
+      this.skewerMeat.roast = result.state;
+      for (const event of result.events) {
+        if (event === 'lado-assado' && !result.state.notifiedSide) {
+          result.state.notifiedSide = true;
+          this.showTextPopup('Lado assado — solte e aperte de novo para virar', 'espeto');
+        } else if (event === 'pronta' && !result.state.notifiedReady) {
+          result.state.notifiedReady = true;
+          this.showTextPopup('Carne pronta no espeto!', 'carne_assada');
+          campfireChanged = true;
+        } else if (event === 'queimou' && !result.state.notifiedBurned) {
+          result.state.notifiedBurned = true;
+          this.showTextPopup('A carne queimou no espeto — passou do ponto', 'carne_queimada');
+          campfireChanged = true;
+        }
+      }
+      // Galho fresco aguenta a chama, mas gasta: ~6% por assada
+      // completa, então dura muitas assadas antes de quebrar.
+      this.skewerWearAcc += dt;
+      if (this.skewerWearAcc >= 1) {
+        this.skewerWearAcc = 0;
+        const tool = this.equipped();
+        if (tool?.kind === 'espeto') {
+          this.wearTool(tool, 0.01);
+          if (!this.crafted.some((c) => c.id === tool.id) && this.skewerMeat) {
+            this.skewerMeat = null;
+            this.roastHold = false;
+            this.gainItem('carne_queimada', 1);
+            this.showTextPopup('O espeto quebrou — a carne caiu no fogo e queimou', 'carne_queimada');
+          }
+        }
+      }
+      this.refreshHand();
+      this.refreshPrompt();
+    }
+    if (roastingActive) {
+      this.roastSaveT += dt;
+      if (this.roastSaveT >= 5) {
+        this.roastSaveT = 0;
+        this.save();
+      }
     }
     if (campfireChanged) {
       this.refreshPrompt();
@@ -3546,7 +4175,7 @@ export class ResourceSystem {
       const score = dist - dot * 1.2 + 0.15;
       if (!best || score < best.score) best = { kind: 'rock', index, score };
     });
-    if (this.equipped() && AXE_KINDS.includes(this.equipped()!.kind)) {
+    if (this.equipped() && CUT_KINDS.includes(this.equipped()!.kind)) {
       this.vegetation.treeSpots.forEach((tree, index) => {
         const state = this.treeState.get(index);
         if (state && state.felledUntil > Date.now()) return;
@@ -3570,10 +4199,9 @@ export class ResourceSystem {
     } else if (layer4) {
       this.aimedLayer4 = layer4;
     }
-    // Fogueira mirada em qualquer estado; assar só acesa + carne crua
-    // (apagada não assa — espeto/tripé é a parte 3).
+    // Fogueira mirada em qualquer estado (assar no espeto/tripé,
+    // acender, painel). Carne solta não assa mais.
     this.aimedCampfire = null;
-    this.aimedFire = null;
     for (const pl of this.placed) {
       if (!isCampfireKind(pl.kind) || !pl.fire) continue;
       tmpVec.set(pl.x, pl.y + 0.5, pl.z).sub(playerPos);
@@ -3581,9 +4209,6 @@ export class ResourceSystem {
       if (dist > reach + 0.4) continue;
       if (tmpVec.normalize().dot(tmpDir) > 0.82 || dist < 1.2) {
         this.aimedCampfire = pl;
-        if (pl.fire.state === 'acesa' && this.inventory.carne_crua > 0) {
-          this.aimedFire = pl;
-        }
         break;
       }
     }
@@ -3641,10 +4266,20 @@ export class ResourceSystem {
     const swingSpeed = 3.4 * toolSwingFactor(this.equipped()?.kind ?? 'adaga');
     if (this.swingT < this.prevSwingT) this.armView?.swing(1 / swingSpeed);
     this.prevSwingT = this.swingT;
+    // Espeto: a fração inicial→final é a do clique segurado
+    // (mesma pose da lança); outras ferramentas, golpe normal.
+    if (this.equipped()?.kind === 'espeto') {
+      this.armView?.setHoldAmount(this.roastAmount);
+      swing = this.roastAmount;
+    } else {
+      this.armView?.setHoldAmount(null);
+    }
     this.armView?.update(dt);
     if (this.swingT < 1) {
       this.swingT = Math.min(1, this.swingT + dt * swingSpeed);
-      swing = Math.sin(this.swingT * Math.PI);
+      if (this.equipped()?.kind !== 'espeto') {
+        swing = Math.sin(this.swingT * Math.PI);
+      }
     }
     // Com o braço importado, o golpe é SÓ a interpolação
     // inicial→final que o Thiago configurou (ferramenta, mão,

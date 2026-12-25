@@ -12,12 +12,15 @@ export interface HandViewModels {
   models: Map<ToolKind, THREE.Group>;
   shell: THREE.Group;
   shellWater: THREE.Mesh;
+  /** Carne espetada (visível só com carne no espeto; cor = assado). */
+  skewerMeat: THREE.Mesh;
 }
 
 /** Medidas da adaga ajustadas pelo Thiago no editor de encaixe. */
 export const DAGGER_DIMS = { caboComprimento: 0.3, caboRaio: 0.023, laminaComprimento: 0.32 };
 
 interface ViewParts extends HandViewModels {
+  skewerMeatMat: THREE.MeshStandardMaterial;
   grips: Map<ToolKind, number>;
   buildHand: (gripRadius: number) => THREE.Group;
   buildCupHand: () => THREE.Group;
@@ -42,7 +45,13 @@ function buildParts(): ViewParts {
   const nail = new THREE.MeshStandardMaterial({ color: 0xe8c8b0, flatShading: false, roughness: 0.45, emissive: 0x201209 });
   const shellOuterBlade = new THREE.MeshStandardMaterial({ color: 0xdfb08e, flatShading: true, roughness: 0.6, emissive: 0x241208 });
   const sleeve = new THREE.MeshStandardMaterial({ color: 0x2e6f6a, flatShading: true, roughness: 1, emissive: 0x061414 });
-  const allMats = [wood, stone, shell, rope, metal, skin, skinPalm, skinDark, nail, sleeve, shellOuterBlade];
+  // Galho fresco: casca esverdeada; ponta descascada pálida.
+  const greenWood = new THREE.MeshStandardMaterial({ color: 0x5d7a38, flatShading: true, roughness: 1, emissive: 0x141c08 });
+  const peeledWood = new THREE.MeshStandardMaterial({ color: 0xd8e6b8, flatShading: true, roughness: 0.9, emissive: 0x1c2010 });
+  const leaf = new THREE.MeshStandardMaterial({ color: 0x6fae4e, flatShading: true, roughness: 1, emissive: 0x16240c });
+  // Carne espetada: cor muda com o assado (crua → assada → queimada).
+  const meatMat = new THREE.MeshStandardMaterial({ color: 0xc9574a, flatShading: true, roughness: 0.85, emissive: 0x2a0f0a });
+  const allMats = [wood, stone, shell, rope, metal, skin, skinPalm, skinDark, nail, sleeve, shellOuterBlade, greenWood, peeledWood, leaf, meatMat];
   for (const mat of allMats) {
     // Viewmodel sempre por cima do mundo: sem teste de profundidade
     // e na fila dos transparentes com renderOrder altíssimo — a
@@ -500,6 +509,26 @@ function buildParts(): ViewParts {
   grips.set('martelo', 0.03);
   models.set('martelo', hammer);
 
+  // Espeto de galho: haste fresca esverdeada e fina, ponta
+  // descascada/apontada pálida, folhinhas perto da mão denunciando
+  // o galho recém-cortado. A carne vai espetada perto da ponta.
+  const skewer = new THREE.Group();
+  add(skewer, new THREE.CylinderGeometry(0.013, 0.02, 1.18, 7), greenWood, 0, 0.2, 0);
+  add(skewer, new THREE.ConeGeometry(0.013, 0.17, 7), peeledWood, 0, 0.87, 0);
+  add(skewer, new THREE.CylinderGeometry(0.015, 0.016, 0.12, 7), peeledWood, 0, 0.74, 0);
+  // Folhas do galho fresco perto da empunhadura.
+  add(skewer, new THREE.ConeGeometry(0.055, 0.17, 5), leaf, -0.07, -0.3, 0.01, 0, 0, 1.15, 1, 1, 0.4);
+  add(skewer, new THREE.ConeGeometry(0.045, 0.14, 5), leaf, 0.06, -0.22, -0.01, 0, 0, -1.0, 1, 1, 0.4);
+  add(skewer, new THREE.ConeGeometry(0.04, 0.12, 5), leaf, -0.05, -0.12, 0.02, 0.4, 0, 0.9, 1, 1, 0.4);
+  // Carne espetada: pedaço irregular atravessado pela haste.
+  const skewerMeat = add(skewer, new THREE.DodecahedronGeometry(0.095, 0), meatMat,
+    0, 0.6, 0, 0.4, 0.3, 0.2, 1.35, 1.05, 1.0, 996);
+  skewerMeat.name = 'carne-espeto';
+  skewerMeat.visible = false;
+  skewer.scale.setScalar(0.72);
+  grips.set('espeto', 0.02);
+  models.set('espeto', skewer);
+
   // --- Variações (quantidade/material mudam o tamanho na mão) ---
   // Machado grande: cabo grosso e cabeça dupla de pedra.
   const bigAxe = new THREE.Group();
@@ -569,14 +598,17 @@ function buildParts(): ViewParts {
   models.set('pa', shovel);
 
   for (const model of models.values()) model.visible = false;
-  return { models, shell: shellCup, shellWater, grips, buildHand, buildCupHand };
+  return {
+    models, shell: shellCup, shellWater, skewerMeat,
+    skewerMeatMat: meatMat, grips, buildHand, buildCupHand,
+  };
 }
 
 /** Só as ferramentas e a concha, sem mão — para anexar ao osso da
  * mão do braço importado (armview.ts). */
 export function buildToolModels(): HandViewModels {
-  const { models, shell, shellWater } = buildParts();
-  return { models, shell, shellWater };
+  const { models, shell, shellWater, skewerMeat } = buildParts();
+  return { models, shell, shellWater, skewerMeat };
 }
 
 /** Mão procedural + ferramenta/concha: fallback se o GLB falhar. */
@@ -586,5 +618,8 @@ export function buildHandViewModels(): HandViewModels {
     model.add(parts.buildHand(parts.grips.get(kind) ?? 0.026));
   }
   parts.shell.add(parts.buildCupHand());
-  return { models: parts.models, shell: parts.shell, shellWater: parts.shellWater };
+  return {
+    models: parts.models, shell: parts.shell,
+    shellWater: parts.shellWater, skewerMeat: parts.skewerMeat,
+  };
 }

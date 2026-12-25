@@ -46,7 +46,7 @@ export const CONFIG = {
     /** Quantidade por tipo espalhada pela ilha. */
     counts: {
       galho: 36, pedra: 34, fibra: 38, fruta: 30, concha: 32,
-      fruta_dourada: 14, erva: 22, bambu: 12, flor: 18,
+      fruta_dourada: 14, erva: 22, bambu: 12, flor: 18, galho_seco: 26,
     },
     /** Alcance da coleta (m). Diminuído de 3,4 para 2,7 (mira precisa). */
     interactRadius: 2.7,

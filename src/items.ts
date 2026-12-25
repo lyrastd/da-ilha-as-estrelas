@@ -85,7 +85,12 @@ export type ItemId =
   | 'couro'
   | 'osso'
   | 'pena'
-  | 'cinza';
+  | 'cinza'
+  // v11: assar de verdade — o galho (fresco) vira espeto preparado;
+  // tripé sobre a fogueira, carne que passou do ponto.
+  | 'galho_seco'
+  | 'tripe'
+  | 'carne_queimada';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -94,6 +99,7 @@ export const ITEM_IDS: ItemId[] = [
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado',
   'tecido', 'mesa', 'concha_agua',
   'carne_crua', 'carne_assada', 'couro', 'osso', 'pena', 'cinza',
+  'galho_seco', 'tripe', 'carne_queimada',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -124,12 +130,17 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   osso: { label: 'Osso', plural: 'Ossos' },
   pena: { label: 'Pena', plural: 'Penas' },
   cinza: { label: 'Cinza', plural: 'Cinzas' },
+  galho_seco: { label: 'Galho seco', plural: 'Galhos secos' },
+  tripe: { label: 'Tripé de churrasco', plural: 'Tripés de churrasco' },
+  carne_queimada: { label: 'Carne queimada', plural: 'Carnes queimadas' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
 export type Property = 'fio' | 'impacto' | 'cabo' | 'amarra' | 'combustivel' | 'estrutura' | 'comida';
 
 export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
+  // Galho é o fresco (verde): caído perto de árvore ou cortado
+  // dela — flexível e úmido, é o material do espeto preparado.
   galho: ['cabo', 'combustivel', 'estrutura'],
   pedra: ['fio', 'impacto', 'estrutura'],
   fibra: ['amarra', 'combustivel'],
@@ -162,6 +173,11 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   osso: ['fio', 'impacto'],
   pena: ['combustivel'],
   cinza: [],
+  // Galho seco: longe das árvores, sem folha — combustível bom
+  // e cabo/estrutura, mas NÃO vira espeto (seco pega fogo).
+  galho_seco: ['cabo', 'combustivel', 'estrutura'],
+  tripe: [],
+  carne_queimada: ['comida'],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -190,7 +206,8 @@ export type ToolKind =
   | 'lanca' | 'lanca_longa'
   | 'picareta' | 'picareta_reforcada'
   | 'martelo' | 'martelo_pedra'
-  | 'pa';
+  | 'pa'
+  | 'espeto';
 
 export const TOOL_META: Record<ToolKind, { label: string }> = {
   machado: { label: 'Machado de pedra' },
@@ -206,6 +223,7 @@ export const TOOL_META: Record<ToolKind, { label: string }> = {
   martelo: { label: 'Martelo' },
   martelo_pedra: { label: 'Martelo de pedra maciça' },
   pa: { label: 'Pá' },
+  espeto: { label: 'Espeto de galho' },
 };
 
 /** Teto de unidades por tipo no painel de construção. */
@@ -287,6 +305,7 @@ export function emptyInventory(): Inventory {
     fogueira: 0, fogueira_grande: 0, abrigo: 0, abrigo_reforcado: 0,
     tecido: 0, mesa: 0, concha_agua: 0,
     carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0, cinza: 0,
+    galho_seco: 0, tripe: 0, carne_queimada: 0,
   };
 }
 
@@ -417,9 +436,9 @@ interface RecipeDef {
 /** Famílias de material por encaixe — substituição é trocar dentro dela. */
 const FIO_DURO: ItemId[] = ['pedra', 'metal'];
 const FIO: ItemId[] = ['pedra', 'metal', 'concha'];
-const CABO: ItemId[] = ['galho', 'madeira', 'bambu'];
+const CABO: ItemId[] = ['galho', 'galho_seco', 'madeira', 'bambu'];
 const AMARRA: ItemId[] = ['fibra', 'erva', 'tecido', 'corda', 'corda_grossa'];
-const ESTRUTURA: ItemId[] = ['galho', 'madeira', 'tabua', 'bambu'];
+const ESTRUTURA: ItemId[] = ['galho', 'galho_seco', 'madeira', 'tabua', 'bambu'];
 const TAMPO: ItemId[] = ['tabua', 'madeira'];
 
 /** Qualidade da amarra: fibra solta 0, tecido/corda 1, corda grossa 2. */
@@ -634,6 +653,29 @@ export const RECIPES: RecipeDef[] = [
       { role: 'amarra', materials: AMARRA, qty: 2, origin: 'amarra dupla' },
     ],
   },
+  // --- Assar de verdade (v11): espeto preparado + tripé ---
+  {
+    // Espeto NÃO é qualquer galho: só o GALHO fresco (caído perto
+    // de árvore ou removido dela), e só depois de PREPARADO —
+    // descascado e apontado com ferramenta de corte (a mesa não
+    // substitui o corte: sem faca/adaga/espada/machado, falha sem
+    // dica). Galho seco é outro tipo: combustível, nunca espeto.
+    key: 'espeto', tool: 'espeto', allowSurplus: true, aid: 'corte',
+    recipe: '1× galho, descascado e apontado com ferramenta de corte',
+    slots: [
+      { role: 'cabo', materials: ['galho'], qty: 1, origin: 'galho descascado e apontado' },
+    ],
+    message: 'Você preparou um espeto de galho! Espete a carne e segure sobre o fogo.',
+  },
+  {
+    key: 'tripe', item: 'tripe', allowSurplus: false,
+    recipe: '3× galho + 1× amarra (fibra/corda)',
+    slots: [
+      { role: 'cabo', materials: ESTRUTURA, qty: 3, origin: 'pernas do tripé' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra do topo' },
+    ],
+    message: 'Você amarrou um tripé de churrasco! Monte sobre uma fogueira e pendure a carne.',
+  },
 ];
 
 /** Receita legível de uma construção (livro/diário), com quantidades. */
@@ -816,6 +858,10 @@ export function evaluateConstruction(
       ? aidAvailable(ctx, IMPACT_AID)
       : null;
   if (def.aid && !aid && !nearWorkbench) return fail();
+  // Espeto é preparo com corte (descascar/apontar o galho):
+  // mesa de trabalho sozinha não prepara — sem ferramenta de
+  // corte presente, falha sem dica como qualquer construção.
+  if (def.key === 'espeto' && !aid) return fail();
   // Auxílio presente ajuda mesmo quando a mesa dispensaria: marca
   // resistência. Sem requisito, auxílio de corte talha o cabo.
   const helpAid = aid ?? aidAvailable(ctx, CUTTING_AID);
@@ -960,6 +1006,7 @@ const TOOL_BASE_POWER: Record<ToolKind, number> = {
   picareta: 1.4, picareta_reforcada: 2.1,
   martelo: 1.3, martelo_pedra: 2.0,
   pa: 0.9,
+  espeto: 0.35,
 };
 
 /** Peso de cada componente no bônus de eficiência do reforço. */
@@ -1022,6 +1069,7 @@ export function toolReachBonus(kind: ToolKind | null | undefined): number {
   if (kind === 'lanca') return 0.5;
   if (kind === 'espada') return 0.3;
   if (kind === 'pa') return 0.2;
+  if (kind === 'espeto') return 0.4;
   return 0;
 }
 
@@ -1379,6 +1427,8 @@ export const BOOK_RECIPES = [
   'faca_pedra', 'corda_grossa', 'fogueira_grande',
   // Camada 4: caça e pá ganham página própria.
   'caca', 'pa',
+  // v11: assar de verdade — espeto de galho e tripé.
+  'espeto', 'tripe',
 ] as const;
 /**
  * Cada página solta traz a construção dela E uma variação. As
@@ -1466,11 +1516,23 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   caca: {
     title: 'Caça',
-    body: 'A ilha tem bicho: caranguejo e garça na costa, gaivota e tartaruga na praia, porco do mato e cabra na mata e nas encostas, lagarto nas pedras, peixe no raso e borboleta sobre as flores — essa é só enfeite, deixe ela viver. Chegue devagar — correndo, espanta de longe. Lança e espada caçam melhor; adaga serve; machado é lento e desajeitado para isso. Morto o bicho, tire as partes uma a uma: carne, couro, osso e pena. Carne crua na fogueira acesa vira carne assada. Fosso fundo aberto com a pá segura bicho pequeno que cair dentro.',
+    body: 'A ilha tem bicho: caranguejo e garça na costa, gaivota e tartaruga na praia, porco do mato e cabra na mata e nas encostas, lagarto nas pedras, peixe no raso e borboleta sobre as flores — essa é só enfeite, deixe ela viver. Chegue devagar — correndo, espanta de longe. Lança e espada caçam melhor; adaga serve; machado é lento e desajeitado para isso. Morto o bicho, tire as partes em ordem: primeiro o couro (nas aves, as penas), depois a carne, restando o esqueleto — e no final os ossos. Carne crua não assa solta no fogo: ou no espeto de galho segurado sobre a chama, ou pendurada no tripé. Fosso fundo aberto com a pá segura bicho pequeno que cair dentro.',
   },
   pa: {
     title: 'Pá',
     body: 'Uma pedra larga, madeira ou tábua de lâmina, dois galhos de cabo longo e duas fibras amarrando — amarra simples arrebenta na terra. Talhe com faca, adaga ou machado, ou numa mesa. Cave areia e terra macia, um palmo de cada vez, até o fosso ficar fundo; o mesmo gesto aterra de volta. Quem viveu aqui enterrou coisas — nem tudo está à vista.',
+  },
+  galho: {
+    title: 'Galho e galho seco',
+    body: 'Galho é o fresco: caído no chão perto das árvores, ainda com folha, ou removido da árvore viva com faca, adaga, espada ou machado — mire a árvore e corte um galho baixo. A árvore só dá alguns de cada vez; depois precisa rebrotar. Galho seco é outro: longe das árvores, sem folha, estalando de seco — lenha boa, que pega fogo fácil. Para espeto só serve o galho fresco, úmido e flexível; o seco queimaria junto com a carne.',
+  },
+  espeto: {
+    title: 'Espeto de galho',
+    body: 'Nem todo galho vira espeto, e galho seco nunca: pegue um galho fresco — do chão perto das árvores ou cortado da árvore — e PREPARE, descascando e apontando com faca, adaga, espada ou machado, na mochila. Com o espeto na mão e carne crua na mochila, mire a fogueira acesa e espete a carne; segure o clique (no celular, segure o botão) para esticar o braço sobre o fogo, como a estocada da lança. Soltou, recua e para de assar. Um lado assa em uns doze segundos: solte e aperte de novo para virar. Segurar além do ponto queima a carne. O galho fresco aguenta muitas assadas, mas vai gastando.',
+  },
+  tripe: {
+    title: 'Tripé de churrasco',
+    body: 'Três galhos amarrados no topo com fibra ou corda. Monte o tripé sobre a fogueira — armada ou acesa — e pendure a carne crua: ela assa sozinha enquanto o fogo estiver aceso, vira quando um lado assa, e você coleta quando estiver pronta. Uns dezoito segundos por lado; fogo apagando pausa o assado, e esquecer a carne pronta no fogo queima. Para quem quer caçar enquanto a carne assa.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',
