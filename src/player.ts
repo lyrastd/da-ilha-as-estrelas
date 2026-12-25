@@ -359,8 +359,21 @@ export class Player {
       const sin = Math.sin(this.yaw);
       const cos = Math.cos(this.yaw);
       // Frente da câmera no plano XZ (yaw = 0 olha para -Z).
-      this.position.x += (nx * cos + nz * sin) * speed * dt;
-      this.position.z += (-nx * sin + nz * cos) * speed * dt;
+      const moveX = (nx * cos + nz * sin) * speed * dt;
+      const moveZ = (-nx * sin + nz * cos) * speed * dt;
+      // Parede escavada não é rampa: subir encosta mais íngreme
+      // que a do terreno natural vira escalada lenta na terra
+      // solta (dá para sair do fosso, mas não andando normal).
+      let factor = 1;
+      if (this.mode === 'land' && this.grounded) {
+        const rise = this.groundAt(
+          this.position.x + moveX, this.position.z + moveZ,
+        ) - ground;
+        const run = Math.hypot(moveX, moveZ);
+        if (run > 0 && rise / run > 1.05) factor = 0.16;
+      }
+      this.position.x += moveX * factor;
+      this.position.z += moveZ * factor;
     }
 
     // Corrente do mar aberto: empurra de volta suavemente, sem parede seca.

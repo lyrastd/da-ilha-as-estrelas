@@ -237,15 +237,22 @@ export function buildTerrain(): THREE.Mesh {
 }
 
 /**
- * Deforma a malha do terreno pelos buracos cavados (Camada 4):
- * cada vértice desce a depressão da grade de escavação e a cor
- * escurece para terra mexida. Só roda ao cavar/aterrar/carregar —
- * a altura analítica continua a fonte, a depressão entra por cima
- * e o apoio do jogador/animais lê a mesma função.
+ * Deforma a malha do terreno pela escavação (v12): cada vértice
+ * desce a depressão da grade fina e ganha a cor da CAMADA
+ * exposta naquela profundidade (areia, terra dura, pedra — o
+ * perfil do subsolo revelado, não terra mexida genérica).
+ *
+ * Localizada: com `region`, só os vértices perto do golpe são
+ * tocados (índice espacial construído uma vez) e só as normais
+ * dos triângulos afetados são refeitas — cavar não reconstrói
+ * a ilha inteira a cada golpe. Sem região (carregar o save),
+ * deforma tudo uma vez.
  */
 export function deformTerrain(
   mesh: THREE.Mesh,
   depressionAt: (x: number, z: number) => number,
+  region?: { x: number; z: number; radius: number },
+  exposedColorAt?: (x: number, z: number, depth: number) => THREE.Color | null,
 ): void {
   const geo = mesh.geometry as THREE.BufferGeometry;
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -253,21 +260,76 @@ export function deformTerrain(
   const base = (mesh.userData.baseColors as Float32Array | undefined)
     ?? (colors.array as Float32Array).slice();
   mesh.userData.baseColors = base;
+  // Índice espacial dos vértices (células de 4 m), uma vez só.
+  let grid = mesh.userData.vertexGrid as Map<string, number[]> | undefined;
+  if (!grid) {
+    grid = new Map();
+    for (let i = 0; i < pos.count; i++) {
+      const key = `${Math.floor(pos.getX(i) / 4)},${Math.floor(pos.getZ(i) / 4)}`;
+      const list = grid.get(key) ?? [];
+      list.push(i);
+      grid.set(key, list);
+    }
+    mesh.userData.vertexGrid = grid;
+  }
+  let indices: number[];
+  if (region) {
+    indices = [];
+    const minX = Math.floor((region.x - region.radius) / 4);
+    const maxX = Math.floor((region.x + region.radius) / 4);
+    const minZ = Math.floor((region.z - region.radius) / 4);
+    const maxZ = Math.floor((region.z + region.radius) / 4);
+    for (let ix = minX; ix <= maxX; ix++) {
+      for (let iz = minZ; iz <= maxZ; iz++) {
+        for (const i of grid.get(`${ix},${iz}`) ?? []) {
+          if (Math.hypot(pos.getX(i) - region.x, pos.getZ(i) - region.z)
+            <= region.radius) indices.push(i);
+        }
+      }
+    }
+  } else {
+    indices = Array.from({ length: pos.count }, (_, i) => i);
+  }
   const soil = new THREE.Color(0x6e5233);
   const tmp = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
+  const faces = new Set<number>();
+  for (const i of indices) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     const depth = depressionAt(x, z);
     pos.setY(i, terrainHeight(x, z) - depth);
     tmp.setRGB(base[i * 3], base[i * 3 + 1], base[i * 3 + 2]);
-    if (depth > 0.015) tmp.lerp(soil, Math.min(0.94, 0.55 + depth * 0.55));
+    if (depth > 0.015) {
+      const exposed = exposedColorAt?.(x, z, depth);
+      if (exposed) tmp.lerp(exposed, 0.92);
+      else tmp.lerp(soil, Math.min(0.94, 0.55 + depth * 0.55));
+    }
     colors.setXYZ(i, tmp.r, tmp.g, tmp.b);
+    faces.add(Math.floor(i / 3));
+  }
+  // Normais só dos triângulos tocados (malha não-indexada,
+  // facetada: normal da face nos três vértices).
+  const normals = geo.attributes.normal as THREE.BufferAttribute;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  for (const f of faces) {
+    const i0 = f * 3;
+    a.fromBufferAttribute(pos, i0);
+    b.fromBufferAttribute(pos, i0 + 1);
+    c.fromBufferAttribute(pos, i0 + 2);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    n.crossVectors(ab, ac).normalize();
+    for (let v = 0; v < 3; v++) normals.setXYZ(i0 + v, n.x, n.y, n.z);
   }
   pos.needsUpdate = true;
   colors.needsUpdate = true;
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
+  normals.needsUpdate = true;
+  if (!region) geo.computeBoundingSphere();
 }
 
 /** Colisor circular no plano XZ (troncos e pedras grandes). */

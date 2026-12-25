@@ -2004,7 +2004,7 @@ export class ResourceSystem {
     } else if (!this.discoveries.has('caca')) {
       text = 'A ilha tem bicho: chegue devagar e cace (lança e espada servem melhor)';
     } else if (!this.discoveries.has('pa')) {
-      text = 'Experimente construir uma pá e cavar areia e terra macia';
+      text = 'Experimente construir uma pá e cavar onde mirar — fundo ou parede';
     } else if (this.inventory.carne_crua > 0) {
       text = 'Prepare a carne no fogo: espeto de galho ou tripé sobre a fogueira';
     } else {
@@ -2795,8 +2795,13 @@ export class ResourceSystem {
         : 'Cortar galho fresco da árvore';
     }
     else if (this.aimedCampfire) label = this.campfirePrompt(this.aimedCampfire).label;
-    else if (this.equipped()?.kind === 'pa' && !this.aimedAnimalLabel) {
-      label = this.wildlife.digLabel(this.lastPlayerPos, this.lastCamDir);
+    else if ((this.equipped()?.kind === 'pa'
+      || PICK_KINDS.includes(this.equipped()?.kind ?? 'adaga'))
+      && !this.aimedAnimalLabel) {
+      const tool = this.equipped()!;
+      label = this.wildlife.digLabel(
+        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
+      );
     }
     else if (this.waterAction === 'encher' && !this.aimedAnimalLabel) label = 'Encher a concha de água';
     else if (this.waterAction === 'beber' && !this.aimedAnimalLabel) label = 'Beber a água da concha';
@@ -2836,6 +2841,9 @@ export class ResourceSystem {
           ? this.campfirePrompt(this.aimedCampfire).button
           : this.equipped()?.kind === 'pa' && !this.aimed && !this.aimedExtra
             ? 'CAVAR'
+            : PICK_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+              && !this.aimed && !this.aimedExtra && this.aimedRock === null
+              ? 'PICAR'
             : this.aimedTree !== null
               ? AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga') ? 'GALHO' : 'CORTAR'
         : rockCls && rockCls !== 'pequena'
@@ -2971,7 +2979,8 @@ export class ResourceSystem {
     else if (this.aimedRock !== null) this.collectRock(this.aimedRock);
     else if (this.aimedTree !== null) this.cutGreenBranch(this.aimedTree);
     else if (this.aimedCampfire) this.interactCampfire(this.aimedCampfire);
-    else if (this.equipped()?.kind === 'pa') this.useTool();
+    else if (this.equipped()?.kind === 'pa'
+      || PICK_KINDS.includes(this.equipped()?.kind ?? 'adaga')) this.useTool();
     else if (this.waterAction === 'encher') this.fillShellWater();
     else if (this.waterAction === 'beber') this.drinkShellWater();
   }
@@ -3292,10 +3301,20 @@ export class ResourceSystem {
     if (nowMs < this.nextSwingAt) return;
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
     this.swingT = 0;
-    if (tool.kind === 'pa' && this.aimedRock === null && !this.aimedExtra) {
-      const result = this.wildlife.dig(this.lastPlayerPos, this.lastCamDir);
-      this.showTextPopup(result.message, 'pa');
-      if (result.ok) this.wearTool(tool, 0.03);
+    if ((tool.kind === 'pa' || PICK_KINDS.includes(tool.kind))
+      && this.aimedRock === null && !this.aimedExtra
+      && !this.aimedAnimalLabel) {
+      // Escavação segue a mira (fundo ou parede): pá tira solo,
+      // picareta tira pedra, revezando pelo material. Ritmo e
+      // desgaste vêm da dureza da camada.
+      const result = this.wildlife.dig(
+        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
+      );
+      this.showTextPopup(result.message, tool.kind);
+      if (result.wear > 0) this.wearTool(tool, result.wear);
+      this.nextSwingAt = Math.max(
+        this.nextSwingAt, nowMs + result.cooldown * 1000,
+      );
     } else if (this.aimedRock !== null) {
       this.collectRock(this.aimedRock);
     } else if (this.wildlife.tryHit(

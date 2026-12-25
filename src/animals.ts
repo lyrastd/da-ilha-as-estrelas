@@ -12,7 +12,7 @@
  * entram na mochila agora; comer e usar são camadas futuras.
  */
 import type { ItemId, ToolKind } from './items';
-import { clamp, lerp, makeRng, smoothstep } from './noise';
+import { clamp, fbm, lerp, makeRng, smoothstep, valueNoise } from './noise';
 
 export type Species =
   | 'caranguejo' | 'gaivota' | 'tartaruga' | 'porco' | 'peixe'
@@ -843,44 +843,69 @@ export function animalWaterState(
   return { state: 'nadar', depth, speedFactor: 0.2 };
 }
 
-// --- Pá: grade de buracos -------------------------------------------------
+// --- Escavação de verdade (v12) -------------------------------------------
+//
+// O perfil do subsolo é do MUNDO, não do ato de cavar: areia/terra
+// por cima, terra dura e cascalho no meio, pedra e rocha embaixo,
+// com o teto da pedra variando por lugar (costa rochosa rasa,
+// praia arenosa funda) e bolsões de pedra determinísticos pela
+// seed. Cavar só REVELA o que já estava lá — a parede do buraco
+// mostra as camadas porque elas existem antes da pá.
+//
+// A grade é fina (0,7 m) e a fatia é de um palmo (0,25 m): mirar
+// um ponto escolhe a célula daquele ponto, mirar a PAREDE escolhe
+// a célula atrás da parede, na direção mirada — alargar,
+// aprofundar e abrir passagem lateral são o mesmo gesto. Sem
+// teto de túnel: a passagem é trincheira aberta (o mundo é
+// heightfield; declarar o limite em vez de fingir caverna).
 
 /** Lado da célula da grade de escavação (m). */
-export const HOLE_CELL = 1.4;
-/** Profundidade de cada nível cavado (m). */
-export const HOLE_STEP = 0.5;
-/** Níveis máximos: fosso de 1,5 m — fundo para prender bicho. */
-export const HOLE_MAX_LEVEL = 3;
-/** Nível a partir do qual o buraco é fosso-armadilha. */
-export const TRAP_LEVEL = 2;
+export const HOLE_CELL = 0.7;
+/** Espessura de cada fatia removida por vez (m). */
+export const HOLE_STEP = 0.25;
+/** Fatias máximas: 3,0 m abaixo da superfície original. */
+export const HOLE_MAX_LEVEL = 12;
+export const HOLE_MAX_DEPTH = HOLE_MAX_LEVEL * HOLE_STEP;
+/** Fatias a partir das quais o buraco é fosso-armadilha (1,0 m). */
+export const TRAP_LEVEL = 4;
+/** Teto de células escavadas salvas (orçamento de save/malha). */
+export const HOLE_MAX_CELLS = 700;
+/** Versão do formato de escavação no save (1 = grade grossa 1,4 m). */
+export const EXCAVATION_VERSION = 2;
+/** Piso absoluto: abaixo disso é lençol d'água, não se cava. */
+export const HOLE_MIN_FLOOR_Y = -0.35;
 
 export interface HoleCell {
   cx: number;
   cz: number;
+  /** Fatias já removidas (0..HOLE_MAX_LEVEL). */
   level: number;
+  /** Golpes já dados na fatia atual (dureza leva mais de um). */
+  hits?: number;
 }
 
 export function holeKey(cx: number, cz: number): string {
   return `${cx},${cz}`;
 }
 
-/** Célula da grade que contém o ponto (centro alinhado à grade). */
+/** Célula da grade fina que contém o ponto. */
 export function holeCellAt(x: number, z: number): { cx: number; cz: number } {
   return {
-    cx: Math.round(x / HOLE_CELL),
-    cz: Math.round(z / HOLE_CELL),
+    cx: Math.floor(x / HOLE_CELL),
+    cz: Math.floor(z / HOLE_CELL),
   };
 }
 
 export function holeCenter(cx: number, cz: number): { x: number; z: number } {
-  return { x: cx * HOLE_CELL, z: cz * HOLE_CELL };
+  return { x: (cx + 0.5) * HOLE_CELL, z: (cz + 0.5) * HOLE_CELL };
 }
 
 /**
- * Depressão do terreno num ponto, somando os buracos próximos:
- * tigela suave de raio ~1,15 m por célula — a malha do terreno,
- * o apoio do jogador e o dos animais leem a mesma função, então
- * o buraco visual e o buraco físico são o mesmo buraco.
+ * Depressão do terreno num ponto, a partir das células vizinhas:
+ * platô no miolo da célula e parede íngreme na borda — células
+ * vizinhas na mesma profundidade viram fundo plano contínuo
+ * (trincheira/passagem), célula sozinha vira poço com parede.
+ * Malha, apoio do jogador e dos animais leem a mesma função.
  */
 export function holeDepression(
   holes: ReadonlyMap<string, HoleCell>,
@@ -894,9 +919,11 @@ export function holeDepression(
     for (let iz = cz - 1; iz <= cz + 1; iz++) {
       const hole = holes.get(holeKey(ix, iz));
       if (!hole || hole.level <= 0) continue;
-      const c = holeCenter(ix, iz);
-      const dist = Math.hypot(x - c.x, z - c.z);
-      const fall = 1 - smoothstep(0.35, 1.2, dist);
+      // Distância ao quadrado da célula (0 dentro): fundo plano
+      // na célula inteira, parede subindo fora dela em ~0,38 m.
+      const dx = Math.max(ix * HOLE_CELL - x, 0, x - (ix + 1) * HOLE_CELL);
+      const dz = Math.max(iz * HOLE_CELL - z, 0, z - (iz + 1) * HOLE_CELL);
+      const fall = 1 - smoothstep(0, 0.38, Math.hypot(dx, dz));
       depth = Math.max(depth, hole.level * HOLE_STEP * fall);
     }
   }
@@ -904,14 +931,169 @@ export function holeDepression(
 }
 
 /**
- * Solo cavável: areia da praia e terra macia do interior. Rocha
- * (encosta íngreme), fundo do mar e platô alto de pedra não
- * cavam — a pá morde solo, não montanha.
+ * Solo macio de superfície (areia/terra): onde soterrado pode
+ * estar e onde a pá morde de primeira. Encosta de pedra e fundo
+ * do mar não são solo macio — mas pedra se escava de picareta
+ * (ver soilLayerAt), só não é lugar de enterrar coisa.
  */
 export function diggableSoil(height: number, slope: number): boolean {
   if (height < -0.25) return false; // debaixo d'água não cava
   if (slope > 0.5) return false; // encosta de pedra
   return true;
+}
+
+// --- Perfil do subsolo ------------------------------------------------------
+
+export type SoilMaterial =
+  | 'areia' | 'terra' | 'terra_dura' | 'cascalho' | 'pedra' | 'rocha';
+
+export interface SoilLayer {
+  material: SoilMaterial;
+  /** Nome legível no prompt/parede (areia, terra dura, pedra…). */
+  label: string;
+  /** Ferramenta que remove esta fatia. */
+  tool: 'pa' | 'picareta';
+  /** 1 (solto) .. 5 (rocha) — ritmo, desgaste e golpes. */
+  hardness: number;
+  /** Golpes da ferramenta certa para tirar a fatia. */
+  hits: number;
+  /** Cor da camada exposta na parede/fundo. */
+  color: number;
+}
+
+const SOIL_STYLE: Record<SoilMaterial, Omit<SoilLayer, 'material' | 'hits'>> = {
+  areia: { label: 'areia', tool: 'pa', hardness: 1, color: 0xc7a56d },
+  terra: { label: 'terra', tool: 'pa', hardness: 1, color: 0x7d5a38 },
+  terra_dura: { label: 'terra dura', tool: 'pa', hardness: 3, color: 0x5f432a },
+  cascalho: { label: 'cascalho', tool: 'picareta', hardness: 3, color: 0x8d7c62 },
+  pedra: { label: 'pedra', tool: 'picareta', hardness: 4, color: 0x6f6c64 },
+  rocha: { label: 'rocha', tool: 'picareta', hardness: 5, color: 0x504d47 },
+};
+
+/**
+ * Camada do subsolo num ponto e profundidade (m abaixo da
+ * superfície original). Determinística pela seed: o mesmo ponto
+ * sempre tem a mesma camada, cavado ou não — é o perfil do
+ * mundo sendo revelado, não sorteado pelo golpe.
+ *
+ * `sandiness` 0..1 (costa arenosa × rochosa) e `slope` da
+ * superfície decidem onde a pedra começa: encosta rochosa tem
+ * pedra rasa; praia arenosa, areia funda antes da pedra.
+ */
+export function soilLayerAt(
+  seed: number,
+  x: number,
+  z: number,
+  depth: number,
+  sandiness: number,
+  slope: number,
+): SoilLayer {
+  const d = Math.max(0, depth);
+  // Teto da pedra variando devagar pelo lugar (camada geológica,
+  // não ruído por célula): sobe na costa rochosa/encosta, desce
+  // na areia funda.
+  const strata = fbm(x * 0.045 + 13.7, z * 0.045 - 4.2, seed ^ 0x5eed1, 3);
+  let rockTop = lerp(2.45, 0.6, clamp(slope * 1.25, 0, 1));
+  rockTop += (strata - 0.5) * 1.2;
+  rockTop -= (1 - clamp(sandiness, 0, 1)) * 0.45;
+  rockTop = clamp(rockTop, 0.35, 2.85);
+  // Bolsões de pedra enterrados: mais prováveis quanto mais fundo.
+  const pocket = valueNoise(
+    x * 0.55 + d * 1.7, z * 0.55 - d * 1.3, seed ^ 0xb015a0,
+  );
+  let material: SoilMaterial;
+  if (d >= rockTop + 0.55) material = 'rocha';
+  else if (d >= rockTop) material = 'pedra';
+  else if (d > 0.55 && pocket > 0.88 - d * 0.06) {
+    material = pocket > 0.94 - d * 0.04 ? 'pedra' : 'cascalho';
+  } else if (d < 0.3) material = sandiness > 0.45 ? 'areia' : 'terra';
+  else if (d < 0.85) material = sandiness > 0.62 ? 'areia' : 'terra';
+  else if (d < 1.5) material = pocket > 0.8 ? 'cascalho' : 'terra_dura';
+  else {
+    // Faixas alternadas de terra dura e cascalho antes da pedra.
+    const band = Math.floor((d + strata * 0.35) / 0.45) % 2;
+    material = band === 0 ? 'terra_dura' : 'cascalho';
+  }
+  const style = SOIL_STYLE[material];
+  // Quanto mais fundo, mais golpes na mesma camada: o solo
+  // compacta com o peso do que está por cima.
+  const depthBonus = d >= 2 ? 1 : 0;
+  const hits = material === 'areia' || material === 'terra'
+    ? 1 + (d >= 0.85 ? 1 : 0)
+    : material === 'terra_dura'
+      ? (d >= 1.25 ? 2 : 1) + depthBonus
+      : material === 'cascalho'
+        ? 2 + depthBonus
+        : material === 'pedra' ? 3 + depthBonus : 4;
+  return { material, ...style, hits };
+}
+
+export interface ExcavationHit {
+  /** A ferramenta certa para esta camada? */
+  effective: boolean;
+  /** Golpes necessários na fatia (qualidade/reforço contam). */
+  hitsNeeded: number;
+  /** Desgaste do golpe (fração, no padrão do wearToolParts). */
+  wear: number;
+  /** Ritmo do golpe (s): camada dura bate mais devagar. */
+  cooldown: number;
+}
+
+/**
+ * Um golpe de escavação: pá tira areia/terra, picareta tira
+ * cascalho/pedra/rocha — revezar é a regra do material, não
+ * preferência. Ferramenta errada não progride (pá raspando
+ * pedra, picareta furando terra sem tirar) e desgasta à toa.
+ */
+export function excavationHit(
+  layer: SoilLayer,
+  toolKind: ToolKind,
+  quality = 0,
+): ExcavationHit {
+  const isPick = toolKind === 'picareta' || toolKind === 'picareta_reforcada';
+  const effective = layer.tool === 'picareta' ? isPick : toolKind === 'pa';
+  const strong = toolKind === 'picareta_reforcada' ? 1 : 0;
+  const hitsNeeded = Math.max(
+    1, layer.hits - strong - (quality >= 2 ? 1 : 0),
+  );
+  return {
+    effective,
+    hitsNeeded,
+    wear: effective
+      ? 0.014 + layer.hardness * 0.007
+      : layer.tool === 'picareta' ? 0.035 : 0.012,
+    cooldown: 0.3 + layer.hardness * 0.09,
+  };
+}
+
+/**
+ * Migra buracos do formato antigo (grade 1,4 m, nível = 0,5 m)
+ * para a grade fina: cada célula antiga vira o bloco 2×2 de
+ * células finas ao redor do mesmo centro, com a mesma
+ * profundidade — o buraco do jogador continua lá, só ganha
+ * parede e camadas.
+ */
+export function migrateLegacyHoles(
+  legacy: readonly HoleCell[],
+): HoleCell[] {
+  const out = new Map<string, HoleCell>();
+  for (const hole of legacy) {
+    if (!hole || !Number.isInteger(hole.cx) || !Number.isInteger(hole.cz)
+      || !(hole.level > 0)) continue;
+    const level = Math.min(
+      HOLE_MAX_LEVEL, Math.round(hole.level * 0.5 / HOLE_STEP),
+    );
+    for (const dx of [-1, 0]) {
+      for (const dz of [-1, 0]) {
+        const cx = hole.cx * 2 + dx;
+        const cz = hole.cz * 2 + dz;
+        const key = holeKey(cx, cz);
+        const prev = out.get(key);
+        if (!prev || prev.level < level) out.set(key, { cx, cz, level });
+      }
+    }
+  }
+  return [...out.values()];
 }
 
 // --- Soterrados -------------------------------------------------------------
@@ -926,6 +1108,8 @@ export interface BuriedSpot {
   x: number;
   z: number;
   loot: ItemId;
+  /** Profundidade enterrada (m): só aparece escavando até ela. */
+  depth: number;
 }
 
 /**
@@ -950,7 +1134,8 @@ export function buriedSpots(
     const h = heightAt(x, z);
     if (!diggableSoil(h, slopeAt(x, z)) || h < 0.25) continue;
     if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 14)) continue;
-    // Alinha ao centro da célula: cavar a célula certa revela.
+    // Alinha ao centro da célula fina: escavar até a
+    // profundidade dele revela — um palmo não basta para todos.
     const cell = holeCellAt(x, z);
     const center = holeCenter(cell.cx, cell.cz);
     spots.push({
@@ -958,6 +1143,7 @@ export function buriedSpots(
       x: center.x,
       z: center.z,
       loot: BURIED_LOOT[spots.length % BURIED_LOOT.length],
+      depth: 0.5 + rng() * 0.75,
     });
   }
   return spots;

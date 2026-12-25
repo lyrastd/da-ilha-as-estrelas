@@ -9,9 +9,10 @@ escondido. O naufrágio é escalável e desmontável por componente. Na
 Camada 4 entram animais caçáveis (caranguejo, gaivota, tartaruga, porco
 do mato e peixe), carcaça coletável por partes, fogueira como sistema
 (armar, acender, alimentar, cinzas), carne assada no espeto de
-galho ou no tripé sobre a fogueira e a pá: cavar areia/terra macia em grade, desenterrar itens
-soterrados, abrir fosso-armadilha que prende bicho pequeno e aterrar de
-volta. Fome/sede, aparato de construções grandes, barco navegável e
+galho ou no tripé sobre a fogueira e a escavação de verdade: cavar onde
+mirar (fundo ou parede), camadas do subsolo reveladas conforme cava,
+pá para solo e picareta para pedra, desenterrar itens soterrados,
+abrir fosso-armadilha que prende bicho pequeno e aterrar de volta. Fome/sede, aparato de construções grandes, barco navegável e
 espaço entram nas próximas camadas, uma de cada vez, após validação.
 
 Na v4 da Camada 4, a ilha ganhou formato assimétrico (enseadas e
@@ -178,6 +179,39 @@ prompt orienta a ação sem ensinar receita — espeto, tripé e a
 diferença galho × galho seco estão no livro e no diário. Save
 preserva carne espetada, carne no tripé e galhos cortados por
 árvore. Closes em `preview-mao/v35-*.png`.
+
+Na v12, escavar é de verdade (lógica pura em `src/animals.ts`,
+`soilLayerAt`/`excavationHit`): o perfil do subsolo é do mundo,
+determinístico pela seed — areia/terra por cima, terra dura e
+cascalho no meio, pedra e rocha embaixo, com o teto da pedra
+raso na costa rochosa/encosta e fundo na areia, e bolsões de
+pedra enterrados. Cavar só revela as camadas: a parede do
+buraco mostra as faixas por profundidade e o fundo ganha a cor
+da camada em que parou. A grade é fina (0,7 m) e a fatia é de
+um palmo (0,25 m): mirar um ponto escava a célula daquele
+ponto, mirar a PAREDE escava a célula atrás dela, na direção
+mirada — aprofundar, alargar e abrir passagem lateral são o
+mesmo gesto (passagem é trincheira aberta, sem teto: o mundo é
+heightfield, limite declarado). Quanto mais fundo, mais duro:
+camada dura racha em vários golpes, com partículas do material,
+prompt com o nome da camada e o progresso, ritmo e desgaste
+pela dureza. Pá tira areia/terra; cascalho/pedra/rocha só a
+picareta continua — revezar é regra do material, ferramenta
+errada bate e não tira nada (pá raspando pedra desgasta à toa).
+Fatia de pedra rende pedra na mochila, cascalho às vezes.
+Limites: 3,0 m abaixo da superfície original, piso nunca abaixo
+de −0,35 m (lençol d'água na praia), até 700 células escavadas
+salvas. Soterrado tem profundidade própria (0,5–1,25 m) e só
+aparece escavando até ela; aterrar por cima esconde de novo.
+Fosso de 1,0 m+ continua prendendo bicho pequeno (poço ou
+trincheira, pela profundidade sob os pés), parede escavada se
+sobe escalando devagar, não andando. Desempenho: deformação da
+malha localizada no golpe (índice espacial de vértices, normais
+só dos triângulos tocados) — na bancada, 10 fatias até 2,5 m
+revezando pá (11 golpes) e picareta (6) custaram ~16 ms no
+total. Save antigo (grade grossa de 1,4 m) migra cada célula
+para o bloco 2×2 da grade fina, mesmo centro e profundidade.
+Closes e simulação em `preview-mao/v36-*.png` / `v36.ts`.
 
 ## Como rodar
 

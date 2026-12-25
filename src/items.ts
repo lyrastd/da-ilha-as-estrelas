@@ -1520,7 +1520,7 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   pa: {
     title: 'Pá',
-    body: 'Uma pedra larga, madeira ou tábua de lâmina, dois galhos de cabo longo e duas fibras amarrando — amarra simples arrebenta na terra. Talhe com faca, adaga ou machado, ou numa mesa. Cave areia e terra macia, um palmo de cada vez, até o fosso ficar fundo; o mesmo gesto aterra de volta. Quem viveu aqui enterrou coisas — nem tudo está à vista.',
+    body: 'Uma pedra larga, madeira ou tábua de lâmina, dois galhos de cabo longo e duas fibras amarrando — amarra simples arrebenta na terra. Talhe com faca, adaga ou machado, ou numa mesa. Cave onde mirar, um palmo de cada vez — fundo ou parede do buraco, para aprofundar, alargar ou abrir passagem. O solo muda com a profundidade: areia e terra por cima, terra dura e cascalho no meio, pedra embaixo. A pá tira solo; onde há pedra, só a picareta continua — reveze. Quanto mais fundo, mais duro. E com a pá aterra de volta. Quem viveu aqui enterrou coisas — nem tudo está à vista, e nem tudo está raso.',
   },
   galho: {
     title: 'Galho e galho seco',
