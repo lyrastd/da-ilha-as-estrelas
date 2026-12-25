@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {
-  HOLE_CELL, HOLE_MAX_LEVEL, SPECIES, SPECIES_LIST, TRAP_LEVEL,
+  ANIMAL_POPULATION_VERSION, HOLE_CELL, HOLE_MAX_LEVEL, SPECIES,
+  SPECIES_LIST, TRAP_LEVEL,
   buriedSpots, diggableSoil, fleeRadius, habitatOk, holeCellAt, holeCenter,
-  holeDepression, holeKey, huntDamage, initialAnimalSpots,
+  holeDepression, holeKey, huntDamage, initialAnimalSpots, populationHealth,
   type BuriedSpot, type HoleCell, type Species,
 } from './animals';
 import { CONFIG } from './config';
@@ -44,6 +45,8 @@ export interface Layer4Save {
   holes?: HoleCell[];
   buriedTaken?: number[];
   carcasses?: SavedCarcass[];
+  /** Distribuição da população em que o save foi gravado. */
+  populationVersion?: number;
 }
 
 export interface Layer4Callbacks {
@@ -268,6 +271,9 @@ export class Wildlife {
   private buriedGroup = new THREE.Group();
   private terrain: THREE.Mesh | null = null;
   private elapsed = 0;
+  /** Save antigo ganhou a população redistribuída ao carregar. */
+  populationMigrated = false;
+  private populationCheckT = 0;
   private rng = makeRng(CONFIG.seed ^ 0xb1c40);
 
   constructor(private cb: Layer4Callbacks) {
@@ -490,6 +496,22 @@ export class Wildlife {
     camDir: THREE.Vector3 | null,
     rng: () => number,
   ): { x: number; z: number } | null {
+    // Primeiro perto do jogador (24–48 m, fora do cone central):
+    // repovoar não pode exilar o bicho para o outro lado da ilha.
+    if (playerPos) {
+      for (let i = 0; i < 70; i++) {
+        const angle = rng() * Math.PI * 2;
+        const dist = 24 + rng() * 24;
+        const x = playerPos.x + Math.cos(angle) * dist;
+        const z = playerPos.z + Math.sin(angle) * dist;
+        if (!this.habitatOk(species, x, z)) continue;
+        if (camDir && dist < 55) {
+          tmpVec.set(x - playerPos.x, 0, z - playerPos.z).normalize();
+          if (tmpVec.x * camDir.x + tmpVec.z * camDir.z > 0.3) continue;
+        }
+        return { x, z };
+      }
+    }
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
       const radius = species === 'porco' ? rng() * 62 : 42 + rng() * 58;
@@ -533,12 +555,13 @@ export class Wildlife {
     group.name = species;
     group.position.set(point.x, 0, point.z);
     this.group.add(group);
-    // Uma gaivota já nasce voando em círculo sobre a costa sul:
-    // vida visível no céu da praia do spawn.
+    // Uma gaivota já nasce voando à frente do spawn, cruzando a
+    // vista inicial (-Z) mesmo no retrato do celular: vida
+    // visível no céu sem precisar virar para trás.
     const flying = species === 'gaivota' && index === 2;
     if (flying) {
       group.position.set(
-        CONFIG.player.spawn.x - 26, 0, CONFIG.player.spawn.z - 4,
+        CONFIG.player.spawn.x - 7, 0, CONFIG.player.spawn.z - 24,
       );
     }
     const animal: Animal = {
@@ -552,7 +575,7 @@ export class Wildlife {
       scale, rng,
       flashT: 0, respawnAt: 0,
       carcassParts: [], expiresAt: 0,
-      flyHeight: flying ? 5 : 0, wounded: false,
+      flyHeight: flying ? 6 : 0, wounded: false,
     };
     this.placeOnGround(animal);
     return animal;
@@ -568,6 +591,82 @@ export class Wildlife {
       animal.group.position.y = this.groundHeightAt(x, z) + animal.flyHeight;
     } else {
       animal.group.position.y = this.groundHeightAt(x, z);
+    }
+  }
+
+  private ensurePopulation(
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+  ): void {
+    const alive = this.animals.filter(
+      (a) => a.state !== 'morto' && a.state !== 'sumido',
+    );
+    const health = populationHealth(
+      alive.map((a) => Math.hypot(
+        a.group.position.x - playerPos.x,
+        a.group.position.z - playerPos.z,
+      )),
+      this.animals.length,
+    );
+    if (!health.needsRepopulate) return;
+    // População baixa: renasce quem estava sumido, perto e fora
+    // da vista (carcaça em coleta não é ressuscitada).
+    let revived = 0;
+    for (const animal of this.animals) {
+      if (health.alive + revived >= Math.ceil(this.animals.length * 0.7)) break;
+      if (animal.state !== 'sumido') continue;
+      this.recycle(animal, playerPos, camDir);
+      if (animal.state !== 'sumido') revived++;
+    }
+    if (health.near45 > 0) return;
+    // Tudo exilado longe: traz os mais distantes (fora da vista
+    // ou atrás da câmera) para habitats perto do jogador.
+    const far = alive
+      .filter((a) => a.state === 'pastar' || a.state === 'andar' || a.state === 'voar')
+      .map((a) => {
+        const dx = a.group.position.x - playerPos.x;
+        const dz = a.group.position.z - playerPos.z;
+        const dist = Math.hypot(dx, dz);
+        const dot = dist > 0 ? (dx * camDir.x + dz * camDir.z) / dist : 0;
+        return { animal: a, dist, dot };
+      })
+      .filter((e) => e.dist > 70 || e.dot < 0)
+      .sort((a, b) => b.dist - a.dist)
+      .slice(0, 6);
+    for (const entry of far) this.recycle(entry.animal, playerPos, camDir);
+  }
+
+  /** População inicial redistribuída pelos habitats (migração/reset). */
+  private redistributePopulation(): void {
+    const counters = new Map<Species, number>();
+    const spotsBySpecies = new Map<Species, { x: number; z: number }[]>();
+    for (const species of SPECIES_LIST) {
+      spotsBySpecies.set(species, initialAnimalSpots(
+        species, SPECIES[species].count, CONFIG.seed,
+        CONFIG.player.spawn, terrainHeight, terrainSlope,
+      ));
+    }
+    for (const animal of this.animals) {
+      const index = counters.get(animal.species) ?? 0;
+      counters.set(animal.species, index + 1);
+      const flying = animal.species === 'gaivota' && index === 2;
+      animal.state = flying ? 'voar' : 'pastar';
+      animal.flyHeight = flying ? 6 : 0;
+      animal.timer = flying ? 14 : 2 + animal.rng() * 5;
+      animal.hp = SPECIES[animal.species].hp;
+      animal.wounded = false;
+      animal.carcassParts = [];
+      animal.group.visible = true;
+      animal.group.rotation.z = 0;
+      const point = spotsBySpecies.get(animal.species)?.[index];
+      if (point) animal.group.position.set(point.x, 0, point.z);
+      if (flying) {
+        animal.group.position.set(
+          CONFIG.player.spawn.x - 7, 0, CONFIG.player.spawn.z - 24,
+        );
+        animal.heading = Math.PI / 2;
+      }
+      this.placeOnGround(animal);
     }
   }
 
@@ -659,6 +758,14 @@ export class Wildlife {
   ): void {
     this.elapsed += dt;
     const now = Date.now();
+    // Ilha nunca vazia: a cada poucos segundos confere se a
+    // população viva basta e se há bicho por perto; se não,
+    // repovoa fora da vista, mas perto, nos habitats.
+    this.populationCheckT -= dt;
+    if (this.populationCheckT <= 0) {
+      this.populationCheckT = 4;
+      this.ensurePopulation(playerPos, camDir);
+    }
     for (const animal of this.animals) {
       const spec = SPECIES[animal.species];
       const pos = animal.group.position;
@@ -1017,10 +1124,20 @@ export class Wildlife {
       holes: [...this.holes.values()],
       buriedTaken: [...this.buriedTaken],
       carcasses,
+      populationVersion: ANIMAL_POPULATION_VERSION,
     };
   }
 
   loadSave(data: Layer4Save | undefined): void {
+    // Save de antes da redistribuição (Camada 3 sem layer4, ou
+    // Camada 4 v1/v2 sem populationVersion): a população viva
+    // nunca foi salva, então redistribuir pelos habitats uma
+    // vez não apaga nada do jogador — buracos, soterrados e
+    // carcaças do save entram logo abaixo, por cima.
+    if (!data || data.populationVersion !== ANIMAL_POPULATION_VERSION) {
+      this.redistributePopulation();
+      this.populationMigrated = true;
+    }
     if (!data) return;
     if (Array.isArray(data.holes)) {
       for (const hole of data.holes) {
@@ -1048,9 +1165,21 @@ export class Wildlife {
       for (const saved of data.carcasses) {
         if (!saved || !SPECIES[saved.species] || !Array.isArray(saved.parts)
           || saved.parts.length === 0 || saved.expiresAt <= Date.now()) continue;
-        const animal = this.animals.find(
-          (a) => a.species === saved.species && a.state !== 'morto',
-        );
+        // Carcaça toma o animal mais longe do spawn: as âncoras
+        // perto da praia continuam vivas e visíveis ao carregar.
+        const animal = this.animals
+          .filter((a) => a.species === saved.species && a.state !== 'morto')
+          .sort((a, b) => {
+            const da = Math.hypot(
+              a.group.position.x - CONFIG.player.spawn.x,
+              a.group.position.z - CONFIG.player.spawn.z,
+            );
+            const db = Math.hypot(
+              b.group.position.x - CONFIG.player.spawn.x,
+              b.group.position.z - CONFIG.player.spawn.z,
+            );
+            return db - da;
+          })[0];
         if (!animal) continue;
         animal.state = 'morto';
         animal.group.position.set(saved.x, 0, saved.z);
@@ -1071,41 +1200,27 @@ export class Wildlife {
     this.holes.clear();
     this.buriedTaken.clear();
     this.buriedRevealed.clear();
-    // Volta à mesma população inicial distribuída pelos habitats.
-    const counters = new Map<Species, number>();
-    const spotsBySpecies = new Map<Species, { x: number; z: number }[]>();
-    for (const species of SPECIES_LIST) {
-      spotsBySpecies.set(species, initialAnimalSpots(
-        species, SPECIES[species].count, CONFIG.seed,
-        CONFIG.player.spawn, terrainHeight, terrainSlope,
-      ));
-    }
-    for (const animal of this.animals) {
-      const index = counters.get(animal.species) ?? 0;
-      counters.set(animal.species, index + 1);
-      const flying = animal.species === 'gaivota' && index === 2;
-      animal.state = flying ? 'voar' : 'pastar';
-      animal.flyHeight = flying ? 5 : 0;
-      animal.timer = flying ? 14 : 2 + animal.rng() * 5;
-      animal.hp = SPECIES[animal.species].hp;
-      animal.wounded = false;
-      animal.carcassParts = [];
-      animal.group.visible = true;
-      animal.group.rotation.z = 0;
-      const point = spotsBySpecies.get(animal.species)?.[index];
-      if (point) animal.group.position.set(point.x, 0, point.z);
-      if (flying) {
-        animal.group.position.set(
-          CONFIG.player.spawn.x - 26, 0, CONFIG.player.spawn.z - 4,
-        );
-      }
-      this.placeOnGround(animal);
-    }
+    this.redistributePopulation();
     this.deform();
     this.rebuildBuriedMarkers();
   }
 
   // --- Bancada de closes (preview) --------------------------------------------
+
+  /** Fotografia da população (bancada/teste visual). */
+  populationSnapshot(): Array<{
+    species: Species; state: AnimalState; x: number; y: number; z: number;
+    visible: boolean;
+  }> {
+    return this.animals.map((a) => ({
+      species: a.species,
+      state: a.state,
+      x: a.group.position.x,
+      y: a.group.position.y,
+      z: a.group.position.z,
+      visible: a.group.visible,
+    }));
+  }
 
   /** Posiciona um animal da espécie para a bancada de closes. */
   debugPlace(species: Species, x: number, z: number, heading: number, dead = false): void {

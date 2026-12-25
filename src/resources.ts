@@ -585,6 +585,10 @@ export class ResourceSystem {
     });
     this.group.add(this.wildlife.group);
     this.loadSave();
+    // Save antigo ganhou a população redistribuída: grava a
+    // versão nova para a migração acontecer uma vez só, com
+    // inventário/construções/livro/buracos já carregados.
+    if (this.wildlife.populationMigrated) this.save();
     for (const item of this.items) this.refreshInstance(item);
     this.exploration.refresh();
     this.rebuildPlaced();

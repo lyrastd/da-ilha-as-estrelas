@@ -147,9 +147,40 @@ const SPAWN_ANCHORS: Record<Species, { dx: number; dz: number }[]> = {
   caranguejo: [{ dx: -13, dz: 3 }, { dx: 14, dz: 4 }, { dx: -23, dz: 2 }],
   gaivota: [{ dx: -16, dz: -1 }, { dx: 18, dz: 1 }],
   tartaruga: [{ dx: 21, dz: 3 }],
-  porco: [{ dx: -7, dz: -15 }, { dx: 10, dz: -19 }],
+  // Porcos dentro do cone central da vista inicial (-Z): no
+  // celular em retrato o meio-campo horizontal é ~17°, então
+  // âncora a 25° do eixo nasce fora da tela (Thiago: nenhum
+  // bicho, mesmo com a população perto no papel).
+  porco: [{ dx: -3, dz: -14 }, { dx: 5, dz: -19 }],
   peixe: [{ dx: -8, dz: 7 }, { dx: 9, dz: 8 }, { dx: 0, dz: 11 }],
 };
+
+/**
+ * Versão da distribuição da população. Save antigo (sem o campo
+ * ou com versão menor) ganha a população redistribuída pelos
+ * habitats uma vez ao carregar — sem apagar inventário,
+ * construções, livro ou buracos.
+ */
+export const ANIMAL_POPULATION_VERSION = 2;
+
+/**
+ * Saúde da população: viva o bastante e com bicho por perto.
+ * Se esvaziar (caça/carcaças) ou exilar tudo para longe do
+ * jogador, o mundo repovoa fora da vista, mas perto, nos
+ * habitats — ilha vazia andando não é estado aceitável.
+ */
+export function populationHealth(
+  aliveDistances: number[],
+  total: number,
+): { alive: number; near45: number; needsRepopulate: boolean } {
+  const alive = aliveDistances.length;
+  const near45 = aliveDistances.filter((d) => d <= 45).length;
+  return {
+    alive,
+    near45,
+    needsRepopulate: alive < Math.ceil(total * 0.55) || near45 === 0,
+  };
+}
 
 /**
  * População inicial distribuída pelos habitats: âncoras perto do
