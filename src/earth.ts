@@ -1,0 +1,617 @@
+import { digKernel, HOLE_MAX_DEPTH, type DigStroke } from './animals';
+import { clamp } from './noise';
+
+/**
+ * Terra conservada (v15) — buraco e monte no mesmo campo de
+ * alturas, com valores NATIVOS em blocos contínuos (typed
+ * arrays), como o Thiago pediu: durante o jogo nenhum cálculo
+ * de escavação/monte converte valor para texto; as colunas
+ * (x, z, raio, profundidade/altura, nascimento, material) vivem
+ * em Float32Array/Uint8Array e a consulta varre só os índices
+ * da vizinhança (grade espacial de índices inteiros).
+ *
+ * Conservação: cavar uma fatia mede o volume realmente removido
+ * (integral da diferença entre a depressão nova e a atual) e
+ * deposita o MESMO volume num monte ao lado, com a mesma curva
+ * de queda e sinal trocado. Terra não some da ilha: aterrar é
+ * devolver volume do monte para o buraco, e mover um monte é
+ * cavar dele e depositar ao lado de novo.
+ */
+
+export type EarthMaterial = 'areia' | 'terra' | 'terra_dura' | 'cascalho' | 'pedra' | 'rocha' | 'raiz';
+export const EARTH_MATERIALS: EarthMaterial[] = [
+  'areia', 'terra', 'terra_dura', 'cascalho', 'pedra', 'rocha', 'raiz',
+];
+export const EARTH_MATERIAL_COLOR: Record<EarthMaterial, number> = {
+  areia: 0xc7a56d, terra: 0x7d5a38, terra_dura: 0x5f432a,
+  cascalho: 0x8d7c62, pedra: 0x6f6c64, rocha: 0x504d47, raiz: 0x5d4126,
+};
+
+/** Integral da curva de queda no disco unitário: ∫k(t)·2πt dt. */
+export const KERNEL_VOLUME = (() => {
+  let sum = 0;
+  const steps = 400;
+  for (let i = 0; i < steps; i++) {
+    const t = (i + 0.5) / steps;
+    sum += digKernel(t) * 2 * Math.PI * t / steps;
+  }
+  return sum;
+})();
+
+/** Volume de um golpe/monte de raio r e profundidade/altura h. */
+export function kernelVolume(r: number, h: number): number {
+  return KERNEL_VOLUME * r * r * h;
+}
+
+const CELL = 2;
+const MAX_ENTRIES = 1600;
+
+function gridKey(ix: number, iz: number): number {
+  return (ix + 512) * 2048 + (iz + 512);
+}
+
+/**
+ * Campo de terra escavada/depositada em blocos contínuos.
+ * Golpes (buraco) e montes são colunas paralelas; a grade
+ * espacial guarda índices inteiros por célula de 2 m.
+ */
+export class EarthField {
+  // Colunas dos golpes de escavação (buraco).
+  digCount = 0;
+  digX = new Float32Array(256);
+  digZ = new Float32Array(256);
+  digR = new Float32Array(256);
+  digDepth = new Float32Array(256);
+  /** Hora total do jogo em que a fatia foi cavada (rebrota). */
+  digBorn = new Float32Array(256);
+  /** Solo original tinha textura de grama (só aí o verde volta). */
+  digGrass = new Uint8Array(256);
+  digRoot = new Uint8Array(256);
+  // Colunas dos montes (terra depositada).
+  moundCount = 0;
+  moundX = new Float32Array(256);
+  moundZ = new Float32Array(256);
+  moundR = new Float32Array(256);
+  moundH = new Float32Array(256);
+  moundBorn = new Float32Array(256);
+  moundGrass = new Uint8Array(256);
+  moundMaterial = new Uint8Array(256);
+
+  private digGrid = new Map<number, number[]>();
+  private moundGrid = new Map<number, number[]>();
+
+  private ensureDig(capacity: number): void {
+    if (capacity <= this.digX.length) return;
+    const n = Math.min(MAX_ENTRIES, Math.max(capacity, this.digX.length * 2));
+    const grow = <T extends Float32Array | Uint8Array>(a: T, make: (n: number) => T): T => {
+      const b = make(n); b.set(a); return b;
+    };
+    this.digX = grow(this.digX, (m) => new Float32Array(m));
+    this.digZ = grow(this.digZ, (m) => new Float32Array(m));
+    this.digR = grow(this.digR, (m) => new Float32Array(m));
+    this.digDepth = grow(this.digDepth, (m) => new Float32Array(m));
+    this.digBorn = grow(this.digBorn, (m) => new Float32Array(m));
+    this.digGrass = grow(this.digGrass, (m) => new Uint8Array(m));
+    this.digRoot = grow(this.digRoot, (m) => new Uint8Array(m));
+  }
+
+  private ensureMound(capacity: number): void {
+    if (capacity <= this.moundX.length) return;
+    const n = Math.min(MAX_ENTRIES, Math.max(capacity, this.moundX.length * 2));
+    const grow = <T extends Float32Array | Uint8Array>(a: T, make: (n: number) => T): T => {
+      const b = make(n); b.set(a); return b;
+    };
+    this.moundX = grow(this.moundX, (m) => new Float32Array(m));
+    this.moundZ = grow(this.moundZ, (m) => new Float32Array(m));
+    this.moundR = grow(this.moundR, (m) => new Float32Array(m));
+    this.moundH = grow(this.moundH, (m) => new Float32Array(m));
+    this.moundBorn = grow(this.moundBorn, (m) => new Float32Array(m));
+    this.moundGrass = grow(this.moundGrass, (m) => new Uint8Array(m));
+    this.moundMaterial = grow(this.moundMaterial, (m) => new Uint8Array(m));
+  }
+
+  private indexInto(
+    grid: Map<number, number[]>, index: number, x: number, z: number, r: number,
+  ): void {
+    const minX = Math.floor((x - r) / CELL);
+    const maxX = Math.floor((x + r) / CELL);
+    const minZ = Math.floor((z - r) / CELL);
+    const maxZ = Math.floor((z + r) / CELL);
+    for (let ix = minX; ix <= maxX; ix++) {
+      for (let iz = minZ; iz <= maxZ; iz++) {
+        const key = gridKey(ix, iz);
+        let list = grid.get(key);
+        if (!list) { list = []; grid.set(key, list); }
+        list.push(index);
+      }
+    }
+  }
+
+  private rebuildGrids(): void {
+    this.digGrid.clear();
+    this.moundGrid.clear();
+    for (let i = 0; i < this.digCount; i++) {
+      this.indexInto(this.digGrid, i, this.digX[i], this.digZ[i], this.digR[i]);
+    }
+    for (let i = 0; i < this.moundCount; i++) {
+      this.indexInto(this.moundGrid, i, this.moundX[i], this.moundZ[i], this.moundR[i]);
+    }
+  }
+
+  /** Índices de golpes que alcançam o ponto (vizinhança só). */
+  private nearbyDig(x: number, z: number): number[] {
+    return this.digGrid.get(gridKey(Math.floor(x / CELL), Math.floor(z / CELL))) ?? [];
+  }
+
+  private nearbyMound(x: number, z: number): number[] {
+    return this.moundGrid.get(gridKey(Math.floor(x / CELL), Math.floor(z / CELL))) ?? [];
+  }
+
+  addDig(
+    x: number, z: number, r: number, depth: number,
+    bornHours: number, grass: boolean, root = false,
+  ): number {
+    if (this.digCount >= MAX_ENTRIES) this.compact();
+    const i = this.digCount++;
+    this.ensureDig(this.digCount);
+    this.digX[i] = x; this.digZ[i] = z; this.digR[i] = r;
+    this.digDepth[i] = Math.min(HOLE_MAX_DEPTH, depth);
+    this.digBorn[i] = bornHours;
+    this.digGrass[i] = grass ? 1 : 0;
+    this.digRoot[i] = root ? 1 : 0;
+    this.indexInto(this.digGrid, i, x, z, r);
+    return i;
+  }
+
+  addMound(
+    x: number, z: number, r: number, height: number,
+    material: EarthMaterial, bornHours: number, grass: boolean,
+  ): number {
+    // Monte no mesmo lugar funde: volume soma, altura cresce.
+    for (let i = 0; i < this.moundCount; i++) {
+      if (this.moundH[i] <= 0.005) continue;
+      if (Math.hypot(this.moundX[i] - x, this.moundZ[i] - z) < 0.55
+        && Math.abs(this.moundR[i] - r) < 0.5) {
+        const volume = kernelVolume(this.moundR[i], this.moundH[i])
+          + kernelVolume(r, height);
+        this.moundH[i] = volume / (KERNEL_VOLUME * this.moundR[i] * this.moundR[i]);
+        this.moundMaterial[i] = EARTH_MATERIALS.indexOf(material);
+        this.moundBorn[i] = bornHours; // terra fresca por cima: rebrota recomeça
+        this.moundGrass[i] = grass ? 1 : 0;
+        return i;
+      }
+    }
+    if (this.moundCount >= MAX_ENTRIES) this.compact();
+    const i = this.moundCount++;
+    this.ensureMound(this.moundCount);
+    this.moundX[i] = x; this.moundZ[i] = z; this.moundR[i] = r;
+    this.moundH[i] = height;
+    this.moundBorn[i] = bornHours;
+    this.moundGrass[i] = grass ? 1 : 0;
+    this.moundMaterial[i] = EARTH_MATERIALS.indexOf(material);
+    this.indexInto(this.moundGrid, i, x, z, r);
+    return i;
+  }
+
+  /** Depressão escavada no ponto (golpe mais fundo manda). */
+  depressionAt(x: number, z: number): number {
+    let depth = 0;
+    for (const i of this.nearbyDig(x, z)) {
+      const d = this.digDepth[i];
+      if (d <= depth) continue;
+      const dx = x - this.digX[i];
+      const r = this.digR[i];
+      if (dx > r || dx < -r) continue;
+      const dz = z - this.digZ[i];
+      if (dz > r || dz < -r) continue;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= r) continue;
+      const value = d * digKernel(dist / r);
+      if (value > depth) depth = value;
+    }
+    return Math.min(depth, HOLE_MAX_DEPTH);
+  }
+
+  /** Altura do monte no ponto (monte mais alto manda). */
+  moundAt(x: number, z: number): number {
+    let height = 0;
+    for (const i of this.nearbyMound(x, z)) {
+      const h = this.moundH[i];
+      if (h <= height) continue;
+      const dx = x - this.moundX[i];
+      const r = this.moundR[i];
+      if (dx > r || dx < -r) continue;
+      const dz = z - this.moundZ[i];
+      if (dz > r || dz < -r) continue;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= r) continue;
+      const value = h * digKernel(dist / r);
+      if (value > height) height = value;
+    }
+    return height;
+  }
+
+  /** Monte dominante no ponto (material/idade p/ cor e rebrota). */
+  moundInfoAt(x: number, z: number): {
+    index: number; height: number; material: EarthMaterial;
+    bornHours: number; grass: boolean;
+  } | null {
+    let best = -1;
+    let height = 0;
+    for (const i of this.nearbyMound(x, z)) {
+      const r = this.moundR[i];
+      const dist = Math.hypot(x - this.moundX[i], z - this.moundZ[i]);
+      if (dist >= r) continue;
+      const value = this.moundH[i] * digKernel(dist / r);
+      if (value > height) { height = value; best = i; }
+    }
+    if (best < 0 || height <= 0.005) return null;
+    return {
+      index: best, height,
+      material: EARTH_MATERIALS[this.moundMaterial[best]] ?? 'terra',
+      bornHours: this.moundBorn[best],
+      grass: this.moundGrass[best] === 1,
+    };
+  }
+
+  /** Golpe dominante no ponto (idade/grama p/ rebrota da parede). */
+  digInfoAt(x: number, z: number): {
+    index: number; depth: number; bornHours: number; grass: boolean;
+  } | null {
+    let best = -1;
+    let depth = 0;
+    for (const i of this.nearbyDig(x, z)) {
+      const r = this.digR[i];
+      const dist = Math.hypot(x - this.digX[i], z - this.digZ[i]);
+      if (dist >= r) continue;
+      const value = this.digDepth[i] * digKernel(dist / r);
+      if (value > depth) { depth = value; best = i; }
+    }
+    if (best < 0 || depth <= 0.005) return null;
+    return {
+      index: best, depth,
+      bornHours: this.digBorn[best], grass: this.digGrass[best] === 1,
+    };
+  }
+
+  /**
+   * Volume que um golpe novo realmente remove: integral, no
+   * disco do golpe, do quanto a depressão nova passa da atual
+   * (o golpe mais fundo manda — recavar o mesmo lugar remove
+   * só a fatia nova). Amostragem em grade fina sobre typed
+   * arrays, sem texto e sem objeto por amostra.
+   */
+  excavatedVolume(
+    x: number, z: number, r: number, newDepth: number,
+    capAt?: (x: number, z: number, depth: number) => number,
+  ): number {
+    const step = 0.18;
+    let volume = 0;
+    for (let gx = -r; gx <= r; gx += step) {
+      for (let gz = -r; gz <= r; gz += step) {
+        const dist = Math.hypot(gx, gz);
+        if (dist >= r) continue;
+        let target = newDepth * digKernel(dist / r);
+        if (capAt) target = capAt(x + gx, z + gz, target);
+        const current = this.depressionAt(x + gx, z + gz);
+        if (target > current) volume += (target - current) * step * step;
+      }
+    }
+    return volume;
+  }
+
+  /** Volume total guardado nos montes (conferência de conservação). */
+  moundVolumeTotal(): number {
+    let total = 0;
+    for (let i = 0; i < this.moundCount; i++) {
+      if (this.moundH[i] > 0) total += kernelVolume(this.moundR[i], this.moundH[i]);
+    }
+    return total;
+  }
+
+  /**
+   * Deposita `volume` de terra ao lado de (x,z), na direção
+   * preferida (lado do buraco), assentando em encosta/água:
+   * candidato em água funda ou rampa forte perde para o vizinho
+   * mais firme; monte em encosta espalha (raio maior, altura
+   * menor, mesmo volume) e escorre um passo morro abaixo, sem
+   * parede de terra flutuando. Devolve onde o monte ficou.
+   */
+  deposit(
+    volume: number, x: number, z: number,
+    dirX: number, dirZ: number,
+    material: EarthMaterial, bornHours: number, grass: boolean,
+    terrainAt: (x: number, z: number) => number,
+    slopeAt: (x: number, z: number) => number,
+  ): { x: number; z: number; r: number; height: number } {
+    const baseAngle = Math.atan2(dirZ, dirX);
+    let best: { x: number; z: number; score: number } | null = null;
+    // Leque de candidatos ao lado do buraco: direção preferida
+    // primeiro, abrindo para os lados; distância ~borda do golpe.
+    for (const offset of [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2, Math.PI]) {
+      for (const dist of [2.05, 2.7]) {
+        const cx = x + Math.cos(baseAngle + offset) * dist;
+        const cz = z + Math.sin(baseAngle + offset) * dist;
+        const h = terrainAt(cx, cz);
+        const slope = slopeAt(cx, cz);
+        let score = Math.abs(offset) * 1.6 + (dist - 2.05);
+        if (h < 0.15) score += 6 + (0.15 - h) * 8; // água: último recurso
+        score += Math.max(0, slope - 0.3) * 5;
+        score += this.moundAt(cx, cz) * 1.9; // não empilha tudo num pico só
+        if (!best || score < best.score) best = { x: cx, z: cz, score };
+      }
+    }
+    let cx = best!.x;
+    let cz = best!.z;
+    const slope = slopeAt(cx, cz);
+    // Escorre morro abaixo e espalha: mesmo volume, base maior.
+    if (slope > 0.32) {
+      const e = 0.6;
+      const gx = terrainAt(cx + e, cz) - terrainAt(cx - e, cz);
+      const gz = terrainAt(cx, cz + e) - terrainAt(cx, cz - e);
+      const gl = Math.hypot(gx, gz) || 1;
+      cx -= (gx / gl) * 0.55;
+      cz -= (gz / gl) * 0.55;
+    }
+    const r = 1.55 * (slope > 0.32 ? 1.4 : slope > 0.18 ? 1.18 : 1);
+    const height = volume / (KERNEL_VOLUME * r * r);
+    this.addMound(cx, cz, r, height, material, bornHours, grass);
+    return { x: cx, z: cz, r, height };
+  }
+
+  /**
+   * Tira `volume` dos montes perto de (x,z) (aterrar/mover).
+   * Devolve quanto conseguiu tirar; monte esgotado some.
+   */
+  takeMoundVolume(
+    x: number, z: number, volume: number, maxDist: number,
+  ): number {
+    const order: number[] = [];
+    for (let i = 0; i < this.moundCount; i++) {
+      if (this.moundH[i] <= 0.005) continue;
+      const dist = Math.hypot(this.moundX[i] - x, this.moundZ[i] - z);
+      if (dist <= maxDist + this.moundR[i]) order.push(i);
+    }
+    order.sort((a, b) => Math.hypot(this.moundX[a] - x, this.moundZ[a] - z)
+      - Math.hypot(this.moundX[b] - x, this.moundZ[b] - z));
+    let taken = 0;
+    for (const i of order) {
+      if (taken >= volume) break;
+      const available = kernelVolume(this.moundR[i], this.moundH[i]);
+      const use = Math.min(available, volume - taken);
+      this.moundH[i] -= use / (KERNEL_VOLUME * this.moundR[i] * this.moundR[i]);
+      if (this.moundH[i] < 0.01) this.moundH[i] = 0;
+      taken += use;
+    }
+    return taken;
+  }
+
+  /** Há monte aproveitável perto do ponto? (aterrar exige terra). */
+  moundVolumeNear(x: number, z: number, maxDist: number): number {
+    let total = 0;
+    for (let i = 0; i < this.moundCount; i++) {
+      if (this.moundH[i] <= 0.005) continue;
+      if (Math.hypot(this.moundX[i] - x, this.moundZ[i] - z)
+        <= maxDist + this.moundR[i]) {
+        total += kernelVolume(this.moundR[i], this.moundH[i]);
+      }
+    }
+    return total;
+  }
+
+  /** Golpe que mais contribui no ponto (aterrar reduz esse). */
+  dominantDig(x: number, z: number, maxDist: number): number {
+    let best = -1;
+    let bestValue = 0.04;
+    for (let i = 0; i < this.digCount; i++) {
+      if (this.digDepth[i] <= 0.01) continue;
+      if (Math.hypot(this.digX[i] - x, this.digZ[i] - z) > maxDist) continue;
+      const dist = Math.hypot(x - this.digX[i], z - this.digZ[i]);
+      if (dist >= this.digR[i]) continue;
+      const value = this.digDepth[i] * digKernel(dist / this.digR[i]);
+      if (value > bestValue) { bestValue = value; best = i; }
+    }
+    return best;
+  }
+
+  hasRootStrokeNear(x: number, z: number, radius: number): boolean {
+    for (let i = 0; i < this.digCount; i++) {
+      if (this.digRoot[i] === 1
+        && Math.hypot(this.digX[i] - x, this.digZ[i] - z) < radius
+        && Math.hypot(this.digX[i] - x, this.digZ[i] - z) > 0.01) return true;
+    }
+    return false;
+  }
+
+  /** Compacta: descarta zerados, funde duplicados no mesmo lugar. */
+  compact(): void {
+    const digs: number[] = [];
+    for (let i = 0; i < this.digCount; i++) {
+      if (!(this.digDepth[i] > 0.01)) continue;
+      const near = digs.find((j) => Math.hypot(
+        this.digX[j] - this.digX[i], this.digZ[j] - this.digZ[i],
+      ) < 0.18 && Math.abs(this.digR[j] - this.digR[i]) < 0.2);
+      if (near === undefined) digs.push(i);
+      else if (this.digDepth[i] > this.digDepth[near]) {
+        this.digX[near] = this.digX[i]; this.digZ[near] = this.digZ[i];
+        this.digR[near] = this.digR[i]; this.digDepth[near] = this.digDepth[i];
+        this.digBorn[near] = this.digBorn[i];
+        this.digGrass[near] = this.digGrass[i];
+        this.digRoot[near] = this.digRoot[i];
+      } else if (this.digRoot[i] === 1) this.digRoot[near] = 1;
+    }
+    const copyDig = (from: number, to: number) => {
+      this.digX[to] = this.digX[from]; this.digZ[to] = this.digZ[from];
+      this.digR[to] = this.digR[from]; this.digDepth[to] = this.digDepth[from];
+      this.digBorn[to] = this.digBorn[from];
+      this.digGrass[to] = this.digGrass[from];
+      this.digRoot[to] = this.digRoot[from];
+    };
+    digs.forEach((from, to) => { if (from !== to) copyDig(from, to); });
+    this.digCount = digs.length;
+
+    const mounds: number[] = [];
+    for (let i = 0; i < this.moundCount; i++) {
+      if (!(this.moundH[i] > 0.01)) continue;
+      const near = mounds.find((j) => Math.hypot(
+        this.moundX[j] - this.moundX[i], this.moundZ[j] - this.moundZ[i],
+      ) < 0.4);
+      if (near === undefined) mounds.push(i);
+      else {
+        const volume = kernelVolume(this.moundR[near], this.moundH[near])
+          + kernelVolume(this.moundR[i], this.moundH[i]);
+        this.moundH[near] = volume
+          / (KERNEL_VOLUME * this.moundR[near] * this.moundR[near]);
+      }
+    }
+    const copyMound = (from: number, to: number) => {
+      this.moundX[to] = this.moundX[from]; this.moundZ[to] = this.moundZ[from];
+      this.moundR[to] = this.moundR[from]; this.moundH[to] = this.moundH[from];
+      this.moundBorn[to] = this.moundBorn[from];
+      this.moundGrass[to] = this.moundGrass[from];
+      this.moundMaterial[to] = this.moundMaterial[from];
+    };
+    mounds.forEach((from, to) => { if (from !== to) copyMound(from, to); });
+    this.moundCount = mounds.length;
+    this.rebuildGrids();
+  }
+
+  clear(): void {
+    this.digCount = 0;
+    this.moundCount = 0;
+    this.digGrid.clear();
+    this.moundGrid.clear();
+  }
+
+  /** Importa golpes do formato antigo (objetos JSON) p/ os blocos. */
+  importStrokes(strokes: readonly DigStroke[], bornHours: number, grassAt: (x: number, z: number) => boolean): void {
+    for (const s of strokes) {
+      if (!Number.isFinite(s.x) || !Number.isFinite(s.z) || !(s.depth > 0.01)) continue;
+      this.addDig(
+        s.x, s.z, clamp(s.r || 1.8, 0.5, 2.2),
+        Math.min(HOLE_MAX_DEPTH, s.depth), bornHours, grassAt(s.x, s.z),
+        !!s.root,
+      );
+    }
+  }
+
+  // --- Save binário nativo -------------------------------------------------
+  // O bloco vai gravado como está: cabeçalho + colunas Float32/
+  // Uint8 copiadas byte a byte. No localStorage (que só guarda
+  // texto) ele entra em base64 — a única conversão é a do meio
+  // de armazenamento, nenhum valor vira texto decimal nem passa
+  // por JSON. O resto do save continua JSON (inventário etc.).
+
+  toBytes(): Uint8Array {
+    this.compact();
+    const digFloats = this.digCount * 5;
+    const moundFloats = this.moundCount * 5;
+    const bytes = new Uint8Array(
+      16 + (digFloats + moundFloats) * 4 + this.digCount * 2 + this.moundCount * 2,
+    );
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, 0x45525448); // 'ERTH'
+    view.setUint32(4, 1); // versão do bloco
+    view.setUint32(8, this.digCount);
+    view.setUint32(12, this.moundCount);
+    let offset = 16;
+    const putFloats = (columns: Float32Array[], count: number) => {
+      for (const column of columns) {
+        bytes.set(new Uint8Array(column.buffer, column.byteOffset, count * 4), offset);
+        offset += count * 4;
+      }
+    };
+    putFloats(
+      [this.digX, this.digZ, this.digR, this.digDepth, this.digBorn],
+      this.digCount,
+    );
+    bytes.set(this.digGrass.subarray(0, this.digCount), offset);
+    offset += this.digCount;
+    bytes.set(this.digRoot.subarray(0, this.digCount), offset);
+    offset += this.digCount;
+    putFloats(
+      [this.moundX, this.moundZ, this.moundR, this.moundH, this.moundBorn],
+      this.moundCount,
+    );
+    bytes.set(this.moundGrass.subarray(0, this.moundCount), offset);
+    offset += this.moundCount;
+    bytes.set(this.moundMaterial.subarray(0, this.moundCount), offset);
+    return bytes;
+  }
+
+  static fromBytes(bytes: Uint8Array): EarthField | null {
+    if (bytes.length < 16) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(0) !== 0x45525448 || view.getUint32(4) !== 1) return null;
+    const digCount = view.getUint32(8);
+    const moundCount = view.getUint32(12);
+    if (digCount > MAX_ENTRIES || moundCount > MAX_ENTRIES) return null;
+    const expected = 16 + (digCount + moundCount) * 5 * 4
+      + digCount * 2 + moundCount * 2;
+    if (bytes.length < expected) return null;
+    const field = new EarthField();
+    field.ensureDig(Math.max(1, digCount));
+    field.ensureMound(Math.max(1, moundCount));
+    let offset = 16;
+    const getFloats = (columns: Float32Array[], count: number) => {
+      for (const column of columns) {
+        new Uint8Array(column.buffer, column.byteOffset, count * 4)
+          .set(bytes.subarray(offset, offset + count * 4));
+        offset += count * 4;
+      }
+    };
+    getFloats(
+      [field.digX, field.digZ, field.digR, field.digDepth, field.digBorn],
+      digCount,
+    );
+    field.digGrass.set(bytes.subarray(offset, offset + digCount));
+    offset += digCount;
+    field.digRoot.set(bytes.subarray(offset, offset + digCount));
+    offset += digCount;
+    getFloats(
+      [field.moundX, field.moundZ, field.moundR, field.moundH, field.moundBorn],
+      moundCount,
+    );
+    field.moundGrass.set(bytes.subarray(offset, offset + moundCount));
+    offset += moundCount;
+    field.moundMaterial.set(bytes.subarray(offset, offset + moundCount));
+    field.digCount = digCount;
+    field.moundCount = moundCount;
+    field.rebuildGrids();
+    return field;
+  }
+
+  /** Base64 do bloco binário (meio texto do localStorage). */
+  toBase64(): string {
+    const bytes = this.toBytes();
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  static fromBase64(text: string): EarthField | null {
+    try {
+      const binary = atob(text);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return EarthField.fromBytes(bytes);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Rebrota: fração de verde voltando na terra mexida, por horas
+ * de jogo desde o golpe/depósito. Monte reverdece mais rápido
+ * (terra solta por cima), parede de buraco mais devagar. Só
+ * vale onde o solo original tinha textura de grama — quem
+ * chama confere a flag; areia continua areia.
+ */
+export function regrowthFactor(ageHours: number, mound: boolean): number {
+  if (mound) return clamp((ageHours - 5) / 30, 0, 1);
+  return clamp((ageHours - 14) / 60, 0, 1);
+}

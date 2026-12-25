@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
+import { skyPalette, sunState } from './daynight';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 
 /**
- * Céu, oceano, nuvens e luz da Camada 1.
- * Luz de fim de tarde com um ciclo lento e sutil do sol (nunca escurece
- * a ponto de atrapalhar a exploração nesta camada).
+ * Céu, oceano, nuvens e luz — dia e noite pela hora do jogo
+ * (v15): sol nasce às 6h e se põe às 18h, crepúsculo laranja,
+ * noite escura de verdade com estrelas e luar fraco; a
+ * fogueira vira a luz que importa. Paleta em daynight.ts.
  */
 export interface SkyRig {
   group: THREE.Group;
   sun: THREE.DirectionalLight;
-  update: (elapsed: number, focus: THREE.Vector3) => void;
+  update: (elapsed: number, focus: THREE.Vector3, hour: number) => void;
   /** 0 = fora d'água, 1 = câmera totalmente submersa. */
   setUnderwater: (amount: number) => void;
 }
@@ -28,16 +30,18 @@ const SKY_FRAG = /* glsl */ `
   varying vec3 vDir;
   uniform vec3 uSunDir;
   uniform float uUnderwater;
+  uniform vec3 uHorizon;
+  uniform vec3 uMid;
+  uniform vec3 uZenith;
+  uniform vec3 uSunColor;
+  uniform float uSunGlow;
   void main() {
     float h = clamp(vDir.y, -0.08, 1.0);
-    vec3 horizon = vec3(0.98, 0.83, 0.62);
-    vec3 mid = vec3(0.55, 0.75, 0.92);
-    vec3 zenith = vec3(0.24, 0.5, 0.85);
-    vec3 col = mix(horizon, mid, smoothstep(0.0, 0.22, h));
-    col = mix(col, zenith, smoothstep(0.18, 0.75, h));
+    vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.22, h));
+    col = mix(col, uZenith, smoothstep(0.18, 0.75, h));
     float sunAmount = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
-    col += vec3(1.0, 0.72, 0.42) * pow(sunAmount, 90.0) * 0.85;
-    col += vec3(1.0, 0.85, 0.6) * pow(sunAmount, 700.0) * 1.6;
+    col += uSunColor * pow(sunAmount, 90.0) * 0.85 * uSunGlow;
+    col += uSunColor * pow(sunAmount, 700.0) * 1.6 * uSunGlow;
     // Debaixo d'água o domo vira azul profundo (a névoa da cena cuida do resto).
     vec3 under = mix(vec3(0.02, 0.16, 0.28), vec3(0.1, 0.42, 0.58), smoothstep(-0.2, 0.9, vDir.y));
     col = mix(col, under, uUnderwater);
@@ -63,6 +67,7 @@ const OCEAN_VERT = /* glsl */ `
 
 const OCEAN_FRAG = /* glsl */ `
   uniform float uTime;
+  uniform float uDaylight;
   varying vec3 vWorld;
   varying float vWave;
   void main() {
@@ -74,6 +79,7 @@ const OCEAN_FRAG = /* glsl */ `
     col += sparkle;
     float foam = smoothstep(0.3, 0.38, vWave) * smoothstep(150.0, 95.0, dist) * 0.35;
     col = mix(col, vec3(0.95, 0.99, 1.0), foam);
+    col *= mix(0.12, 1.0, uDaylight);
     gl_FragColor = vec4(col, 0.88);
   }
 `;
@@ -88,7 +94,14 @@ export function buildSky(): SkyRig {
   const skyMat = new THREE.ShaderMaterial({
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
-    uniforms: { uSunDir: { value: sunDir.clone() }, uUnderwater: { value: 0 } },
+    uniforms: {
+      uSunDir: { value: sunDir.clone() }, uUnderwater: { value: 0 },
+      uHorizon: { value: new THREE.Color(0.86, 0.9, 0.94) },
+      uMid: { value: new THREE.Color(0.55, 0.75, 0.92) },
+      uZenith: { value: new THREE.Color(0.24, 0.5, 0.85) },
+      uSunColor: { value: new THREE.Color(1, 0.88, 0.66) },
+      uSunGlow: { value: 1 },
+    },
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
@@ -97,11 +110,32 @@ export function buildSky(): SkyRig {
   skyDome.name = 'ceu';
   group.add(skyDome);
 
+  // Estrelas: pontos fixos no domo, opacidade pela noite.
+  const starRng = makeRng(CONFIG.seed ^ 0x57a2);
+  const starPositions = new Float32Array(700 * 3);
+  for (let i = 0; i < 700; i++) {
+    const theta = starRng() * Math.PI * 2;
+    const y = 0.06 + starRng() * 0.94;
+    const ring = Math.sqrt(1 - y * y) * 590;
+    starPositions[i * 3] = Math.cos(theta) * ring;
+    starPositions[i * 3 + 1] = y * 590;
+    starPositions[i * 3 + 2] = Math.sin(theta) * ring;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+  const starMat = new THREE.PointsMaterial({
+    color: 0xdfe8ff, size: 1.6, sizeAttenuation: false,
+    transparent: true, opacity: 0, depthWrite: false, fog: false,
+  });
+  const stars = new THREE.Points(starGeo, starMat);
+  stars.name = 'estrelas';
+  group.add(stars);
+
   // Oceano.
   const oceanMat = new THREE.ShaderMaterial({
     vertexShader: OCEAN_VERT,
     fragmentShader: OCEAN_FRAG,
-    uniforms: { uTime: { value: 0 } },
+    uniforms: { uTime: { value: 0 }, uDaylight: { value: 1 } },
     transparent: true,
     // DoubleSide: a superfície também é visível de baixo, ao mergulhar.
     side: THREE.DoubleSide,
@@ -247,22 +281,31 @@ export function buildSky(): SkyRig {
   group.add(sun.target);
 
   let lastElapsed = 0;
-  const update = (elapsed: number, focus: THREE.Vector3) => {
+  const update = (elapsed: number, focus: THREE.Vector3, hour: number) => {
     const dt = clamp(elapsed - lastElapsed, 0, 0.05);
     lastElapsed = elapsed;
     oceanMat.uniforms.uTime.value = elapsed;
 
-    // Ciclo lento: o sol oscila em torno do fim de tarde (período ~6 min).
-    const phase = Math.sin(elapsed * (Math.PI * 2) / 360);
-    const azimuth = -0.95 + phase * 0.22;
-    const elevation = 0.46 + phase * 0.13;
-    sunDir.set(
-      Math.cos(elevation) * Math.sin(azimuth),
-      Math.sin(elevation),
-      Math.cos(elevation) * Math.cos(azimuth) * -0.6,
-    ).normalize();
+    // Dia e noite pela hora do jogo: sol, paleta, névoa (main),
+    // estrelas e luar acompanham o mesmo relógio.
+    const sunNow = sunState(hour);
+    const palette = skyPalette(hour);
+    sunDir.set(sunNow.dirX, sunNow.dirY, sunNow.dirZ).normalize();
     skyMat.uniforms.uSunDir.value.copy(sunDir);
-    sun.intensity = 1.95 + phase * 0.25;
+    skyMat.uniforms.uHorizon.value.setRGB(...palette.horizon);
+    skyMat.uniforms.uMid.value.setRGB(...palette.mid);
+    skyMat.uniforms.uZenith.value.setRGB(...palette.zenith);
+    skyMat.uniforms.uSunColor.value.setRGB(...palette.sunColor);
+    skyMat.uniforms.uSunGlow.value = sunNow.night ? 0.25 : 1;
+    oceanMat.uniforms.uDaylight.value = sunNow.daylight;
+    starMat.opacity = palette.starOpacity;
+    hemi.intensity = palette.hemiIntensity;
+    hemi.color.setRGB(...palette.mid);
+    sun.intensity = sunNow.lightIntensity;
+    sun.color.setRGB(...palette.sunColor);
+    sun.castShadow = !sunNow.night;
+    cloudMat.color.setScalar(lerp(0.16, 1, sunNow.daylight));
+    cloudMat.opacity = lerp(0.55, 0.9, sunNow.daylight);
 
     // Sombra acompanha o jogador para manter resolução onde importa.
     sun.position.copy(focus).addScaledVector(sunDir, 150);
@@ -270,6 +313,7 @@ export function buildSky(): SkyRig {
 
     // Domo e oceano centrados no jogador: horizonte nunca "acaba".
     skyDome.position.set(focus.x, 0, focus.z);
+    stars.position.set(focus.x, 0, focus.z);
     ocean.position.set(focus.x, 0, focus.z);
 
     // Vento: direção gira devagar (±0,5 rad em ~4 min) e a velocidade

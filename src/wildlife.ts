@@ -10,16 +10,21 @@ import {
   migrateCarcassParts, migrateCellsToStrokes, populationHealth,
   resolveAnimalCollision, rollTemperament, rootAllowedDepression,
   rootSoilLayer, rootZoneAtPoint, rootZoneRadius, soilLayerAt,
-  stepPerception, strokeDepression,
+  stepPerception,
   type AnimalBrushZone, type AnimalObstacle, type AnimalTemperament,
   type AnimalWaterState, type BuriedSpot, type DigStroke,
   type HoleCell, type RootObstacle, type SoilLayer, type Species,
 } from './animals';
 import { CONFIG } from './config';
+import { hourOfDay, START_HOUR, sunState } from './daynight';
+import {
+  EARTH_MATERIAL_COLOR, EarthField, kernelVolume, regrowthFactor,
+  type EarthMaterial,
+} from './earth';
 import { coastMetrics } from './density';
 import { mergeGeometries } from './geometry';
 import {
-  deformTerrain, groundAlignQuaternion, terrainHeight, terrainSlope,
+  deformTerrain, grassyAt, groundAlignQuaternion, terrainHeight, terrainSlope,
   type CircleCollider,
 } from './island';
 import { ITEM_META, type ItemId, type ToolKind } from './items';
@@ -62,7 +67,9 @@ export interface SavedCarcass {
 }
 
 export interface Layer4Save {
-  /** Golpes de escavação suaves (formato 3). */
+  /** Terra (buracos+montes) em bloco binário nativo base64 (v15). */
+  earth?: string;
+  /** Golpes de escavação suaves (formato 3, só para migrar). */
   strokes?: DigStroke[];
   /** Buracos dos formatos de grade antigos (só para migrar). */
   holes?: HoleCell[];
@@ -703,9 +710,15 @@ function buildAnimalModel(
 export class Wildlife {
   readonly group = new THREE.Group();
   private animals: Animal[] = [];
-  /** Golpes de escavação e índice espacial deles (células de 2 m). */
-  private strokes: DigStroke[] = [];
-  private strokeGrid = new Map<string, DigStroke[]>();
+  /**
+   * Terra conservada em blocos contínuos nativos (typed arrays):
+   * buracos e montes, sem conversão para texto durante o jogo.
+   */
+  readonly earth = new EarthField();
+  /** Hora total do jogo (relógio em resources; rebrota/noite leem daqui). */
+  gameHours = START_HOUR;
+  private regrowthCheckT = 0;
+  private lastRegrowthHours = 0;
   /** Fatia rachando: golpes já dados no ponto/material atuais. */
   private pendingDig: {
     x: number; z: number; material: string; hits: number;
@@ -922,71 +935,86 @@ export class Wildlife {
 
   private deform(region?: { x: number; z: number; radius: number }): void {
     if (this.terrain) {
-      // Cor da camada por profundidade, com cache por trecho de
-      // 2 m e faixa de profundidade: o perfil do subsolo é do
-      // lugar, não precisa recalcular por vértice.
-      const colorCache = new Map<string, THREE.Color>();
+      // Cor por camada/material com cache por trecho de 2 m e
+      // faixa de profundidade/altura; a rebrota mistura o verde
+      // de volta conforme as horas de jogo desde o golpe/monte,
+      // só onde o solo original tinha textura de grama.
+      const colorCache = new Map<string, { color: THREE.Color; amount: number }>();
+      const grassGreen = new THREE.Color(0x5d9c46);
       deformTerrain(
         this.terrain,
-        (x, z) => this.depressionAt(x, z),
+        (x, z) => this.earth.moundAt(x, z) - this.depressionAt(x, z),
         region,
-        (x, z, depth) => {
-          const key = `${Math.round(x / 2)},${Math.round(z / 2)},${Math.round(depth * 4)}`;
-          let color = colorCache.get(key);
-          if (!color) {
-            color = new THREE.Color(soilLayerAt(
-              CONFIG.seed, x, z, depth,
-              coastMetrics(x, z).sandiness, terrainSlope(x, z),
-            ).color);
-            // Faixa alternada por fatia: a estratificação lê na
-            // parede mesmo com a malha grossa do terreno.
-            if (Math.floor(depth / HOLE_STEP) % 2 === 1) {
-              color.multiplyScalar(0.8);
+        (x, z, depth, mound) => {
+          const key = `${Math.round(x / 2)},${Math.round(z / 2)},${Math.round(depth * 4)},${Math.round(mound * 4)},${Math.floor(this.gameHours / 6)}`;
+          let entry = colorCache.get(key);
+          if (!entry) {
+            const moundInfo = mound > 0.015 ? this.earth.moundInfoAt(x, z) : null;
+            if (moundInfo && mound >= depth) {
+              const color = new THREE.Color(
+                EARTH_MATERIAL_COLOR[moundInfo.material],
+              );
+              const green = moundInfo.grass
+                ? regrowthFactor(this.gameHours - moundInfo.bornHours, true)
+                : 0;
+              color.lerp(grassGreen, green * 0.85);
+              entry = {
+                color,
+                amount: Math.min(0.97, mound * 2.4) * (1 - green * 0.55),
+              };
+            } else {
+              const color = new THREE.Color(soilLayerAt(
+                CONFIG.seed, x, z, depth,
+                coastMetrics(x, z).sandiness, terrainSlope(x, z),
+              ).color);
+              if (Math.floor(depth / HOLE_STEP) % 2 === 1) {
+                color.multiplyScalar(0.8);
+              }
+              const digInfo = this.earth.digInfoAt(x, z);
+              const green = digInfo?.grass
+                ? regrowthFactor(this.gameHours - digInfo.bornHours, false)
+                : 0;
+              color.lerp(grassGreen, green * 0.7);
+              entry = {
+                color,
+                amount: Math.min(0.97, depth * 2.2) * (1 - green * 0.5),
+              };
             }
-            colorCache.set(key, color);
+            colorCache.set(key, entry);
           }
-          return color;
+          return entry;
         },
       );
     }
     this.updateCrackVisual();
   }
 
-  /** Registra um golpe no índice espacial (consulta só a vizinhança). */
-  private addStroke(stroke: DigStroke): void {
-    this.strokes.push(stroke);
-    const cell = 2;
-    const minX = Math.floor((stroke.x - stroke.r) / cell);
-    const maxX = Math.floor((stroke.x + stroke.r) / cell);
-    const minZ = Math.floor((stroke.z - stroke.r) / cell);
-    const maxZ = Math.floor((stroke.z + stroke.r) / cell);
-    for (let ix = minX; ix <= maxX; ix++) {
-      for (let iz = minZ; iz <= maxZ; iz++) {
-        const key = `${ix},${iz}`;
-        const list = this.strokeGrid.get(key) ?? [];
-        list.push(stroke);
-        this.strokeGrid.set(key, list);
-      }
-    }
-    // Aterros zerados não acumulam para sempre na memória.
-    if (this.strokes.length > DIG_MAX_STROKES * 1.6) {
-      this.strokes = compactStrokes(this.strokes);
-      this.strokeGrid.clear();
-      const kept = this.strokes;
-      this.strokes = [];
-      for (const keptStroke of kept) this.addStroke(keptStroke);
-    }
+  /** Deforma cobrindo buraco e monte de uma vez (região única). */
+  private deformAround(
+    ax: number, az: number, bx: number, bz: number,
+  ): void {
+    const cx = (ax + bx) / 2;
+    const cz = (az + bz) / 2;
+    const radius = Math.hypot(bx - ax, bz - az) / 2 + DIG_RADIUS + 0.6;
+    this.deform({ x: cx, z: cz, radius });
   }
 
-  private nearbyStrokes(x: number, z: number): DigStroke[] {
-    return this.strokeGrid.get(
-      `${Math.floor(x / 2)},${Math.floor(z / 2)}`,
-    ) ?? [];
+  /** Registra um golpe nos blocos nativos da terra. */
+  private addStroke(stroke: DigStroke): void {
+    this.earth.addDig(
+      stroke.x, stroke.z, stroke.r, stroke.depth,
+      this.gameHours, grassyAt(stroke.x, stroke.z), !!stroke.root,
+    );
+  }
+
+  /** Altura do monte depositado no ponto. */
+  moundAt(x: number, z: number): number {
+    return this.earth.moundAt(x, z);
   }
 
   depressionAt(x: number, z: number): number {
-    if (this.strokes.length === 0) return 0;
-    const depression = strokeDepression(this.nearbyStrokes(x, z), x, z);
+    if (this.earth.digCount === 0) return 0;
+    const depression = this.earth.depressionAt(x, z);
     if (depression <= 0 || this.roots.length === 0) return depression;
     // Pedestal em CONE da raiz: mesmo buraco antigo sob o tronco
     // não deixa a árvore flutuando. A depressão permitida cresce
@@ -1004,9 +1032,14 @@ export class Wildlife {
     return Math.min(depression, allowed);
   }
 
-  /** Chão de verdade: terreno menos a depressão escavada. */
+  /**
+   * Chão de verdade: terreno menos o buraco mais o monte —
+   * jogador, bichos e objetos sobem no monte e descem no
+   * buraco pela mesma altura (colisão do monte é a altura dele).
+   */
   groundHeightAt(x: number, z: number): number {
-    return terrainHeight(x, z) - this.depressionAt(x, z);
+    return terrainHeight(x, z) - this.depressionAt(x, z)
+      + this.earth.moundAt(x, z);
   }
 
   holeLevelAt(x: number, z: number): number {
@@ -1207,7 +1240,7 @@ export class Wildlife {
     if (surfaceY - depth - HOLE_STEP < HOLE_MIN_FLOOR_Y) {
       return 'O lençol d\'água aparece — não dá para aprofundar';
     }
-    if (depth <= 0.01 && this.strokes.length >= DIG_MAX_STROKES) {
+    if (depth <= 0.01 && this.earth.digCount >= DIG_MAX_STROKES) {
       return 'Escavação grande demais — aterre um trecho antes';
     }
     return null;
@@ -1220,6 +1253,24 @@ export class Wildlife {
       ? this.pendingDig.hits : 0;
   }
 
+  /** Lado do buraco onde a terra cai: perpendicular à mira. */
+  private depositSide(
+    playerPos: THREE.Vector3, x: number, z: number,
+  ): { x: number; z: number } {
+    const dx = x - playerPos.x;
+    const dz = z - playerPos.z;
+    const len = Math.hypot(dx, dz) || 1;
+    // Alterna o lado pelo lugar, para não empilhar sempre igual.
+    const sign = Math.round(x * 3 + z * 7) % 2 === 0 ? 1 : -1;
+    return { x: (-dz / len) * sign, z: (dx / len) * sign };
+  }
+
+  /** Rebrota do monte só onde o solo original tinha grama. */
+  private markMoundGrass(x: number, z: number): void {
+    const info = this.earth.moundInfoAt(x, z);
+    if (info) this.earth.moundGrass[info.index] = grassyAt(x, z) ? 1 : 0;
+  }
+
   /** Rótulo do prompt de escavação para a ferramenta na mão. */
   digLabel(
     playerPos: THREE.Vector3,
@@ -1229,6 +1280,20 @@ export class Wildlife {
   ): string | null {
     const target = this.aimedExcavation(playerPos, camDir);
     if (!target) return null;
+    // Monte mirado: cavar dele move a terra para o lado — é o
+    // compartimento que o jogador arranja para continuar fundo.
+    const moundInfo = this.earth.moundInfoAt(target.x, target.z);
+    if (moundInfo && moundInfo.height > 0.1) {
+      const hard = moundInfo.material === 'cascalho'
+        || moundInfo.material === 'pedra' || moundInfo.material === 'rocha';
+      if (hard && toolKind === 'pa') {
+        return `Monte de ${moundInfo.material} — precisa da picareta`;
+      }
+      if (!hard && toolKind !== 'pa') {
+        return 'Monte de terra — tire com a pá';
+      }
+      return 'Cavar o monte — a terra vai para o lado';
+    }
     const block = this.excavationBlock(target.x, target.z, target.depth);
     if (block) return block;
     const { layer } = target;
@@ -1291,6 +1356,48 @@ export class Wildlife {
         wear: 0, cooldown: 0.3,
       };
     }
+    // Cavar o monte: tira uma fatia dele e deposita ao lado —
+    // mover terra é o mesmo gesto de cavar, volume conservado.
+    const moundInfo = this.earth.moundInfoAt(target.x, target.z);
+    if (moundInfo && moundInfo.height > 0.1) {
+      const hard = moundInfo.material === 'cascalho'
+        || moundInfo.material === 'pedra' || moundInfo.material === 'rocha';
+      const isPick = toolKind === 'picareta' || toolKind === 'picareta_reforcada';
+      if ((hard && !isPick) || (!hard && toolKind !== 'pa')) {
+        this.spawnDigParticles(target.hit, 0xcfd4d8, 7, true);
+        return {
+          ok: false,
+          message: hard
+            ? `A pá raspa no monte de ${moundInfo.material} e não tira nada`
+            : 'A picareta só fura o monte — tire com a pá',
+          wear: 0.02, cooldown: 0.45,
+        };
+      }
+      const sliceVolume = kernelVolume(DIG_RADIUS, HOLE_STEP) * 0.6;
+      const taken = this.earth.takeMoundVolume(
+        target.x, target.z, sliceVolume, 1.4,
+      );
+      if (taken <= 0.001) {
+        return { ok: false, message: 'Monte já retirado', wear: 0, cooldown: 0.3 };
+      }
+      const side = this.depositSide(playerPos, target.x, target.z);
+      const placed = this.earth.deposit(
+        taken, target.x, target.z, side.x, side.z,
+        moundInfo.material, this.gameHours, false,
+        terrainHeight, terrainSlope,
+      );
+      this.markMoundGrass(placed.x, placed.z);
+      this.spawnDigParticles(target.hit, EARTH_MATERIAL_COLOR[moundInfo.material], 9);
+      this.deformAround(target.x, target.z, placed.x, placed.z);
+      this.cb.excavationChanged?.(target.x, target.z);
+      this.cb.excavationChanged?.(placed.x, placed.z);
+      this.cb.save();
+      return {
+        ok: true,
+        message: 'Terra do monte movida para o lado',
+        wear: 0.016, cooldown: 0.38,
+      };
+    }
     const block = this.excavationBlock(target.x, target.z, target.depth);
     if (block) return { ok: false, message: block, wear: 0, cooldown: 0.3 };
     const { layer } = target;
@@ -1324,13 +1431,35 @@ export class Wildlife {
     }
     this.pendingDig = null;
     const newDepth = Math.min(HOLE_MAX_DEPTH, target.depth + HOLE_STEP);
+    // Terra conservada: mede o volume que a fatia remove (com o
+    // teto do cone de raiz) e deposita o mesmo volume ao lado
+    // do buraco — dentro de outro buraco, o monte fica ao lado
+    // do buraco interno, ocupando o compartimento.
+    const volume = this.earth.excavatedVolume(
+      target.x, target.z, DIG_RADIUS, newDepth,
+      (px, pz, depth) => {
+        let allowed = depth;
+        for (const root of this.nearbyRoots(px, pz)) {
+          allowed = Math.min(allowed, rootAllowedDepression(
+            root.trunkRadius, Math.hypot(px - root.x, pz - root.z),
+          ));
+        }
+        return allowed;
+      },
+    );
     this.addStroke({
       x: target.x, z: target.z, r: DIG_RADIUS, depth: newDepth,
       ...(layer.material === 'raiz' ? { root: true } : {}),
     });
-    this.deform({
-      x: target.x, z: target.z, radius: DIG_RADIUS + 0.45,
-    });
+    const side = this.depositSide(playerPos, target.x, target.z);
+    const placed = this.earth.deposit(
+      Math.max(volume, 0.02), target.x, target.z, side.x, side.z,
+      layer.material as EarthMaterial, this.gameHours, false,
+      terrainHeight, terrainSlope,
+    );
+    this.markMoundGrass(placed.x, placed.z);
+    this.deformAround(target.x, target.z, placed.x, placed.z);
+    this.cb.excavationChanged?.(placed.x, placed.z);
     // Soterrado aparece ao escavar até a profundidade dele.
     let revealed = false;
     for (const spot of this.buried) {
@@ -1361,12 +1490,7 @@ export class Wildlife {
       this.cb.gainItem('pedra');
       yielded = true;
     } else if (layer.material === 'raiz') {
-      const already = this.strokes.some(
-        (stroke) => stroke.root
-          && Math.hypot(stroke.x - target.x, stroke.z - target.z) < 1.2
-          && !(Math.abs(stroke.x - target.x) < 0.01
-            && Math.abs(stroke.z - target.z) < 0.01),
-      );
+      const already = this.earth.hasRootStrokeNear(target.x, target.z, 1.2);
       if (!already) {
         this.cb.gainItem('madeira');
         rootYielded = true;
@@ -1396,47 +1520,52 @@ export class Wildlife {
 
   /**
    * Golpe a aterrar: o que mais contribui para a depressão no
-   * ponto mirado (ou o mais fundo ao redor dos pés).
+   * ponto mirado. Aterrar é DEVOLVER terra do monte (v15):
+   * sem monte aproveitável por perto, não há terra para voltar
+   * — a terra da ilha se conserva, não nasce do nada.
    */
-  private aimedFillStroke(
+  private aimedFillDig(
     playerPos: THREE.Vector3,
     camDir: THREE.Vector3,
-  ): DigStroke | null {
+  ): number {
     const target = this.aimedExcavation(playerPos, camDir);
     const cx = target ? target.hit.x : playerPos.x;
     const cz = target ? target.hit.z : playerPos.z;
-    let best: DigStroke | null = null;
-    let bestValue = 0.04;
-    for (let ix = Math.floor((cx - 2.4) / 2); ix <= Math.floor((cx + 2.4) / 2); ix++) {
-      for (let iz = Math.floor((cz - 2.4) / 2); iz <= Math.floor((cz + 2.4) / 2); iz++) {
-        for (const stroke of this.strokeGrid.get(`${ix},${iz}`) ?? []) {
-          if (stroke.depth <= 0.01) continue;
-          if (Math.hypot(stroke.x - playerPos.x, stroke.z - playerPos.z) > 3.6) {
-            continue;
-          }
-          const value = strokeDepression([stroke], cx, cz);
-          if (value > bestValue) {
-            bestValue = value;
-            best = stroke;
-          }
-        }
-      }
-    }
-    return best;
+    const index = this.earth.dominantDig(cx, cz, 3.6);
+    if (index < 0) return -1;
+    if (Math.hypot(
+      this.earth.digX[index] - playerPos.x,
+      this.earth.digZ[index] - playerPos.z,
+    ) > 3.6) return -1;
+    const sliceVolume = kernelVolume(
+      this.earth.digR[index], HOLE_STEP,
+    ) * 0.6;
+    const available = this.earth.moundVolumeNear(
+      this.earth.digX[index], this.earth.digZ[index], 4.5,
+    );
+    return available >= sliceVolume * 0.35 ? index : -1;
   }
 
-  /** Há buraco aterrável mirado? (prompt do E com a pá) */
+  /** Há buraco aterrável mirado, com monte por perto? */
   canFill(playerPos: THREE.Vector3, camDir: THREE.Vector3): boolean {
-    return this.aimedFillStroke(playerPos, camDir) !== null;
+    return this.aimedFillDig(playerPos, camDir) >= 0;
   }
 
-  /** Aterrar uma fatia do buraco mirado (E com a pá na mão). */
+  /** Aterrar uma fatia devolvendo terra do monte (E com a pá). */
   fill(playerPos: THREE.Vector3, camDir: THREE.Vector3): boolean {
-    const stroke = this.aimedFillStroke(playerPos, camDir);
-    if (!stroke) return false;
-    stroke.depth = Math.max(0, stroke.depth - HOLE_STEP);
+    const index = this.aimedFillDig(playerPos, camDir);
+    if (index < 0) return false;
+    const x = this.earth.digX[index];
+    const z = this.earth.digZ[index];
+    const sliceVolume = kernelVolume(this.earth.digR[index], HOLE_STEP) * 0.6;
+    const taken = this.earth.takeMoundVolume(x, z, sliceVolume, 4.5);
+    if (taken <= 0.001) return false;
+    const fraction = Math.min(1, taken / sliceVolume);
+    this.earth.digDepth[index] = Math.max(
+      0, this.earth.digDepth[index] - HOLE_STEP * fraction,
+    );
     this.pendingDig = null;
-    this.deform({ x: stroke.x, z: stroke.z, radius: stroke.r + 0.45 });
+    this.deform({ x, z, radius: this.earth.digR[index] + 3.4 });
     // Aterrou por cima do soterrado: ele volta a ficar escondido.
     let changed = false;
     for (const spot of this.buried) {
@@ -1449,7 +1578,7 @@ export class Wildlife {
     if (changed || this.buriedRevealed.size > 0) {
       this.rebuildBuriedMarkers();
     }
-    this.cb.excavationChanged?.(stroke.x, stroke.z);
+    this.cb.excavationChanged?.(x, z);
     this.cb.save();
     return true;
   }
@@ -2693,6 +2822,21 @@ export class Wildlife {
     this.elapsed += dt;
     this.updateDigParticles(dt);
     this.updateBuriedFalls(dt);
+    // Rebrota: de tempos em tempos a cor da terra mexida é
+    // refeita — o verde volta por horas de jogo, sem apagar a
+    // forma do monte/buraco (só onde tinha textura de grama).
+    this.regrowthCheckT -= dt;
+    if (this.regrowthCheckT <= 0) {
+      this.regrowthCheckT = 18;
+      if ((this.earth.digCount > 0 || this.earth.moundCount > 0)
+        && this.gameHours - this.lastRegrowthHours > 0.4) {
+        this.lastRegrowthHours = this.gameHours;
+        this.deform();
+      }
+    }
+    // Ciclo do dia (v15): noite recolhe ave e borboleta e
+    // acalma porco/cabra; fuga continua fuga (sobrevivência).
+    const night = sunState(hourOfDay(this.gameHours)).night;
     const now = Date.now();
     // Ilha nunca vazia: a cada poucos segundos confere se a
     // população viva basta e se há bicho por perto; se não,
@@ -2810,8 +2954,17 @@ export class Wildlife {
       const alerted = visualAlert
         || (!fleeing && animal.state !== 'voar' && perception.genericAlert);
 
+      if (animal.species === 'borboleta') {
+        // Borboleta recolhe à noite, escondida na flora.
+        animal.group.visible = !night;
+      }
       if (animal.species === 'gaivota' || animal.species === 'garca'
         || animal.species === 'borboleta') {
+        if (night && !fleeing && animal.species !== 'borboleta'
+          && animal.state === 'voar') {
+          // Ave recolhe: para de circular e procura pouso.
+          animal.timer = Math.min(animal.timer, 0);
+        }
         if (animal.state !== 'voar' && fleeing) {
           animal.state = 'voar';
           animal.timer = 7 + animal.rng() * 6;
@@ -3058,7 +3211,14 @@ export class Wildlife {
           );
           // Atrasado do grupo anda mais rápido para alcançar.
           const catchUp = centroid && groupDist > spec.groupRadius * 1.7 ? 1.45 : 1;
-          this.moveAnimal(animal, dir, spec.walkSpeed * catchUp, dt);
+          // Porco e cabra menos ativos à noite (andam devagar,
+          // pastam mais); os outros mantêm o ritmo.
+          const nightPace = night
+            && (animal.species === 'porco' || animal.species === 'cabra')
+            ? 0.5 : 1;
+          this.moveAnimal(
+            animal, dir, spec.walkSpeed * catchUp * nightPace, dt,
+          );
         }
         this.placeOnGround(animal, dt);
         this.animateAnimal(animal, dt, animal.speed);
@@ -3556,9 +3716,10 @@ export class Wildlife {
         expiresAt: a.expiresAt,
       }));
     return {
-      // Save enxuto: só os golpes, compactados e arredondados.
-      strokes: compactStrokes(this.strokes),
-      excavationVersion: EXCAVATION_VERSION,
+      // Terra em bloco binário nativo (typed arrays gravados
+      // como estão; base64 só porque o localStorage é texto).
+      earth: this.earth.toBase64(),
+      excavationVersion: 4,
       buriedTaken: [...this.buriedTaken],
       carcasses,
       populationVersion: ANIMAL_POPULATION_VERSION,
@@ -3581,22 +3742,51 @@ export class Wildlife {
     // (1 = 1,4 m nível 0,5 m; 2 = 0,7 m nível 0,25 m) migram
     // para golpes suaves preservando centro e profundidade —
     // o que ele cavou continua lá, só perde as quinas.
-    let incoming: DigStroke[] = [];
-    if (Array.isArray(data.strokes)) {
-      incoming = compactStrokes(data.strokes);
-    } else if (Array.isArray(data.holes)) {
-      incoming = (data.excavationVersion ?? 1) >= 2
-        ? migrateCellsToStrokes(data.holes, 0.7, HOLE_STEP)
-        : migrateCellsToStrokes(data.holes, 1.4, 0.5);
-    }
-    for (const stroke of incoming) {
-      if (layoutMigrated
-        && !(terrainHeight(stroke.x, stroke.z) > 0.1
-          && diggableSoil(
-            terrainHeight(stroke.x, stroke.z),
-            terrainSlope(stroke.x, stroke.z),
-          ))) continue;
-      this.addStroke(stroke);
+    if (typeof data.earth === 'string') {
+      // Bloco binário nativo: buracos e montes voltam como foram.
+      const restored = EarthField.fromBase64(data.earth);
+      if (restored) {
+        Object.assign(this.earth, restored);
+      }
+    } else {
+      // Save JSON antigo: golpes entram nos blocos e cada buraco
+      // ganha o monte correspondente ao lado (terra conservada
+      // também na migração — nada do que ele cavou se perde).
+      let incoming: DigStroke[] = [];
+      if (Array.isArray(data.strokes)) {
+        incoming = compactStrokes(data.strokes);
+      } else if (Array.isArray(data.holes)) {
+        incoming = (data.excavationVersion ?? 1) >= 2
+          ? migrateCellsToStrokes(data.holes, 0.7, HOLE_STEP)
+          : migrateCellsToStrokes(data.holes, 1.4, 0.5);
+      }
+      let migratedIndex = 0;
+      for (const stroke of incoming) {
+        if (layoutMigrated
+          && !(terrainHeight(stroke.x, stroke.z) > 0.1
+            && diggableSoil(
+              terrainHeight(stroke.x, stroke.z),
+              terrainSlope(stroke.x, stroke.z),
+            ))) continue;
+        const volume = this.earth.excavatedVolume(
+          stroke.x, stroke.z, stroke.r, stroke.depth,
+        );
+        this.earth.addDig(
+          stroke.x, stroke.z, stroke.r, stroke.depth,
+          this.gameHours - 30, grassyAt(stroke.x, stroke.z), !!stroke.root,
+        );
+        if (volume > 0.02) {
+          const angle = migratedIndex * 2.4;
+          const placed = this.earth.deposit(
+            volume, stroke.x, stroke.z,
+            Math.cos(angle), Math.sin(angle),
+            'terra', this.gameHours - 30, false,
+            terrainHeight, terrainSlope,
+          );
+          this.markMoundGrass(placed.x, placed.z);
+        }
+        migratedIndex++;
+      }
     }
     // Layout novo: soterrados mudaram de lugar, então o já pego
     // volta inteiro em vez de apagar um soterrado diferente.
@@ -3665,8 +3855,7 @@ export class Wildlife {
   }
 
   reset(): void {
-    this.strokes = [];
-    this.strokeGrid.clear();
+    this.earth.clear();
     this.pendingDig = null;
     this.buriedTaken.clear();
     this.buriedRevealed.clear();
@@ -3756,14 +3945,40 @@ export class Wildlife {
   /** Cava direto num ponto (bancada/teste visual). */
   debugDig(x: number, z: number, level: number): void {
     const depth = Math.min(HOLE_MAX_DEPTH, Math.max(0, level * HOLE_STEP));
-    const near = this.strokes.find(
-      (stroke) => Math.hypot(stroke.x - x, stroke.z - z) < 0.2,
-    );
-    if (near) near.depth = depth;
+    let near = -1;
+    for (let i = 0; i < this.earth.digCount; i++) {
+      if (Math.hypot(this.earth.digX[i] - x, this.earth.digZ[i] - z) < 0.2) {
+        near = i; break;
+      }
+    }
+    if (near >= 0) this.earth.digDepth[near] = depth;
     else if (depth > 0) {
+      const volume = this.earth.excavatedVolume(x, z, DIG_RADIUS, depth);
       this.addStroke({ x, z, r: DIG_RADIUS, depth });
+      const placed = this.earth.deposit(
+        Math.max(volume, 0.02), x, z, 1, 0.35,
+        'terra', this.gameHours, false, terrainHeight, terrainSlope,
+      );
+      this.markMoundGrass(placed.x, placed.z);
+      this.deformAround(x, z, placed.x, placed.z);
+      return;
     }
     this.deform({ x, z, radius: DIG_RADIUS + 0.45 });
+  }
+
+  /** Fotografia da terra (bancada/teste): buracos, montes, volumes. */
+  debugEarth(): {
+    digs: number; mounds: number; moundVolume: number;
+    depressionAt: (x: number, z: number) => number;
+    moundAt: (x: number, z: number) => number;
+  } {
+    return {
+      digs: this.earth.digCount,
+      mounds: this.earth.moundCount,
+      moundVolume: this.earth.moundVolumeTotal(),
+      depressionAt: (x, z) => this.depressionAt(x, z),
+      moundAt: (x, z) => this.moundAt(x, z),
+    };
   }
 
   /** Perfil do subsolo num ponto (bancada/teste): camadas por fatia. */

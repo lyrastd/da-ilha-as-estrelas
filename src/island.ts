@@ -102,6 +102,16 @@ export function terrainSlope(x: number, z: number): number {
   return Math.hypot(dx, dz) / (2 * e);
 }
 
+/** Solo original tinha textura de grama aqui? (rebrota só aí). */
+export function grassyAt(x: number, z: number): boolean {
+  const h = terrainHeight(x, z);
+  if (h < 1.15) return false;
+  const coast = coastMetrics(x, z);
+  if (coast.sandiness > 0.18 && coast.inland < coast.sandWidth + 1) return false;
+  if (terrainSlope(x, z) > 0.5) return false;
+  return true;
+}
+
 /** Normal do terreno em (x,z), da mesma altura analítica da malha. */
 export function terrainNormal(x: number, z: number): THREE.Vector3 {
   const e = 0.9;
@@ -269,9 +279,13 @@ interface DeformVertex {
 
 export function deformTerrain(
   mesh: THREE.Mesh,
-  depressionAt: (x: number, z: number) => number,
+  // Deslocamento assinado do campo de alturas (v15): negativo =
+  // buraco escavado, positivo = monte depositado (terra conservada).
+  offsetAt: (x: number, z: number) => number,
   region?: { x: number; z: number; radius: number },
-  exposedColorAt?: (x: number, z: number, depth: number) => THREE.Color | null,
+  exposedColorAt?: (
+    x: number, z: number, depth: number, mound: number,
+  ) => { color: THREE.Color; amount: number } | null,
 ): void {
   const geo = mesh.geometry as THREE.BufferGeometry;
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -324,18 +338,19 @@ export function deformTerrain(
   const tmp = new THREE.Color();
   const faces = new Set<number>();
   for (const vertex of vertices) {
-    const depth = depressionAt(vertex.x, vertex.z);
-    const y = vertex.baseY - depth;
+    const offset = offsetAt(vertex.x, vertex.z);
+    const depth = Math.max(0, -offset);
+    const mound = Math.max(0, offset);
+    const y = vertex.baseY + offset;
     const first = vertex.indices[0];
     tmp.setRGB(base[first * 3], base[first * 3 + 1], base[first * 3 + 2]);
-    if (depth > 0.015) {
-      // Cor da camada por profundidade, misturada conforme o
-      // ombro do buraco: borda rasa ainda mostra o solo de cima,
-      // parede/fundo mostram a camada exposta — sem faixa dura.
-      const exposed = exposedColorAt?.(vertex.x, vertex.z, depth);
-      const amount = Math.min(0.97, depth * 2.2);
-      if (exposed) tmp.lerp(exposed, amount);
-      else tmp.lerp(soil, amount);
+    if (depth > 0.015 || mound > 0.015) {
+      // Cor da camada exposta (buraco) ou do material depositado
+      // (monte), misturada pelo ombro — e a rebrota devolve o
+      // verde da textura original com as horas de jogo.
+      const exposed = exposedColorAt?.(vertex.x, vertex.z, depth, mound);
+      if (exposed) tmp.lerp(exposed.color, clamp(exposed.amount, 0, 0.97));
+      else tmp.lerp(soil, Math.min(0.97, Math.max(depth, mound) * 2.2));
     }
     for (const i of vertex.indices) {
       pos.setY(i, y);

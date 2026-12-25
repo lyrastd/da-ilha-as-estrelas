@@ -4,6 +4,7 @@ import { explorationSpots } from './exploration';
 import { iconSvg } from './icons';
 import { buildTerrain, buildVegetation } from './island';
 import { buildSky } from './sky';
+import { skyPalette } from './daynight';
 import { Player } from './player';
 import { ResourceSystem } from './resources';
 
@@ -92,9 +93,12 @@ function animate(): void {
   player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
   resources.update(dt, camera, player.position);
-  sky.update(elapsed, player.position);
+  sky.update(elapsed, player.position, resources.hour);
   sky.setUnderwater(player.submersion);
   const fog = scene.fog as THREE.Fog;
+  // Névoa acompanha a paleta da hora (dia claro, crepúsculo, noite).
+  const palette = skyPalette(resources.hour);
+  fogAbove.color.setRGB(...palette.fog);
   fog.color.copy(fogAbove.color).lerp(fogBelow.color, player.submersion);
   fog.near = fogAbove.near + (fogBelow.near - fogAbove.near) * player.submersion;
   fog.far = fogAbove.far + (fogBelow.far - fogAbove.far) * player.submersion;

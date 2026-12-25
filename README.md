@@ -1,7 +1,7 @@
 # Da Ilha às Estrelas — Camada 4
 
 Ilha procedural determinística (seed fixa) em primeira pessoa, com oceano,
-céu de fim de tarde, vegetação instanciada, nado, coleta de recursos e —
+céu com dia e noite pela hora do jogo, vegetação instanciada, nado, coleta de recursos e —
 na Camada 3 — construção de itens compatíveis por experimento livre,
 ferramentas com componentes reaproveitáveis, fogueira/abrigo/mesa de
 trabalho colocáveis e pontos de exploração com livro de receitas
@@ -232,6 +232,35 @@ Custo medido na bancada v38 com 200 marcas abertas: golpe
 mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
+
+Na v15, terra é conservada e o jogo ganhou relógio. Cavar uma
+fatia mede o volume realmente removido e deposita o mesmo
+volume num MONTE ao lado do buraco (mesma curva de queda, sinal
+trocado); cavar dentro de outro buraco deixa o monte ao lado do
+buraco interno, ocupando o compartimento — para aprofundar, o
+jogador move a terra cavando do monte ou aterra devolvendo
+volume dele. Terra não some da ilha. Monte em encosta escorre e
+espalha (raio maior, altura menor, mesmo volume), perto da água
+o depósito procura chão firme, e monte tem altura/colisão para
+jogador e bichos pela mesma altura do campo. Cálculos de
+buraco/monte/acontecimentos em valores NATIVOS em blocos
+contínuos (`src/earth.ts`: colunas Float32Array/Uint8Array,
+grade espacial de índices inteiros, nenhuma conversão para
+texto durante o jogo) e o save da terra é o bloco binário
+gravado como está (base64 só porque o localStorage guarda
+texto; nenhum valor passa por JSON), com migração do save JSON
+antigo ganhando monte ao lado de cada buraco. O resto do save
+(inventário, construídos) continua JSON. Dia e noite pela hora
+do jogo (`src/daynight.ts`): dia completo de 12 min reais,
+nascer 6h/pôr 18h, crepúsculo, noite escura com estrelas e
+luar fraco, névoa e oceano acompanhando, relógio discreto do
+náufrago no HUD (HH:MM · período) e hora guardada no save.
+Com as horas de jogo, terra mexida reverdece — só o verde da
+textura voltando, e só onde o solo original tinha grama (areia
+continua areia); monte em ~1 dia, parede de buraco mais devagar,
+sem apagar a forma. Bicho reage ao ciclo: gaivota/garça recolhem
+à noite, borboleta some na flora, porco/cabra andam devagar.
+Closes em `preview-mao/v39-*.png`.
 
 Na v13, apoio é de verdade (lógica pura em `src/support.ts`):
 cavar embaixo de planta, pedra pequena, galho, flor, fonte

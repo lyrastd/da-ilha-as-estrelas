@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
+import {
+  advanceGameHours, dayPeriod, formatHour, hourOfDay, START_HOUR,
+} from './daynight';
 import { BookView, buildBookPages, buildLoosePage } from './book';
 import {
   clearOfTrees, coastMetrics, coastRadiusAtAngle, sourceDensity, type Clearing,
@@ -233,6 +236,8 @@ interface SaveData {
   rocks?: Record<string, { remaining: number; respawnAt: number }>;
   /** Camada 4: buracos, soterrados pegos e carcaças. */
   layer4?: Layer4Save;
+  /** Horas totais do jogo (dia/noite e rebrota; v15). */
+  gameHours?: number;
 }
 
 const dummy = new THREE.Object3D();
@@ -544,6 +549,16 @@ interface CampfireVisual {
 
 export class ResourceSystem {
   readonly group = new THREE.Group();
+  /** Relógio do jogo: horas acumuladas (dia = 12 min reais). */
+  gameHours = START_HOUR;
+  private clockSaveT = 0;
+  private clockEl: HTMLElement | null = null;
+  private lastClockText = '';
+
+  /** Hora do dia 0..24 para céu/névoa (main lê daqui). */
+  get hour(): number {
+    return hourOfDay(this.gameHours);
+  }
   /** Colisores dos pontos de exploração (main soma aos da vegetação). */
   readonly colliders: CircleCollider[];
   private items: ResourceItem[] = [];
@@ -678,6 +693,7 @@ export class ResourceSystem {
     this.promptEl = document.getElementById('prompt');
     this.inventoryEl = document.getElementById('inventory');
     this.objectiveEl = document.getElementById('objective');
+    this.clockEl = document.getElementById('clock');
     this.popupsEl = document.getElementById('popups');
     this.collectBtn = document.getElementById('btn-collect');
     this.useBtn = document.getElementById('btn-use');
@@ -2152,6 +2168,11 @@ export class ResourceSystem {
           }
         }
       }
+      if (typeof data.gameHours === 'number'
+        && Number.isFinite(data.gameHours) && data.gameHours >= 0) {
+        this.gameHours = data.gameHours;
+      }
+      this.wildlife.gameHours = this.gameHours;
       this.wildlife.loadSave(data.layer4, !sameLayout);
       if (sameLayout && data.trees) {
         for (const [key, value] of Object.entries(data.trees)) {
@@ -2244,6 +2265,7 @@ export class ResourceSystem {
         trees,
         rocks,
         layer4: this.wildlife.saveData(),
+        gameHours: this.gameHours,
       };
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
     } catch {
@@ -4697,6 +4719,21 @@ export class ResourceSystem {
 
   /** Chamado a cada quadro: mira, destaque, respawn longe do jogador. */
   update(dt: number, camera: THREE.PerspectiveCamera, playerPos: THREE.Vector3): void {
+    // Relógio do jogo: dia/noite, rebrota e bicho leem a mesma hora.
+    this.gameHours = advanceGameHours(this.gameHours, dt);
+    this.wildlife.gameHours = this.gameHours;
+    this.clockSaveT -= dt;
+    if (this.clockSaveT <= 0) {
+      this.clockSaveT = 20;
+      this.save();
+    }
+    if (this.clockEl) {
+      const text = `${formatHour(this.hour)} · ${dayPeriod(this.hour)}`;
+      if (text !== this.lastClockText) {
+        this.lastClockText = text;
+        this.clockEl.textContent = text;
+      }
+    }
     camera.getWorldDirection(tmpDir);
     this.currentPlayerPos = playerPos;
     this.lastPlayerPos.copy(playerPos);
