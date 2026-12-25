@@ -628,18 +628,38 @@ export class ArmView {
         this.idle.paused = true;
       }
     }
-    // Retrato (celular em pé): a escala menor do conjunto
-    // revelava o corte do ombro no canto inferior e as finais
-    // dele saíam pela direita. Descer o conjunto e puxar para a
-    // esquerda conforme o golpe avança mantém o corte fora do
-    // quadro sem tocar em nenhum valor configurado por ele.
-    // (Offsets no espaço do grupo da mão, escala 0,8 em retrato:
-    // valem ≈ -0,045 em y e -0,055 em x na câmera.) Concha não
-    // mexe: a composição dela já foi ajustada à parte.
-    if (this.showShell || this.aspect >= 0.8) {
+    // Composição do golpe: a vista "jogo" do editor é orbital
+    // (câmera em +z do modelo) e a do jogo vê o modelo do lado
+    // oposto (wrap Y 180°) — a mesma pose, com os mesmos valores
+    // dele, projetava a extensão do cotovelo em direção à câmera
+    // aqui: braço jogado para frente, encurtado, e o corte do
+    // ombro entrando pelo canto inferior (observação do Thiago
+    // na v21). Girar o CONJUNTO em Y e recuá-lo para trás da
+    // câmera conforme o golpe avança devolve a leitura diagonal
+    // da prévia do editor — braço esticando atravessando a tela,
+    // ombro fora do quadro — sem tocar em nenhum valor
+    // configurado por ele: inicial intacta, final idêntica em
+    // pose. Em retrato o giro/recuo é maior (tela estreita) e o
+    // conjunto já nasce um pouco mais baixo, como antes.
+    // Concha não mexe: composição dela já ajustada à parte.
+    if (this.showShell) {
       this.group.position.set(0, 0, 0);
     } else {
-      this.group.position.set(-0.069 * this.swingAmount(), -0.056, 0);
+      const amount = this.swingAmount();
+      const retrato = Math.min(1, Math.max(0, (1.2 - this.aspect) / 0.4));
+      this.group.position.set(0, this.aspect < 0.8 ? -0.056 : 0, 0);
+      if (this.wrap) {
+        this.wrap.rotation.set(
+          MODEL_ROTATION.x,
+          MODEL_ROTATION.y + (25 + 15 * retrato) * DEG * amount,
+          MODEL_ROTATION.z,
+        );
+        this.wrap.position.set(
+          MODEL_OFFSET.x + 0.08 * retrato * amount,
+          MODEL_OFFSET.y,
+          MODEL_OFFSET.z + (0.03 + 0.07 * retrato) * amount,
+        );
+      }
     }
     const encaixe = this.currentPose();
     if (encaixe) this.applyPose(encaixe);
