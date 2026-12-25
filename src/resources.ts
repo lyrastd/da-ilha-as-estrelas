@@ -596,6 +596,14 @@ export class ResourceSystem {
       },
       save: () => this.save(),
     });
+    // Bicho não atravessa tronco/pedra/estrutura e sente o
+    // arbusto: colisores reais da vegetação + dinâmicos do
+    // naufrágio/cabana/mesas, e as mesmas zonas do jogador.
+    this.wildlife.attachEnvironment(
+      vegetation.colliders,
+      this.brushZones,
+      () => this.dynamicColliders(),
+    );
     this.group.add(this.wildlife.group);
     this.loadSave();
     // Save antigo ganhou a população redistribuída: grava a

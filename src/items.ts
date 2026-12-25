@@ -1463,7 +1463,7 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   caca: {
     title: 'Caça',
-    body: 'A ilha tem bicho: caranguejo na costa, gaivota e tartaruga na praia, porco do mato na mata e peixe no raso. Chegue devagar — correndo, espanta de longe. Lança e espada caçam melhor; adaga serve; machado é lento e desajeitado para isso. Morto o bicho, tire as partes uma a uma: carne, couro, osso e pena. Carne crua na fogueira acesa vira carne assada. Fosso fundo aberto com a pá segura bicho pequeno que cair dentro.',
+    body: 'A ilha tem bicho: caranguejo e garça na costa, gaivota e tartaruga na praia, porco do mato e cabra na mata e nas encostas, lagarto nas pedras, peixe no raso e borboleta sobre as flores — essa é só enfeite, deixe ela viver. Chegue devagar — correndo, espanta de longe. Lança e espada caçam melhor; adaga serve; machado é lento e desajeitado para isso. Morto o bicho, tire as partes uma a uma: carne, couro, osso e pena. Carne crua na fogueira acesa vira carne assada. Fosso fundo aberto com a pá segura bicho pequeno que cair dentro.',
   },
   pa: {
     title: 'Pá',

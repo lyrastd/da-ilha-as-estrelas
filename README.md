@@ -74,6 +74,32 @@ tem tamanho, cor, giro e inclinação próprios, assentada na
 orientação do solo da posição dela; a coleta do ponto não muda.
 População, terreno, modelagem e save não mudaram.
 
+Na v8, nenhum bicho atravessa pedra nem árvore: troncos, pedras
+médias/grandes, matacões costeiros, copas na altura do corpo e
+estruturas (naufrágio, cabana, mesas) são sólidos no andar,
+pastar, fugir e em grupo — rumo varrido em subpassos, desvio
+com lado estável e deslize ao redor do colisor, sem tunelar em
+fuga rápida nem tremer preso. Gaivota/garça voando passam por
+cima; pousadas desviam como terrestres; peixe não atravessa
+pedra submersa nem a costa. Arbusto e mato denso seguram o
+terrestre como seguram o jogador (mesmas zonas, velocidade
+reduzida e esforço visível no corpo), e fugindo ele prefere
+contornar quando o desvio é curto. Na água, cada espécie tem
+seu jeito: caranguejo e tartaruga nadam bem, gaivota e garça
+flutuam e decolam, porco e cabra nadam mal e devagar
+procurando a margem e cansando, lagarto não sabe nadar e se
+debate até o raso — nenhum terrestre anda no fundo nem usa o
+mar como atalho sem custo. A fauna ganhou diversidade sem
+inchar o total (continua 31, trocando parte dos atuais):
+caranguejo 5, gaivota 4, tartaruga 2, porco 5, peixe 6,
+lagarto 2 nas pedras (carne + couro, solitário), cabra 3 nas
+encostas em grupo (3 carnes + 2 couros + osso), garça 2 na
+costa rasa (carne + 2 penas + osso) e borboleta 2 decorativa
+sobre a flora (não caçável, sem carcaça). Cada espécie nova
+tem modelagem, movimento, habitat e percepção/temperamento
+no mesmo sistema. Save existente ganha a população nova uma
+vez (`populationVersion: 5`), preservando o resto.
+
 ## Como rodar
 
 ```bash

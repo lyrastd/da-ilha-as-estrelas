@@ -2,17 +2,20 @@ import * as THREE from 'three';
 import {
   ANIMAL_POPULATION_VERSION, HOLE_CELL, HOLE_MAX_LEVEL, SPECIES,
   SPECIES_LIST, TRAP_LEVEL,
-  animalGroupId, buriedSpots, diggableSoil, fleeCommitment, groupAlarmDelay,
-  habitatOk, holeCellAt,
+  animalBrushFactorAt, animalGroupId, animalPathBlocked,
+  animalWaterState, buriedSpots, diggableSoil, fleeCommitment,
+  groupAlarmDelay, habitatOk, holeCellAt,
   holeCenter, holeDepression, holeKey, huntDamage, initialAnimalSpots,
-  populationHealth, rollTemperament, stepPerception,
-  type AnimalTemperament, type BuriedSpot, type HoleCell, type Species,
+  populationHealth, resolveAnimalCollision, rollTemperament, stepPerception,
+  type AnimalBrushZone, type AnimalObstacle, type AnimalTemperament,
+  type AnimalWaterState, type BuriedSpot, type HoleCell, type Species,
 } from './animals';
 import { CONFIG } from './config';
 import { coastMetrics } from './density';
 import { mergeGeometries } from './geometry';
 import {
   deformTerrain, groundAlignQuaternion, terrainHeight, terrainSlope,
+  type CircleCollider,
 } from './island';
 import { ITEM_META, type ItemId, type ToolKind } from './items';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
@@ -20,8 +23,9 @@ import { clamp, lerp, makeRng, smoothstep } from './noise';
 /**
  * Camada 4 — animais e pá no mundo.
  *
- * Cinco espécies low poly procedural (caranguejo, gaivota,
- * tartaruga, porco do mato e peixe), comportamento por estado:
+ * Nove espécies low poly procedural (caranguejo, gaivota,
+ * tartaruga, porco do mato, peixe, lagarto, cabra, garça e
+ * borboleta decorativa), comportamento por estado:
  * pastar/andar, vigiar e ficar distraído, perceber o jogador
  * como processo — campo de visão, suspeita que acumula,
  * audição fraca que só gera alerta genérico sem mirar o
@@ -72,7 +76,7 @@ export interface AimedLayer4 {
 }
 
 type AnimalState =
-  | 'pastar' | 'andar' | 'alerta' | 'fugir' | 'voar' | 'preso' | 'morto' | 'sumido';
+  | 'pastar' | 'andar' | 'alerta' | 'fugir' | 'voar' | 'nadar' | 'preso' | 'morto' | 'sumido';
 
 interface Animal {
   species: Species;
@@ -130,6 +134,15 @@ interface Animal {
   bank: number;
   /** Lado do corpo voltado para o rumo (caranguejo anda de lado). */
   side: number;
+  /** Estado na água neste quadro (terra/vadear/nadar/flutuar). */
+  waterState: AnimalWaterState;
+  /** Fôlego nadando: quem nada mal cansa e procura a margem. */
+  swimStamina: number;
+  /** Fator de arbusto atual e esforço visível ao atravessar. */
+  brushFactor: number;
+  brushEffort: number;
+  /** Último desvio de obstáculo, para não tremer no tronco/pedra. */
+  avoidSide: number;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -401,6 +414,144 @@ function buildAnimalModel(
       add('tail', tail, 0, 0, -0.44);
       break;
     }
+    case 'lagarto': {
+      add('body', mergedMesh([
+        // Corpo baixo e comprido, dorso com crista e manchas.
+        [sph(0.3), 0x6f8f3e, 0, 0.18, 0, 0, 0, 0, 0.72, 0.48, 1.65],
+        [sph(0.24), 0x87a94e, 0, 0.24, 0.16, 0, 0, 0, 0.66, 0.42, 1.25],
+        [box(0.05, 0.09, 0.72), 0xd8c95e, 0, 0.34, -0.05, -0.08],
+        [sph(0.07), 0x4c6e2e, -0.13, 0.3, 0.22, 0, 0, 0, 1, 0.45, 1],
+        [sph(0.06), 0x4c6e2e, 0.14, 0.29, -0.08, 0, 0, 0, 1, 0.45, 1],
+        [sph(0.055), 0xd8c95e, -0.1, 0.28, -0.34, 0, 0, 0, 1, 0.45, 1],
+      ], mat));
+      const head = mergedMesh([
+        [cone(0.17, 0.42), 0x7fa34a, 0, 0, 0.14, Math.PI / 2 + 0.08, 0, 0, 0.82, 0.62, 1],
+        [sph(0.045), 0x2e3d1a, -0.11, 0.07, 0.13],
+        [sph(0.045), 0x2e3d1a, 0.11, 0.07, 0.13],
+        [box(0.035, 0.018, 0.2), 0xc94f68, 0, -0.035, 0.4],
+      ], mat);
+      add('head', head, 0, 0.2, 0.48);
+      const tail = mergedMesh([
+        [cone(0.13, 0.85), 0x64863a, 0, 0.02, -0.42, -Math.PI / 2 - 0.06, 0, 0, 0.72, 0.55, 1],
+        [box(0.04, 0.07, 0.58), 0xd8c95e, 0, 0.1, -0.42, -0.06],
+      ], mat);
+      add('tail', tail, 0, 0.16, -0.46);
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          const leg = noShadow(mergedMesh([
+            [cyl(0.045, 0.032, 0.34), 0x64863a, side * 0.14, -0.03, 0, 0, 0, side * 1.05],
+            [cyl(0.03, 0.018, 0.3), 0x557534, side * 0.3, -0.13, front ? 0.04 : -0.04,
+              front ? -0.25 : 0.25, 0, side * 0.42],
+            [box(0.16, 0.035, 0.2), 0x4c6e2e, side * 0.38, -0.24, front ? 0.1 : -0.1],
+          ], mat));
+          add(`${front ? 'legF' : 'legB'}${side < 0 ? 'L' : 'R'}`,
+            leg, side * 0.18, 0.24, front ? 0.32 : -0.34);
+        }
+      }
+      break;
+    }
+    case 'cabra': {
+      add('body', mergedMesh([
+        [sph(0.48), 0xd8cbb8, 0, 0.78, -0.03, 0, 0, 0, 0.86, 0.9, 1.32],
+        [sph(0.38), 0xe6dccb, 0, 0.9, 0.22, 0, 0, 0, 0.84, 0.78, 1],
+        [sph(0.3), 0xb89a78, -0.24, 0.82, -0.34, 0, 0, 0.2, 0.7, 0.72, 1],
+        [sph(0.24), 0x9a7a5c, 0.28, 0.72, 0.08, 0, 0, -0.15, 0.65, 0.7, 1],
+      ], mat));
+      const head = mergedMesh([
+        [sph(0.27), 0xe6dccb, 0, 0, 0.05, 0.18, 0, 0, 0.78, 0.92, 1.05],
+        [cone(0.17, 0.4), 0xd8cbb8, 0, -0.12, 0.34, Math.PI / 2 + 0.28, 0, 0, 0.72, 0.82, 1],
+        [sph(0.075), 0xb89a78, 0, -0.2, 0.52, 0, 0, 0, 0.85, 0.62, 0.8],
+        [cone(0.055, 0.24), 0x8a6a4c, 0, -0.38, 0.38, 0.25],
+        // Chifres curvos para trás e orelhas caídas.
+        [cone(0.055, 0.48), 0x8a7a68, -0.16, 0.34, -0.12, -0.95, 0, 0.38],
+        [cone(0.055, 0.48), 0x8a7a68, 0.16, 0.34, -0.12, -0.95, 0, -0.38],
+        [cone(0.09, 0.3), 0xcbb99e, -0.3, 0.08, -0.02, -0.2, 0, 1.05, 0.55, 1, 1],
+        [cone(0.09, 0.3), 0xcbb99e, 0.3, 0.08, -0.02, -0.2, 0, -1.05, 0.55, 1, 1],
+        [sph(0.04), 0x33261a, -0.17, 0.1, 0.24],
+        [sph(0.04), 0x33261a, 0.17, 0.1, 0.24],
+      ], mat);
+      add('head', head, 0, 1.02, 0.58);
+      const tail = noShadow(mergedMesh([
+        [cone(0.07, 0.34), 0xd8cbb8, 0, 0.1, -0.08, -0.7],
+      ], mat));
+      add('tail', tail, 0, 0.98, -0.66);
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          const leg = noShadow(mergedMesh([
+            [cyl(0.075, 0.052, 0.52), 0xd8cbb8, 0, -0.26, 0],
+            [cyl(0.048, 0.038, 0.42), 0xcbb99e, 0, -0.66, 0.01],
+            [box(0.11, 0.08, 0.17), 0x5d4a38, 0, -0.9, 0.04],
+          ], mat));
+          add(`${front ? 'legF' : 'legB'}${side < 0 ? 'L' : 'R'}`,
+            leg, side * 0.25, 0.94, front ? 0.38 : -0.44);
+        }
+      }
+      break;
+    }
+    case 'garca': {
+      add('body', mergedMesh([
+        [sph(0.3), 0xe8edf0, 0, 0.78, -0.02, -0.12, 0, 0, 0.78, 0.82, 1.5],
+        [sph(0.26), 0xb9c8d2, 0, 0.9, -0.14, -0.1, 0, 0, 0.74, 0.58, 1.35],
+        [box(0.26, 0.035, 0.42), 0x8fa8b8, 0, 0.86, -0.52, -0.2],
+      ], mat));
+      const head = mergedMesh([
+        // Pescoço em S, cabeça fina e bico-lança amarelo.
+        [cyl(0.055, 0.07, 0.52), 0xf2f5f7, 0, 0.16, -0.08, 0.48],
+        [cyl(0.05, 0.058, 0.46), 0xe8edf0, 0, 0.48, 0.04, -0.42],
+        [sph(0.13), 0xf7fafc, 0, 0.68, 0.16, 0, 0, 0, 0.78, 0.82, 1.25],
+        [cone(0.045, 0.58), 0xe8b83d, 0, 0.65, 0.52, Math.PI / 2 + 0.06, 0, 0, 0.62, 1, 1],
+        [cone(0.035, 0.3), 0x33424e, 0, 0.76, -0.02, -1.15],
+        [sph(0.03), 0x22303a, -0.085, 0.72, 0.24],
+        [sph(0.03), 0x22303a, 0.085, 0.72, 0.24],
+      ], mat);
+      add('head', head, 0, 0.86, 0.3);
+      for (const side of [-1, 1]) {
+        const leg = noShadow(mergedMesh([
+          [cyl(0.022, 0.018, 0.72), 0x5d6a72, 0, -0.36, 0],
+          [box(0.2, 0.025, 0.26), 0x5d6a72, 0, -0.73, 0.06],
+          [cone(0.035, 0.18), 0x4c5a62, -0.06, -0.73, 0.18, Math.PI / 2, 0.4, 0, 0.45, 1, 1],
+          [cone(0.035, 0.18), 0x4c5a62, 0.06, -0.73, 0.18, Math.PI / 2, -0.4, 0, 0.45, 1, 1],
+        ], mat));
+        add(side < 0 ? 'legL' : 'legR', leg, side * 0.11, 0.74, 0.02);
+      }
+      for (const side of [-1, 1]) {
+        const wingGroup = new THREE.Group();
+        const inner = mergedMesh([
+          [box(0.78, 0.035, 0.42), 0xc3d2dc, side * 0.39, 0, -0.05, 0, side * -0.07, 0],
+          [box(0.62, 0.03, 0.28), 0xa9bfcc, side * 0.42, -0.012, -0.17, 0, side * -0.16, 0],
+        ], mat);
+        wingGroup.add(inner);
+        const tip = mergedMesh([
+          [box(0.72, 0.028, 0.3), 0x8fa8b8, side * 0.36, 0, -0.06, 0, side * -0.14, 0],
+          [box(0.42, 0.026, 0.2), 0x46545e, side * 0.76, 0, -0.14, 0, side * -0.28, 0],
+        ], mat);
+        tip.position.set(side * 0.74, 0, -0.05);
+        wingGroup.add(tip);
+        parts[side < 0 ? 'wingTipL' : 'wingTipR'] = tip;
+        add(side < 0 ? 'wingL' : 'wingR', wingGroup, side * 0.16, 0.92, 0.04);
+      }
+      break;
+    }
+    case 'borboleta': {
+      add('body', mergedMesh([
+        [cyl(0.035, 0.025, 0.42), 0x3d2c4a, 0, 0, 0, Math.PI / 2],
+        [sph(0.075), 0x3d2c4a, 0, 0.015, 0.24],
+        [cyl(0.008, 0.008, 0.24), 0x3d2c4a, -0.07, 0.1, 0.34, 0.7, 0, 0.55],
+        [cyl(0.008, 0.008, 0.24), 0x3d2c4a, 0.07, 0.1, 0.34, 0.7, 0, -0.55],
+        [sph(0.025), 0xe87aa8, -0.14, 0.19, 0.42],
+        [sph(0.025), 0xe87aa8, 0.14, 0.19, 0.42],
+      ], mat));
+      for (const side of [-1, 1]) {
+        const wing = noShadow(mergedMesh([
+          [sph(0.28), 0xe87aa8, side * 0.28, 0.02, 0.12, 0, side * -0.25, 0, 1.15, 0.08, 0.82],
+          [sph(0.22), 0x9a6ad8, side * 0.24, 0, -0.2, 0, side * 0.3, 0, 1, 0.08, 0.85],
+          [sph(0.07), 0xf4e6f8, side * 0.4, 0.045, 0.18, 0, 0, 0, 1, 0.18, 1],
+          [sph(0.055), 0xf4c46a, side * 0.32, 0.04, -0.24, 0, 0, 0, 1, 0.18, 1],
+        ], mat));
+        add(side < 0 ? 'wingL' : 'wingR', wing, side * 0.035, 0.03, 0.02);
+      }
+      break;
+    }
   }
   return { group, parts };
 }
@@ -419,6 +570,13 @@ export class Wildlife {
   populationMigrated = false;
   private populationCheckT = 0;
   private rng = makeRng(CONFIG.seed ^ 0xb1c40);
+  /** Colisores reais do mundo e arbustos, ligados pelos recursos. */
+  private obstacleGrid = new Map<string, AnimalObstacle[]>();
+  private brushGrid = new Map<string, AnimalBrushZone[]>();
+  private dynamicObstacles: (() => CircleCollider[]) | null = null;
+  private staticObstacles: CircleCollider[] = [];
+  private brushZones: AnimalBrushZone[] = [];
+  private environmentRefreshT = 0;
 
   constructor(private cb: Layer4Callbacks) {
     this.group.name = 'vida-selvagem';
@@ -442,6 +600,126 @@ export class Wildlife {
   attachTerrain(mesh: THREE.Mesh): void {
     this.terrain = mesh;
     this.deform();
+  }
+
+  /**
+   * Liga os colisores reais (troncos, copas, pedras médias/
+   * grandes/matacões, naufrágio/cabana e mesas colocadas) e as
+   * zonas de arbusto. Grade espacial: consultar só a vizinhança,
+   * sem varrer a ilha inteira por animal e por quadro.
+   */
+  attachEnvironment(
+    staticColliders: readonly CircleCollider[],
+    brushZones: readonly AnimalBrushZone[],
+    dynamicColliders?: () => CircleCollider[],
+  ): void {
+    this.staticObstacles = [...staticColliders];
+    this.brushZones = [...brushZones];
+    this.dynamicObstacles = dynamicColliders ?? null;
+    this.rebuildEnvironmentGrid();
+    // Quem nasceu dentro de tronco/pedra sai para a borda já.
+    for (const animal of this.animals) {
+      if (animal.state === 'morto' || animal.state === 'sumido') continue;
+      this.resolveObstacleCollision(animal);
+      this.placeOnGround(animal, 0, true);
+    }
+  }
+
+  private rebuildEnvironmentGrid(): void {
+    const cell = 4;
+    const addToGrid = <T extends { x: number; z: number; radius: number }>(
+      grid: Map<string, T[]>, item: T,
+    ) => {
+      const minX = Math.floor((item.x - item.radius) / cell);
+      const maxX = Math.floor((item.x + item.radius) / cell);
+      const minZ = Math.floor((item.z - item.radius) / cell);
+      const maxZ = Math.floor((item.z + item.radius) / cell);
+      for (let ix = minX; ix <= maxX; ix++) {
+        for (let iz = minZ; iz <= maxZ; iz++) {
+          const key = `${ix},${iz}`;
+          const list = grid.get(key) ?? [];
+          list.push(item);
+          grid.set(key, list);
+        }
+      }
+    };
+    this.obstacleGrid.clear();
+    for (const collider of this.staticObstacles) {
+      addToGrid(this.obstacleGrid, collider);
+    }
+    if (this.dynamicObstacles) {
+      for (const collider of this.dynamicObstacles()) {
+        addToGrid(this.obstacleGrid, collider);
+      }
+    }
+    this.brushGrid.clear();
+    for (const zone of this.brushZones) addToGrid(this.brushGrid, zone);
+  }
+
+  private nearbyObstacles(
+    x: number, z: number, reach = 3.2, species?: Species,
+  ): AnimalObstacle[] {
+    const cell = 4;
+    const out: AnimalObstacle[] = [];
+    const seen = new Set<AnimalObstacle>();
+    const minX = Math.floor((x - reach) / cell);
+    const maxX = Math.floor((x + reach) / cell);
+    const minZ = Math.floor((z - reach) / cell);
+    const maxZ = Math.floor((z + reach) / cell);
+    for (let ix = minX; ix <= maxX; ix++) {
+      for (let iz = minZ; iz <= maxZ; iz++) {
+        for (const obstacle of this.obstacleGrid.get(`${ix},${iz}`) ?? []) {
+          if (seen.has(obstacle)) continue;
+          seen.add(obstacle);
+          // Borboleta passa entre as folhas: copa não é sólida
+          // para ela; tronco e pedra continuam sendo.
+          if (species === 'borboleta' && obstacle.centerY !== undefined) continue;
+          if (Math.hypot(obstacle.x - x, obstacle.z - z)
+            <= reach + obstacle.radius + 1) out.push(obstacle);
+        }
+      }
+    }
+    return out;
+  }
+
+  private nearbyBrush(x: number, z: number): AnimalBrushZone[] {
+    const cell = 4;
+    const key = `${Math.floor(x / cell)},${Math.floor(z / cell)}`;
+    return this.brushGrid.get(key) ?? [];
+  }
+
+  private animalFeetY(animal: Animal): number {
+    // Voando, os pés são a altura de voo sobre o solo daqui —
+    // é ela que decide se copa/pedra alcançam o corpo ao descer.
+    if (animal.state === 'voar') {
+      return this.groundHeightAt(
+        animal.group.position.x, animal.group.position.z,
+      ) + animal.flyHeight
+        - (animal.species === 'borboleta' ? 0.22 : 0);
+    }
+    return animal.group.position.y;
+  }
+
+  private animalBodyHeight(animal: Animal): number {
+    return Math.max(0.35, SPECIES[animal.species].bodyHeight * 2.2 * animal.scale);
+  }
+
+  /** Empurra para fora de tronco/pedra/estrutura, deslizando. */
+  private resolveObstacleCollision(animal: Animal): boolean {
+    // Voando alto, o raio efetivo de tronco/pedra é zero e nada
+    // empurra; descendo, copa/pedra voltam a ser sólidas.
+    const pos = animal.group.position;
+    const resolved = resolveAnimalCollision(
+      { x: pos.x, z: pos.z },
+      SPECIES[animal.species].bodyRadius * animal.scale,
+      this.nearbyObstacles(pos.x, pos.z, 3.2, animal.species),
+      this.animalFeetY(animal),
+      this.animalBodyHeight(animal),
+      animal.heading,
+    );
+    pos.x = resolved.x;
+    pos.z = resolved.z;
+    return resolved.hit;
   }
 
   private deform(): void {
@@ -640,6 +918,15 @@ export class Wildlife {
         return coast.inland > 8;
       case 'peixe':
         return true;
+      case 'lagarto':
+        // Pedra quente e borda seca: costa rochosa ou interior.
+        return coast.inland > -3 && coast.inland < 62;
+      case 'cabra':
+        return coast.inland > 9;
+      case 'garca':
+        return coast.inland > -7 && coast.inland < 15;
+      case 'borboleta':
+        return coast.inland > 5;
     }
   }
 
@@ -677,7 +964,8 @@ export class Wildlife {
     }
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
-      const radius = species === 'porco' ? rng() * 68 : 42 + rng() * 64;
+      const radius = species === 'porco' || species === 'cabra' || species === 'borboleta'
+        ? rng() * 68 : species === 'lagarto' ? 24 + rng() * 72 : 42 + rng() * 64;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;
@@ -711,6 +999,8 @@ export class Wildlife {
     const scaleBase: Record<Species, [number, number]> = {
       caranguejo: [1.15, 0.3], gaivota: [1.1, 0.2], tartaruga: [1.05, 0.25],
       porco: [1.15, 0.25], peixe: [0.74, 0.16],
+      lagarto: [1.05, 0.25], cabra: [1.02, 0.18],
+      garca: [1.02, 0.16], borboleta: [1.15, 0.3],
     };
     const [base, spread] = scaleBase[species];
     const scale = base + rng() * spread;
@@ -722,8 +1012,8 @@ export class Wildlife {
     // cruzando a vista inicial (-Z) mesmo no retrato do
     // celular: sinal de vida no céu, sem presa fácil no chão
     // (população menor e espalhada da v5).
-    const flying = species === 'gaivota' && index === 2;
-    if (flying) {
+    const flying = (species === 'gaivota' && index === 2) || species === 'borboleta';
+    if (species === 'gaivota' && index === 2) {
       group.position.set(
         CONFIG.player.spawn.x - 18, 0, CONFIG.player.spawn.z - 38,
       );
@@ -732,7 +1022,7 @@ export class Wildlife {
       species,
       makeRng(CONFIG.seed ^ (0x7e57 + index * 104729 + species.length * 7919)),
     );
-    const heading = flying ? Math.PI / 2 : rng() * Math.PI * 2;
+    const heading = species === 'gaivota' && index === 2 ? Math.PI / 2 : rng() * Math.PI * 2;
     const animal: Animal = {
       species, index, groupId: animalGroupId(species, index),
       temperament, suspicion: 0, identified: false, reactionT: null,
@@ -744,21 +1034,30 @@ export class Wildlife {
       heading,
       state: flying ? 'voar' : 'pastar',
       hp: SPECIES[species].hp,
-      timer: flying ? 20 : 2 + rng() * 5,
+      timer: species === 'gaivota' && index === 2 ? 20 : species === 'borboleta' ? 8 + rng() * 6 : 2 + rng() * 5,
       target: { ...point },
       phase: rng() * 10,
       scale, rng,
       flashT: 0, respawnAt: 0,
       carcassParts: [], expiresAt: 0,
-      flyHeight: flying ? 11 : 0, wounded: false, speed: 0, bank: 0, side: 1,
+      flyHeight: species === 'gaivota' && index === 2 ? 11
+        : species === 'borboleta' ? 1.15 : 0,
+      wounded: false, speed: 0, bank: 0, side: 1,
+      waterState: species === 'peixe' ? 'aquatico'
+        : species === 'borboleta' ? 'voar' : 'terra',
+      swimStamina: 1, brushFactor: 1, brushEffort: 0,
+      avoidSide: rng() < 0.5 ? -1 : 1,
     };
     this.placeOnGround(animal, 0, true);
-    this.animateAnimal(animal, 0, flying ? SPECIES[species].fleeSpeed : 0);
+    this.animateAnimal(animal, 0, flying ? SPECIES[species].walkSpeed : 0);
     return animal;
   }
 
   private placeOnGround(animal: Animal, dt = 0, snap = false): void {
     const { x, z } = animal.group.position;
+    const ground = this.groundHeightAt(x, z);
+    const water = animalWaterState(animal.species, ground);
+    animal.waterState = animal.state === 'voar' ? 'voar' : water.state;
     let targetQ: THREE.Quaternion;
     if (animal.species === 'peixe') {
       // Menor e mais no fundo do raso: acompanha o fundo, com a
@@ -773,16 +1072,46 @@ export class Wildlife {
         'YXZ',
       ));
     } else if (animal.state === 'voar') {
-      animal.group.position.y = this.groundHeightAt(x, z) + animal.flyHeight;
-      const pitch = clamp((animal.flyHeight - 4) * -0.012, -0.12, 0.18);
+      const base = animal.species === 'borboleta'
+        ? Math.max(ground, 0)
+        : ground;
+      animal.group.position.y = base + animal.flyHeight
+        + (animal.species === 'borboleta'
+          ? Math.sin(this.elapsed * 2.7 + animal.phase) * 0.22
+          : 0);
+      const pitch = animal.species === 'borboleta'
+        ? Math.sin(animal.phase) * 0.12
+        : clamp((animal.flyHeight - 4) * -0.012, -0.12, 0.18);
       targetQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(
         pitch, animal.heading, animal.bank, 'YXZ',
       ));
+    } else if (water.state === 'nadar' || water.state === 'flutuar') {
+      // Corpo na linha d'água, nunca andando no fundo: quem nada
+      // bem flutua alto; quem nada mal fica baixo, debatendo-se,
+      // com a cabeça fora e o corpo inclinado pelo esforço.
+      const swim = SPECIES[animal.species].swim;
+      const floatY = swim === 'bom' ? -0.28
+        : swim === 'flutua' ? -0.34
+        : swim === 'ruim' ? -0.46 : -0.52;
+      animal.group.position.y = Math.max(ground, floatY)
+        + Math.sin(this.elapsed * 2.1 + animal.phase) * 0.035;
+      const struggle = swim === 'ruim' || swim === 'nao_nada' ? 1 : 0.35;
+      targetQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+        -0.08 * struggle + Math.sin(animal.phase) * 0.07 * struggle,
+        animal.heading,
+        Math.sin(animal.phase * 0.8) * 0.1 * struggle,
+        'YXZ',
+      ));
+      if (animal.state === 'morto') {
+        targetQ.multiply(new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(0, 0, 1.25),
+        ));
+      }
     } else {
-      animal.group.position.y = this.groundHeightAt(x, z);
+      animal.group.position.y = ground;
       const alignAmount = animal.state === 'morto' ? 0.9
-        : animal.species === 'porco' ? 0.82
-        : animal.species === 'gaivota' ? 0.8
+        : animal.species === 'porco' || animal.species === 'cabra' ? 0.82
+        : animal.species === 'gaivota' || animal.species === 'garca' ? 0.8
         : 0.95;
       targetQ = groundAlignQuaternion(x, z, alignAmount, animal.heading);
       if (animal.state === 'morto') {
@@ -795,7 +1124,6 @@ export class Wildlife {
     if (snap || dt <= 0) animal.group.quaternion.copy(targetQ);
     else animal.group.quaternion.slerp(targetQ, 1 - Math.exp(-dt * 7));
   }
-
 
   // --- Vida em grupo ---------------------------------------------------------
 
@@ -1092,7 +1420,8 @@ export class Wildlife {
         animal.gazeTimer -= dt;
         if (animal.gazeTimer <= 0) {
           const scan = animal.species === 'caranguejo' ? 0.9
-            : animal.species === 'peixe' ? 0.7 : 1.25;
+            : animal.species === 'peixe' || animal.species === 'borboleta' ? 0.7
+            : animal.species === 'lagarto' ? 1.5 : 1.25;
           animal.gazeTarget = animal.heading
             + (animal.rng() * 2 - 1) * scan;
           animal.gazeTimer = 0.7 + animal.rng() * 1.5;
@@ -1115,8 +1444,10 @@ export class Wildlife {
     // O olhar vira com taxa própria: cabeça rápida em gaivota,
     // lenta em tartaruga, e temperamento arisco vira antes.
     const gazeRate = (animal.species === 'tartaruga' ? 1.15
-      : animal.species === 'gaivota' ? 3.4
+      : animal.species === 'gaivota' || animal.species === 'garca' ? 3.4
       : animal.species === 'caranguejo' ? 2.2
+      : animal.species === 'borboleta' ? 4
+      : animal.species === 'lagarto' ? 3
       : animal.species === 'peixe' ? 2.8 : 2.35)
       * (0.72 + animal.temperament.reaction * 0.55)
       * (distracted ? 0.55 : 1);
@@ -1217,8 +1548,9 @@ export class Wildlife {
       const dx = pos.x - mate.group.position.x;
       const dz = pos.z - mate.group.position.z;
       const dist = Math.hypot(dx, dz);
-      const personal = animal.species === 'porco' ? 1.9
-        : animal.species === 'peixe' ? 0.85 : 1.25;
+      const personal = animal.species === 'porco' || animal.species === 'cabra' ? 1.9
+        : animal.species === 'peixe' || animal.species === 'borboleta' ? 0.85
+        : animal.species === 'lagarto' ? 1 : 1.25;
       if (dist > 0.01 && dist < personal) {
         const push = (1 - dist / personal) * 1.15;
         x += (dx / dist) * push;
@@ -1285,11 +1617,18 @@ export class Wildlife {
     for (const animal of this.animals) {
       const index = counters.get(animal.species) ?? 0;
       counters.set(animal.species, index + 1);
-      const flying = animal.species === 'gaivota' && index === 2;
+      const flying = (animal.species === 'gaivota' && index === 2)
+        || animal.species === 'borboleta';
       animal.state = flying ? 'voar' : 'pastar';
-      animal.flyHeight = flying ? 11 : 0;
+      animal.flyHeight = animal.species === 'gaivota' && index === 2 ? 11
+        : animal.species === 'borboleta' ? 1.15 : 0;
+      animal.swimStamina = 1;
+      animal.brushFactor = 1;
+      animal.brushEffort = 0;
       this.resetPerception(animal);
-      animal.timer = flying ? 20 : 2 + animal.rng() * 5;
+      animal.timer = animal.species === 'gaivota' && index === 2 ? 20
+        : animal.species === 'borboleta' ? 8 + animal.rng() * 6
+        : 2 + animal.rng() * 5;
       animal.hp = SPECIES[animal.species].hp;
       animal.wounded = false;
       animal.carcassParts = [];
@@ -1298,7 +1637,7 @@ export class Wildlife {
       animal.bank = 0;
       const point = spotsBySpecies.get(animal.species)?.[index];
       if (point) animal.group.position.set(point.x, 0, point.z);
-      if (flying) {
+      if (animal.species === 'gaivota' && index === 2) {
         animal.group.position.set(
           CONFIG.player.spawn.x - 18, 0, CONFIG.player.spawn.z - 38,
         );
@@ -1341,12 +1680,18 @@ export class Wildlife {
     animal.hp = SPECIES[animal.species].hp;
     animal.wounded = false;
     this.resetPerception(animal, true);
-    animal.state = 'pastar';
-    animal.timer = 2 + animal.rng() * 5;
+    animal.state = animal.species === 'borboleta' ? 'voar' : 'pastar';
+    animal.flyHeight = animal.species === 'borboleta' ? 1.15 : 0;
+    animal.swimStamina = 1;
+    animal.brushFactor = 1;
+    animal.brushEffort = 0;
+    animal.timer = animal.species === 'borboleta'
+      ? 8 + animal.rng() * 6 : 2 + animal.rng() * 5;
     animal.target = { ...point };
     animal.speed = 0;
     animal.bank = 0;
     animal.group.visible = true;
+    this.resolveObstacleCollision(animal);
     this.placeOnGround(animal);
   }
 
@@ -1364,17 +1709,21 @@ export class Wildlife {
     const gl = Math.hypot(gx, gz);
     if (gl > 0.01) {
       if (animal.species === 'caranguejo' || animal.species === 'tartaruga'
-        || animal.species === 'peixe') {
+        || animal.species === 'peixe' || animal.species === 'garca') {
         // Para a água / para o fundo: desce a altura do terreno.
         // No peixe isso é o que impede nadar para dentro da ilha
         // quando o jogador está do lado do mar.
         const weight = animal.species === 'peixe' ? 1.15 : 0.85;
         dx = dx * 0.45 + (-gx / gl) * weight;
         dz = dz * 0.45 + (-gz / gl) * weight;
-      } else if (animal.species === 'porco') {
-        // Para a mata: sobe para o interior, longe da praia.
-        dx = dx * 0.8 + (gx / gl) * 0.5;
-        dz = dz * 0.8 + (gz / gl) * 0.5;
+      } else if (animal.species === 'porco' || animal.species === 'cabra'
+        || animal.species === 'lagarto' || animal.species === 'borboleta') {
+        // Para a mata/encosta: sobe para o interior, longe da
+        // praia e da água — terrestre ruim de nado não foge
+        // para o mar se houver terra.
+        const weight = animal.species === 'cabra' ? 0.72 : 0.5;
+        dx = dx * 0.8 + (gx / gl) * weight;
+        dz = dz * 0.8 + (gz / gl) * weight;
       }
       const l2 = Math.hypot(dx, dz) || 1;
       dx /= l2;
@@ -1396,56 +1745,151 @@ export class Wildlife {
     dir: { x: number; z: number },
     speed: number,
     dt: number,
-  ): void {
-    if (dt <= 0) return;
+  ): number {
+    if (dt <= 0) return 0;
     const pos = animal.group.position;
-    const desired = Math.atan2(dir.x, dir.z);
+    const spec = SPECIES[animal.species];
     const flying = animal.state === 'voar';
-    const maxSlope = animal.species === 'porco' ? 0.62
+    const currentGround = this.groundHeightAt(pos.x, pos.z);
+    const currentWater = animalWaterState(animal.species, currentGround);
+    animal.waterState = flying ? 'voar' : currentWater.state;
+
+    // Quem nada mal/não nada e caiu na água procura a margem:
+    // sobe o gradiente do fundo em vez de usar o mar como atalho.
+    let desiredDir = dir;
+    if (!flying && (currentWater.state === 'nadar' || currentWater.state === 'flutuar')
+      && (spec.swim === 'ruim' || spec.swim === 'nao_nada')) {
+      const e = 2.2;
+      const gx = terrainHeight(pos.x + e, pos.z) - terrainHeight(pos.x - e, pos.z);
+      const gz = terrainHeight(pos.x, pos.z + e) - terrainHeight(pos.x, pos.z - e);
+      const gl = Math.hypot(gx, gz);
+      if (gl > 0.01) {
+        const shoreWeight = animal.state === 'fugir' ? 0.95 : 1.35;
+        const x = dir.x * 0.32 + (gx / gl) * shoreWeight;
+        const z = dir.z * 0.32 + (gz / gl) * shoreWeight;
+        const l = Math.hypot(x, z) || 1;
+        desiredDir = { x: x / l, z: z / l };
+      }
+    }
+    const desired = Math.atan2(desiredDir.x, desiredDir.z);
+    const maxSlope = animal.species === 'cabra' ? 0.78
+      : animal.species === 'lagarto' ? 0.8
+      : animal.species === 'porco' ? 0.62
       : animal.species === 'tartaruga' ? 0.48
-      : 0.55;
+      : 0.58;
     const validAt = (x: number, z: number): boolean => {
       if (flying) return true;
+      const h = terrainHeight(x, z);
       if (animal.species === 'peixe') {
         // Profundidade mínima dura, fugindo ou não: nunca sobre
         // areia/terra, nunca atravessando a costa.
-        const bottom = terrainHeight(x, z);
-        return bottom < -0.85 && bottom > -3.0;
+        return h < -0.85 && h > -3.0;
+      }
+      if (terrainSlope(x, z) > maxSlope && h > -0.2) return false;
+      const depth = Math.max(0, -h);
+      const inWater = currentWater.state === 'nadar'
+        || currentWater.state === 'flutuar' || currentWater.state === 'vadear';
+      if (inWater) {
+        // Já na água: pode sair para o raso/terra e nadar ao
+        // longo da margem, mas não mergulhar para o fundo sem
+        // limite — principalmente quem nada mal.
+        const maxDepth = spec.swim === 'bom' ? 2.6
+          : spec.swim === 'flutua' ? 2.2
+          : Math.max(currentWater.depth + 0.28, spec.wadeDepth + 0.55);
+        if (depth > maxDepth) return false;
+      } else if (depth > spec.wadeDepth + 0.08) {
+        // Em terra, entrar fundo só fugindo/assustado; andando
+        // normal o bicho contorna a margem. A pontuação abaixo
+        // ainda prefere terra firme quando há desvio.
+        if (animal.state !== 'fugir' && animal.state !== 'alerta') return false;
+        if (spec.swim === 'nao_nada' && depth > 0.75) return false;
+        if (spec.swim === 'ruim' && depth > 1.7) return false;
       }
       if (this.habitatOk(animal.species, x, z)) return true;
-      if (animal.state !== 'fugir') return false;
-      const h = terrainHeight(x, z);
-      const slope = terrainSlope(x, z);
-      if (slope > maxSlope) return false;
+      // Fora do habitat preferido ainda pode atravessar/fugir,
+      // dentro de limites físicos da espécie.
       if (animal.species === 'caranguejo') {
-        return h > -0.45 && h < 1.2 && coastMetrics(x, z).sandiness > 0.25;
+        return h > -0.75 && h < 1.35 && coastMetrics(x, z).sandiness > 0.18;
       }
       if (animal.species === 'tartaruga') {
-        return h > -0.35 && h < 2 && coastMetrics(x, z).sandiness > 0.3;
+        return h > -1.1 && h < 2.2 && coastMetrics(x, z).sandiness > 0.2;
       }
-      if (animal.species === 'porco') return h > 1.1 && h < 13.8;
-      return h > 0 && h < 3.2;
+      if (animal.species === 'gaivota' || animal.species === 'garca') {
+        return h > -1.4 && h < 3.6;
+      }
+      if (animal.species === 'lagarto') return h > -0.65 && h < 13.9;
+      return h > -1.7 && h < 14.2;
     };
 
-    const lookahead = clamp(speed * 0.5, 0.9, 2.6);
+    const bodyRadius = spec.bodyRadius * animal.scale;
+    const feetAt = (x: number, z: number) => animal.species === 'peixe'
+      ? pos.y - spec.bodyHeight * animal.scale
+      : flying
+        ? this.groundHeightAt(x, z) + animal.flyHeight
+          - (animal.species === 'borboleta' ? 0.22 : 0)
+        : this.groundHeightAt(x, z);
+    const pathClear = (x: number, z: number): boolean => !animalPathBlocked(
+      { x: pos.x, z: pos.z }, { x, z }, bodyRadius,
+      this.nearbyObstacles((pos.x + x) / 2, (pos.z + z) / 2, 4.2, animal.species),
+      feetAt(x, z), this.animalBodyHeight(animal),
+    );
+    const brushAt = (x: number, z: number): number => {
+      if (flying || animal.species === 'peixe') return 1;
+      const zoneFactor = animalBrushFactorAt(
+        this.nearbyBrush(x, z), x, z, this.groundHeightAt(x, z),
+      );
+      const sensitivity = animal.species === 'caranguejo' ? 0.55
+        : animal.species === 'lagarto' ? 0.5
+        : animal.species === 'tartaruga' ? 0.85
+        : animal.species === 'gaivota' || animal.species === 'garca' ? 0.8
+        : 1;
+      return 1 - (1 - zoneFactor) * sensitivity;
+    };
+
+    const lookahead = clamp(speed * 0.55, 1, 3);
     let bestHeading: number | null = null;
     let bestScore = -Infinity;
-    for (const offset of [0, 0.3, -0.3, 0.6, -0.6, 0.95, -0.95, 1.35, -1.35, 1.8, -1.8]) {
+    const offsets = [0, 0.28, -0.28, 0.55, -0.55, 0.85, -0.85,
+      1.2, -1.2, 1.6, -1.6, 2.1, -2.1];
+    for (const offset of offsets) {
       const heading = desired + offset;
       const sx = Math.sin(heading);
       const sz = Math.cos(heading);
-      const nearX = pos.x + sx * Math.min(lookahead, 1.1);
-      const nearZ = pos.z + sz * Math.min(lookahead, 1.1);
+      const nearX = pos.x + sx * Math.min(lookahead, 1.15);
+      const nearZ = pos.z + sz * Math.min(lookahead, 1.15);
       const farX = pos.x + sx * lookahead;
       const farZ = pos.z + sz * lookahead;
       if (!validAt(nearX, nearZ) || !validAt(farX, farZ)) continue;
-      let score = Math.cos(offset) * 2 - Math.abs(offset) * 0.12;
+      // Tronco, pedra média/grande/matacão e estrutura são
+      // sólidos: rumo que cruza o colisor nem entra na disputa.
+      if (!pathClear(nearX, nearZ) || !pathClear(farX, farZ)) continue;
+      let score = Math.cos(offset) * 2.2 - Math.abs(offset) * 0.14;
+      // Lado de desvio estável: contorna o obstáculo sem tremer
+      // alternando esquerda/direita a cada quadro.
+      if (Math.abs(offset) > 0.2) score += Math.sign(offset) === animal.avoidSide ? 0.08 : -0.03;
       if (animal.species === 'peixe') {
-        // Prefere água mais funda à frente: vira ao longo da
-        // margem antes de encostar nela.
         score += clamp(-terrainHeight(farX, farZ), 0, 2.4) * 0.45;
       } else if (!flying) {
-        score -= terrainSlope(farX, farZ) * 0.8;
+        score -= terrainSlope(farX, farZ) * 0.75;
+        if (!this.habitatOk(animal.species, farX, farZ)) score -= 0.35;
+        // Arbusto segura: fugindo, prefere contornar se o desvio
+        // for curto; sem desvio, atravessa devagar e com esforço.
+        const brush = brushAt(farX, farZ);
+        score -= (1 - brush) * (animal.state === 'fugir' ? 2.4 : 1.15);
+        const depth = Math.max(0, -terrainHeight(farX, farZ));
+        if (depth > spec.wadeDepth) {
+          const waterPenalty = spec.swim === 'bom' ? 0.25
+            : spec.swim === 'flutua' ? 0.7
+            : spec.swim === 'ruim' ? 2.6 : 4.2;
+          score -= waterPenalty * clamp(depth - spec.wadeDepth, 0, 1.6);
+          if (currentWater.state === 'nadar' || currentWater.state === 'flutuar') {
+            // Já nadando, raso à frente vale muito: é a saída.
+            score += clamp(currentWater.depth - depth, 0, 1.5) * 1.5;
+          }
+        }
+      } else if (animal.species === 'borboleta') {
+        // Borboleta fica sobre a flora/terra, sem cruzar o mar.
+        if (terrainHeight(farX, farZ) < 0.1) score -= 2.2;
       }
       if (score > bestScore) {
         bestScore = score;
@@ -1453,33 +1897,35 @@ export class Wildlife {
       }
     }
     if (bestHeading === null) {
-      // Sem rumo válido: freia e gira ao longo da curva de nível
-      // em vez de atravessar margem/encosta deslizando.
+      // Cercado por pedra/tronco/margem: freia, desliza para
+      // fora do colisor e gira para o lado de desvio dele.
+      this.resolveObstacleCollision(animal);
       animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 8));
-      animal.heading += dt * (animal.side >= 0 ? 1.6 : -1.6);
-      return;
+      animal.heading += dt * 1.7 * animal.avoidSide;
+      animal.brushFactor = brushAt(pos.x, pos.z);
+      animal.brushEffort = 1 - animal.brushFactor;
+      return 0;
+    }
+    if (Math.abs(this.angleDelta(desired, bestHeading)) > 0.45) {
+      animal.avoidSide = this.angleDelta(desired, bestHeading) >= 0 ? 1 : -1;
     }
 
     let targetFacing = bestHeading;
     if (animal.species === 'caranguejo') {
       const options = [bestHeading + Math.PI / 2, bestHeading - Math.PI / 2];
-      const angleDiff = (a: number, b: number) => {
-        let d = a - b;
-        while (d > Math.PI) d -= Math.PI * 2;
-        while (d < -Math.PI) d += Math.PI * 2;
-        return Math.abs(d);
-      };
-      targetFacing = angleDiff(options[0], animal.heading)
-        <= angleDiff(options[1], animal.heading) ? options[0] : options[1];
-      animal.side = targetFacing > bestHeading ? 1 : -1;
+      targetFacing = Math.abs(this.angleDelta(options[0], animal.heading))
+        <= Math.abs(this.angleDelta(options[1], animal.heading))
+        ? options[0] : options[1];
+      animal.side = this.angleDelta(bestHeading, targetFacing) >= 0 ? 1 : -1;
     }
-    let turn = targetFacing - animal.heading;
-    while (turn > Math.PI) turn -= Math.PI * 2;
-    while (turn < -Math.PI) turn += Math.PI * 2;
-    const turnRate = animal.species === 'tartaruga' ? 1.15
-      : animal.species === 'porco' ? 2.5
+    const turn = this.angleDelta(animal.heading, targetFacing);
+    const swimming = currentWater.state === 'nadar' || currentWater.state === 'flutuar';
+    const turnRate = (animal.species === 'tartaruga' ? 1.15
+      : animal.species === 'porco' || animal.species === 'cabra' ? 2.5
       : animal.species === 'peixe' ? 3.4
-      : 3.1;
+      : animal.species === 'borboleta' ? 4.2
+      : animal.species === 'lagarto' ? 3.6
+      : 3.1) * (swimming && spec.swim !== 'bom' ? 0.62 : 1);
     const appliedTurn = clamp(turn, -turnRate * dt, turnRate * dt);
     animal.heading += appliedTurn;
     animal.bank = lerp(
@@ -1488,32 +1934,74 @@ export class Wildlife {
       Math.min(1, dt * 4),
     );
 
+    // Velocidade real: alinhamento, arbusto e água mandam.
+    // Quem nada mal cansa; o fôlego volta em terra.
+    if (swimming && (spec.swim === 'ruim' || spec.swim === 'nao_nada')) {
+      animal.swimStamina = clamp(
+        animal.swimStamina - dt * (spec.swim === 'ruim' ? 0.055 : 0.09),
+        0, 1,
+      );
+    } else if (currentWater.state === 'terra') {
+      animal.swimStamina = clamp(animal.swimStamina + dt * 0.2, 0, 1);
+    }
+    const staminaFactor = swimming && (spec.swim === 'ruim' || spec.swim === 'nao_nada')
+      ? 0.5 + animal.swimStamina * 0.5
+      : 1;
+    animal.brushFactor = brushAt(pos.x, pos.z);
+    animal.brushEffort = lerp(
+      animal.brushEffort, 1 - animal.brushFactor, Math.min(1, dt * 6),
+    );
     const velocityHeading = animal.species === 'caranguejo'
       ? animal.heading - animal.side * Math.PI / 2
       : animal.heading;
     const alignment = Math.cos(velocityHeading - bestHeading);
-    const targetSpeed = speed * clamp(alignment, 0.2, 1);
+    const targetSpeed = speed * clamp(alignment, 0.18, 1)
+      * animal.brushFactor
+      * (flying ? 1 : currentWater.speedFactor)
+      * staminaFactor;
     animal.speed = lerp(animal.speed, targetSpeed, Math.min(1, dt * 5));
-    const distance = animal.speed * dt;
-    const nx = pos.x + Math.sin(velocityHeading) * distance;
-    const nz = pos.z + Math.cos(velocityHeading) * distance;
-    if (!validAt(nx, nz)) {
-      animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 8));
-      return;
+
+    // Avanço em subpassos varridos: nenhum quadro atravessa
+    // tronco/pedra, mesmo fugindo rápido. Se o rumo direto
+    // fechar, desliza ao redor do colisor.
+    const wanted = animal.speed * dt;
+    const steps = Math.max(1, Math.ceil(wanted / Math.max(0.08, bodyRadius * 0.45)));
+    let traveled = 0;
+    for (let step = 0; step < steps; step++) {
+      const stepDistance = wanted / steps;
+      let moved = false;
+      for (const slide of [0, 0.45, -0.45, 0.9, -0.9]) {
+        const heading = velocityHeading + slide * animal.avoidSide;
+        const nx = pos.x + Math.sin(heading) * stepDistance;
+        const nz = pos.z + Math.cos(heading) * stepDistance;
+        if (!validAt(nx, nz) || !pathClear(nx, nz)) continue;
+        pos.x = nx;
+        pos.z = nz;
+        traveled += stepDistance;
+        moved = true;
+        break;
+      }
+      if (!moved) {
+        animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 8));
+        break;
+      }
+      if (this.resolveObstacleCollision(animal)) {
+        // Encostou: o próximo rumo contorna pelo lado estável.
+        animal.speed *= 0.82;
+      }
     }
-    pos.x = nx;
-    pos.z = nz;
-    const fleeBlend = smoothstep(
-      SPECIES[animal.species].walkSpeed,
-      SPECIES[animal.species].fleeSpeed,
-      animal.speed,
-    );
+    const fleeBlend = smoothstep(spec.walkSpeed, spec.fleeSpeed, animal.speed);
     const stride = animal.species === 'porco' ? lerp(0.68, 1.08, fleeBlend)
+      : animal.species === 'cabra' ? lerp(0.62, 1.05, fleeBlend)
       : animal.species === 'tartaruga' ? 0.42
       : animal.species === 'caranguejo' ? 0.3
-      : animal.species === 'gaivota' ? (flying ? 2.5 : 0.34)
+      : animal.species === 'lagarto' ? lerp(0.34, 0.58, fleeBlend)
+      : animal.species === 'gaivota' || animal.species === 'garca'
+        ? (flying ? 2.5 : 0.4)
+      : animal.species === 'borboleta' ? 0.5
       : 0.58;
-    animal.phase += (distance / (stride * animal.scale)) * Math.PI * 2;
+    animal.phase += (traveled / (stride * animal.scale)) * Math.PI * 2;
+    return traveled;
   }
 
   update(
@@ -1531,6 +2019,13 @@ export class Wildlife {
     if (this.populationCheckT <= 0) {
       this.populationCheckT = 4;
       this.ensurePopulation(playerPos, camDir);
+    }
+    // Mesas colocadas e estruturas desmontadas mudam os
+    // colisores dinâmicos: grade refeita de tempos em tempos.
+    this.environmentRefreshT -= dt;
+    if (this.environmentRefreshT <= 0 && this.dynamicObstacles) {
+      this.environmentRefreshT = 2.5;
+      this.rebuildEnvironmentGrid();
     }
     for (const animal of this.animals) {
       const spec = SPECIES[animal.species];
@@ -1598,7 +2093,8 @@ export class Wildlife {
       // a silhueta do corpo/asa/cauda, sem pesar em draw calls.
       const detailVisible = distPlayer < 55;
       for (const [name, part] of Object.entries(animal.parts)) {
-        if (name.startsWith('leg') || name.startsWith('claw') || name.startsWith('fin')) {
+        if (name.startsWith('leg') || name.startsWith('claw') || name.startsWith('fin')
+          || name.startsWith('wingTip')) {
           part.visible = detailVisible;
         }
       }
@@ -1616,6 +2112,12 @@ export class Wildlife {
       // jogador na periferia do campo de visão; ouvido/alarme
       // é alerta genérico sem mirada. `fleeing` é compromisso
       // próprio do bicho, sem sincronia com o jogador.
+      // Rede de segurança: ninguém fica dentro de tronco,
+      // pedra ou copa — nem quem nasceu/reciclou encostado,
+      // nem ave descendo para pousar sobre um colisor.
+      if (this.resolveObstacleCollision(animal)) {
+        this.placeOnGround(animal, 0, true);
+      }
       const perception = this.updatePerception(
         animal, dt, playerPos, playerSpeed, distPlayer,
       );
@@ -1627,7 +2129,8 @@ export class Wildlife {
       const alerted = visualAlert
         || (!fleeing && animal.state !== 'voar' && perception.genericAlert);
 
-      if (animal.species === 'gaivota') {
+      if (animal.species === 'gaivota' || animal.species === 'garca'
+        || animal.species === 'borboleta') {
         if (animal.state !== 'voar' && fleeing) {
           animal.state = 'voar';
           animal.timer = 7 + animal.rng() * 6;
@@ -1639,12 +2142,36 @@ export class Wildlife {
           // Circula subindo, depois procura praia longe para pousar.
           // Sem susto (jogador longe), circula a costa devagar em
           // vez de fugir em linha reta até sumir no horizonte.
-          const circling = animal.timer > 3;
+          const circling = animal.species !== 'borboleta' && animal.timer > 3;
           const calm = !fleeing && !animal.identified;
           let moveDir = circling
             ? { x: dir.x * 0.4 - dir.z * 0.9, z: dir.z * 0.4 + dir.x * 0.9 }
             : dir;
-          if (calm && animal.timer > 14) {
+          if (animal.species === 'borboleta') {
+            // Voo baixo e errático sobre a flora: alvo muda de
+            // tempos em tempos, fugindo só acelera e sobe um fio.
+            if (animal.timer <= 0) {
+              const centroid = this.groupCentroid(animal);
+              const base = centroid ?? pos;
+              const a = animal.rng() * Math.PI * 2;
+              const r = 3 + animal.rng() * 8;
+              animal.target = {
+                x: base.x + Math.cos(a) * r,
+                z: base.z + Math.sin(a) * r,
+              };
+              animal.timer = 5 + animal.rng() * 6;
+            }
+            const dx = animal.target.x - pos.x;
+            const dz = animal.target.z - pos.z;
+            const l = Math.hypot(dx, dz) || 1;
+            const flutter = Math.sin(this.elapsed * 2.3 + animal.phase) * 0.55;
+            moveDir = {
+              x: dx / l - (dz / l) * flutter,
+              z: dz / l + (dx / l) * flutter,
+            };
+            const ml = Math.hypot(moveDir.x, moveDir.z) || 1;
+            moveDir = { x: moveDir.x / ml, z: moveDir.z / ml };
+          } else if (calm && animal.timer > 14) {
             // Voo inicial de sinal de vida: cruza a vista do
             // spawn em linha, longe e alto, antes de circular.
             moveDir = { x: Math.sin(animal.heading), z: Math.cos(animal.heading) };
@@ -1660,28 +2187,32 @@ export class Wildlife {
             const l = Math.hypot(moveDir.x, moveDir.z) || 1;
             moveDir = { x: moveDir.x / l, z: moveDir.z / l };
           }
-          const flySpeed = calm ? 4.6 : spec.fleeSpeed;
-          this.moveAnimal(
+          const flySpeed = animal.species === 'borboleta'
+            ? (fleeing ? spec.fleeSpeed : spec.walkSpeed)
+            : calm ? 4.6 : spec.fleeSpeed;
+          const traveled = this.moveAnimal(
             animal,
             this.socialDirection(animal, moveDir, calm ? 0.35 : 0),
             flySpeed, dt,
           );
           if (fleeing) {
-            animal.fleeDistance = Math.max(
-              0, animal.fleeDistance - flySpeed * dt,
-            );
+            animal.fleeDistance = Math.max(0, animal.fleeDistance - traveled);
           }
           // Não pousa perto do jogador: continua circulando alto
           // (vida no céu) e só desce com a praia livre.
-          const targetH = circling
-            ? 8.5 + Math.sin(this.elapsed * 0.7 + animal.phase) * 2 : 0;
+          const targetH = animal.species === 'borboleta'
+            ? (fleeing ? 2 : 1.15)
+              + Math.sin(this.elapsed * 1.9 + animal.phase) * 0.35
+            : circling
+              ? 8.5 + Math.sin(this.elapsed * 0.7 + animal.phase) * 2 : 0;
           animal.flyHeight = lerp(animal.flyHeight, targetH, Math.min(1, dt * 0.9));
-          if (animal.timer <= 0 && animal.flyHeight < 0.6
-            && this.habitatOk('gaivota', pos.x, pos.z) && distPlayer > 18) {
+          if (animal.species !== 'borboleta' && animal.timer <= 0
+            && animal.flyHeight < 0.6
+            && this.habitatOk(animal.species, pos.x, pos.z) && distPlayer > 18) {
             animal.state = 'pastar';
             animal.flyHeight = 0;
             animal.timer = 3 + animal.rng() * 5;
-          } else if (animal.timer <= -6) {
+          } else if (animal.species !== 'borboleta' && animal.timer <= -6) {
             if (distPlayer < 85) {
               animal.timer = 9 + animal.rng() * 5;
             } else {
@@ -1689,22 +2220,68 @@ export class Wildlife {
               continue;
             }
           }
+          // Descer não pode enfiar a ave na copa/pedra: resolve
+          // na nova altura antes de assentar o corpo.
+          this.resolveObstacleCollision(animal);
           this.placeOnGround(animal, dt);
           this.animateAnimal(animal, dt, animal.speed);
           continue;
         }
       }
 
+      const waterNow = animalWaterState(
+        animal.species, this.groundHeightAt(pos.x, pos.z),
+      );
+      if (!fleeing && animal.species !== 'peixe'
+        && (waterNow.state === 'nadar' || waterNow.state === 'flutuar')) {
+        // Caiu na água: nada/flutua procurando a margem, sem
+        // andar no fundo. Quem sabe nadar sai com calma; quem
+        // nada mal debate-se e cansa até encostar no raso.
+        animal.state = 'nadar';
+        const e = 2.2;
+        const gx = terrainHeight(pos.x + e, pos.z) - terrainHeight(pos.x - e, pos.z);
+        const gz = terrainHeight(pos.x, pos.z + e) - terrainHeight(pos.x, pos.z - e);
+        const gl = Math.hypot(gx, gz) || 1;
+        const centroid = this.groupCentroid(animal);
+        let dir = { x: gx / gl, z: gz / gl };
+        if (centroid && spec.swim === 'bom') {
+          const dx = centroid.x - pos.x;
+          const dz = centroid.z - pos.z;
+          const l = Math.hypot(dx, dz) || 1;
+          dir = {
+            x: dir.x * 0.55 + (dx / l) * 0.45,
+            z: dir.z * 0.55 + (dz / l) * 0.45,
+          };
+          const dl = Math.hypot(dir.x, dir.z) || 1;
+          dir = { x: dir.x / dl, z: dir.z / dl };
+        }
+        const swimSpeed = spec.swim === 'bom' ? spec.walkSpeed * 1.5
+          : spec.swim === 'flutua' ? spec.walkSpeed
+          : spec.fleeSpeed * 0.72;
+        this.moveAnimal(animal, dir, swimSpeed, dt);
+        this.placeOnGround(animal, dt);
+        this.animateAnimal(animal, dt, animal.speed);
+        continue;
+      }
+      if (animal.state === 'nadar') {
+        animal.state = 'pastar';
+        animal.timer = Math.max(animal.timer, 2.5);
+      }
+
       if (fleeing) {
-        animal.state = 'fugir';
+        animal.state = waterNow.state === 'nadar' || waterNow.state === 'flutuar'
+          ? 'nadar' : 'fugir';
         const dir = this.fleeDirection(animal, playerPos);
         const speed = spec.fleeSpeed * (animal.wounded ? 1.12 : 1);
         // Fugindo junto, sem colar um no outro. A distância
-        // percorrida consome o compromisso da fuga dele.
-        this.moveAnimal(animal, this.socialDirection(animal, dir, 0.18), speed, dt);
-        animal.fleeDistance = Math.max(0, animal.fleeDistance - speed * dt);
+        // realmente percorrida (arbusto/água/obstáculo seguram)
+        // consome o compromisso da fuga dele.
+        const traveled = this.moveAnimal(
+          animal, this.socialDirection(animal, dir, 0.18), speed, dt,
+        );
+        animal.fleeDistance = Math.max(0, animal.fleeDistance - traveled);
         this.placeOnGround(animal, dt);
-        this.animateAnimal(animal, dt, speed);
+        this.animateAnimal(animal, dt, animal.speed);
         continue;
       }
 
@@ -1840,6 +2417,9 @@ export class Wildlife {
     );
     const alert = animal.state === 'morto' ? 0 : animal.alertPose;
     const distracted = animal.distractedT > 0 && alert < 0.35;
+    const effort = animal.brushEffort;
+    const swimming = animal.waterState === 'nadar'
+      || animal.waterState === 'flutuar';
     const legSwing = (name: string, offset: number, amplitude: number) => {
       const leg = p[name];
       if (!leg) return;
@@ -1851,7 +2431,7 @@ export class Wildlife {
     };
 
     if (animal.species === 'porco') {
-      const amp = lerp(0.48, 0.72, fleeBlend);
+      const amp = lerp(0.48, 0.72, fleeBlend) * (1 + effort * 0.35 + (swimming ? 0.45 : 0));
       // Andar: sequência lateral. Trote: pares diagonais.
       const walkOffsets = { legFL: 0, legBR: Math.PI / 2, legFR: Math.PI, legBL: Math.PI * 1.5 };
       const trotOffsets = { legFL: 0, legBR: 0, legFR: Math.PI, legBL: Math.PI };
@@ -1864,7 +2444,8 @@ export class Wildlife {
           : Math.sin(this.elapsed * 1.5 + phase) * 0.008;
         p.body.rotation.z = moving ? Math.sin(phase) * lerp(0.045, 0.015, fleeBlend) : 0;
         p.body.rotation.x = (moving ? Math.sin(phase * 2) * 0.025 * fleeBlend : 0)
-          - alert * 0.045;
+          - alert * 0.045 + effort * 0.12
+          + (swimming ? Math.sin(phase) * 0.06 : 0);
         p.body.scale.set(1 + alert * 0.025, 1 - alert * 0.035, 1);
       }
       if (p.head) {
@@ -1882,7 +2463,7 @@ export class Wildlife {
       }
       if (p.tail) p.tail.rotation.y = Math.sin(this.elapsed * 3.2 + phase) * (moving ? 0.45 : 0.25);
     } else if (animal.species === 'tartaruga') {
-      const amp = lerp(0.34, 0.48, fleeBlend);
+      const amp = lerp(0.34, 0.48, fleeBlend) * (1 + effort * 0.3 + (swimming ? 0.5 : 0));
       legSwing('legFL', 0, amp);
       legSwing('legBR', 0.25, amp);
       legSwing('legFR', Math.PI, amp);
@@ -1909,7 +2490,7 @@ export class Wildlife {
           const leg = p[`${sideName}${i}`];
           if (!leg) continue;
           const offset = i * (Math.PI * 2 / 3) + (sideName === 'legR' ? Math.PI / 3 : 0);
-          leg.rotation.y = moving ? Math.sin(phase + offset) * 0.22 : 0;
+          leg.rotation.y = moving ? Math.sin(phase + offset) * (0.22 + effort * 0.16 + (swimming ? 0.18 : 0)) : 0;
           leg.rotation.z = moving ? Math.max(0, Math.cos(phase + offset)) * 0.12 : 0;
         }
       }
@@ -1927,9 +2508,9 @@ export class Wildlife {
           + (moving ? Math.sin(phase * 0.5) * 0.04 : 0);
         p.body.rotation.x = -alert * 0.12;
       }
-    } else if (animal.species === 'gaivota') {
-      legSwing('legL', 0, 0.62);
-      legSwing('legR', Math.PI, 0.62);
+    } else if (animal.species === 'gaivota' || animal.species === 'garca') {
+      legSwing('legL', 0, animal.species === 'garca' ? 0.5 : 0.62);
+      legSwing('legR', Math.PI, animal.species === 'garca' ? 0.5 : 0.62);
       if (p.body) {
         p.body.position.y = moving && animal.state !== 'voar'
           ? Math.abs(Math.sin(phase)) * 0.03
@@ -1946,9 +2527,12 @@ export class Wildlife {
         p.head.rotation.y = gazeOffset * (animal.state === 'voar' ? 0.35 : 1);
         p.head.rotation.x = peck - alert * 0.1
           + (moving && animal.state !== 'voar' ? Math.sin(phase) * 0.1 : 0);
-        p.head.position.z = 0.34 + alert * 0.03
+        const headBaseZ = animal.species === 'garca' ? 0.3 : 0.34;
+        const headBaseY = animal.species === 'garca' ? 0.86 : 0.52;
+        p.head.position.z = headBaseZ + alert * 0.03
           + (moving && animal.state !== 'voar' ? Math.sin(phase) * 0.045 : peck * 0.05);
-        p.head.position.y = 0.52 - peck * 0.12 + alert * 0.045;
+        p.head.position.y = headBaseY - peck * (animal.species === 'garca' ? 0.34 : 0.12)
+          + alert * 0.045;
       }
       if (p.wingL && p.wingR) {
         if (animal.state === 'voar') {
@@ -1973,6 +2557,68 @@ export class Wildlife {
           if (p.wingTipL) p.wingTipL.rotation.z = lerp(p.wingTipL.rotation.z, 0.35, fold);
           if (p.wingTipR) p.wingTipR.rotation.z = lerp(p.wingTipR.rotation.z, -0.35, fold);
         }
+      }
+    } else if (animal.species === 'lagarto') {
+      const amp = lerp(0.55, 0.8, fleeBlend) * (1 + effort * 0.35 + (swimming ? 0.5 : 0));
+      legSwing('legFL', 0, amp);
+      legSwing('legBR', 0.35, amp);
+      legSwing('legFR', Math.PI, amp);
+      legSwing('legBL', Math.PI + 0.35, amp);
+      if (p.body) {
+        p.body.position.y = moving ? Math.abs(Math.sin(phase)) * 0.02 : 0;
+        p.body.rotation.y = moving ? Math.sin(phase) * 0.16 : gazeOffset * 0.25;
+        p.body.rotation.z = moving ? Math.sin(phase) * 0.06 : 0;
+        p.body.rotation.x = effort * 0.14 - alert * 0.08;
+      }
+      if (p.head) {
+        p.head.rotation.y = gazeOffset * 0.95;
+        p.head.rotation.x = (animal.state === 'pastar' && distracted
+          ? Math.max(0, Math.sin(this.elapsed * 1.3 + phase)) * 0.22 : 0)
+          - alert * 0.16;
+        p.head.position.y = 0.2 + alert * 0.07;
+        p.head.position.z = 0.48 + alert * 0.05;
+      }
+      if (p.tail) {
+        p.tail.rotation.y = moving
+          ? Math.sin(phase - 0.9) * (0.5 + fleeBlend * 0.25)
+          : Math.sin(this.elapsed * 1.1 + phase) * 0.14;
+      }
+    } else if (animal.species === 'cabra') {
+      const amp = lerp(0.5, 0.78, fleeBlend) * (1 + effort * 0.35 + (swimming ? 0.45 : 0));
+      const walkOffsets = { legFL: 0, legBR: Math.PI / 2, legFR: Math.PI, legBL: Math.PI * 1.5 };
+      const trotOffsets = { legFL: 0, legBR: 0, legFR: Math.PI, legBL: Math.PI };
+      for (const name of Object.keys(walkOffsets) as Array<keyof typeof walkOffsets>) {
+        legSwing(name, lerp(walkOffsets[name], trotOffsets[name], fleeBlend), amp);
+      }
+      if (p.body) {
+        p.body.position.y = moving
+          ? Math.abs(Math.sin(phase + fleeBlend * Math.PI / 2)) * lerp(0.025, 0.07, fleeBlend)
+          : Math.sin(this.elapsed * 1.4 + phase) * 0.008;
+        p.body.rotation.z = moving ? Math.sin(phase) * lerp(0.04, 0.015, fleeBlend) : 0;
+        p.body.rotation.x = effort * 0.13 - alert * 0.05
+          + (swimming ? Math.sin(phase) * 0.06 : 0);
+      }
+      if (p.head) {
+        const graze = animal.state === 'pastar' && distracted
+          ? Math.max(0, Math.sin(this.elapsed * 0.8 + phase)) * 0.62
+          : animal.state === 'pastar' && alert < 0.25
+            ? Math.max(0, Math.sin(this.elapsed * 0.8 + phase)) * 0.3
+            : 0;
+        p.head.rotation.y = gazeOffset * (1 - fleeBlend * 0.6);
+        p.head.rotation.x = graze - alert * 0.12
+          + (moving ? Math.sin(phase + 0.6) * lerp(0.06, 0.12, fleeBlend) : 0);
+        p.head.position.y = 1.02 - graze * 0.42 + alert * 0.06;
+        p.head.position.z = 0.58 + graze * 0.16 + alert * 0.02;
+      }
+      if (p.tail) p.tail.rotation.y = Math.sin(this.elapsed * 3.6 + phase) * (moving ? 0.5 : 0.3);
+    } else if (animal.species === 'borboleta') {
+      const flap = Math.sin(phase * 3.2) * 0.95;
+      if (p.wingL) p.wingL.rotation.z = flap;
+      if (p.wingR) p.wingR.rotation.z = -flap;
+      if (p.body) {
+        p.body.rotation.y = gazeOffset * 0.3 + Math.sin(phase * 0.7) * 0.12;
+        p.body.rotation.x = Math.sin(phase * 1.6) * 0.12 - alert * 0.08;
+        p.body.position.y = Math.sin(phase * 3.2) * 0.025;
       }
     } else if (animal.species === 'peixe') {
       if (p.body) {
@@ -2010,6 +2656,7 @@ export class Wildlife {
     for (const animal of this.animals) {
       if (animal.state === 'morto' || animal.state === 'sumido') continue;
       const spec = SPECIES[animal.species];
+      if (!spec.huntable) continue; // borboleta é decorativa
       const pos = animal.group.position.clone();
       pos.y += spec.bodyHeight * animal.scale;
       tmpVec.copy(pos).sub(playerPos);
@@ -2295,6 +2942,7 @@ export class Wildlife {
     suspicion: number; threshold: number; reaction: number;
     identified: boolean; distracted: boolean; alertPose: number;
     heading: number; gazeHeading: number;
+    waterState: AnimalWaterState; brushFactor: number; swimStamina: number;
   }> {
     return this.animals.map((a) => ({
       species: a.species,
@@ -2313,6 +2961,9 @@ export class Wildlife {
       alertPose: a.alertPose,
       heading: a.heading,
       gazeHeading: a.gazeHeading,
+      waterState: a.waterState,
+      brushFactor: a.brushFactor,
+      swimStamina: a.swimStamina,
     }));
   }
 
@@ -2323,7 +2974,8 @@ export class Wildlife {
     if (!animal) return;
     animal.group.position.set(x, 0, z);
     animal.heading = heading;
-    animal.state = dead ? 'morto' : 'pastar';
+    animal.state = dead ? 'morto' : species === 'borboleta' ? 'voar' : 'pastar';
+    animal.flyHeight = species === 'borboleta' && !dead ? 1.15 : 0;
     if (dead) {
       animal.carcassParts = [...SPECIES[species].yields];
       animal.expiresAt = Date.now() + 600_000;

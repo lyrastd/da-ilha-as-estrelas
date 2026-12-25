@@ -74,6 +74,14 @@ const PATHS: Record<string, string> = {
     '<ellipse cx="30" cy="34" rx="19" ry="13" fill="#7a5a44"/><circle cx="49" cy="30" r="9" fill="#8a6a50"/><ellipse cx="56" cy="33" rx="4" ry="5" fill="#c49a8a"/><path d="M44 22 L40 13 L50 17 Z" fill="#6e4c36"/><path d="M18 46 L17 57 M38 46 L39 57" stroke="#6e4c36" stroke-width="6"/><circle cx="51" cy="28" r="1.8" fill="#2e2018"/>',
   peixe:
     '<path d="M8 32 C20 16 40 14 52 32 C40 50 20 48 8 32 Z" fill="#5aa7c9"/><path d="M10 32 L2 20 L4 44 Z" fill="#3d84a8"/><path d="M30 20 C34 28 34 36 30 44" stroke="#8fc6de" stroke-width="3.4" fill="none"/><circle cx="44" cy="28" r="2.6" fill="#17384a"/>',
+  lagarto:
+    '<path d="M8 48 C20 34 34 28 48 30 L58 24 L52 38 C40 46 24 52 12 56 Z" fill="#7fa34a"/><path d="M12 52 C6 58 2 60 0 62 L14 58" fill="#64863a"/><circle cx="50" cy="30" r="2.4" fill="#2e3d1a"/><path d="M24 42 L18 54 M40 40 L38 54" stroke="#64863a" stroke-width="5"/><path d="M20 38 q8 -5 16 -3" stroke="#d8c95e" stroke-width="3.4" fill="none"/>',
+  cabra:
+    '<ellipse cx="29" cy="35" rx="18" ry="12" fill="#d8cbb8"/><circle cx="49" cy="28" r="8" fill="#e6dccb"/><path d="M45 21 C40 10 31 8 27 13 M52 21 C50 10 42 6 37 10" stroke="#8a7a68" stroke-width="4" fill="none"/><path d="M53 34 l3 8 l-7 -2 Z" fill="#b89a78"/><path d="M18 46 L17 58 M38 46 L39 58" stroke="#cbb99e" stroke-width="6"/><circle cx="51" cy="26" r="1.8" fill="#33261a"/>',
+  garca:
+    '<ellipse cx="28" cy="38" rx="17" ry="10" fill="#e8edf0"/><path d="M40 34 C48 28 44 18 50 12" stroke="#e8edf0" stroke-width="7" fill="none"/><circle cx="51" cy="11" r="5" fill="#f7fafc"/><path d="M55 11 L64 14 L55 16 Z" fill="#e8b83d"/><path d="M24 47 L23 60 M34 47 L35 60" stroke="#5d6a72" stroke-width="3.4"/><path d="M14 34 C22 28 34 28 42 34" stroke="#a9bfcc" stroke-width="4" fill="none"/>',
+  borboleta:
+    '<ellipse cx="18" cy="24" rx="14" ry="10" fill="#e87aa8" transform="rotate(-28 18 24)"/><ellipse cx="46" cy="24" rx="14" ry="10" fill="#e87aa8" transform="rotate(28 46 24)"/><ellipse cx="20" cy="43" rx="11" ry="9" fill="#9a6ad8" transform="rotate(24 20 43)"/><ellipse cx="44" cy="43" rx="11" ry="9" fill="#9a6ad8" transform="rotate(-24 44 43)"/><path d="M32 14 L32 52" stroke="#3d2c4a" stroke-width="6"/><path d="M32 14 C27 6 21 4 17 6 M32 14 C37 6 43 4 47 6" stroke="#3d2c4a" stroke-width="3" fill="none"/><circle cx="18" cy="23" r="3" fill="#f4e6f8"/><circle cx="46" cy="23" r="3" fill="#f4e6f8"/>',
 
   // --- Ferramentas -----------------------------------------------------
   machado:

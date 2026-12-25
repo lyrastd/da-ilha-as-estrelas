@@ -14,7 +14,12 @@
 import type { ItemId, ToolKind } from './items';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 
-export type Species = 'caranguejo' | 'gaivota' | 'tartaruga' | 'porco' | 'peixe';
+export type Species =
+  | 'caranguejo' | 'gaivota' | 'tartaruga' | 'porco' | 'peixe'
+  | 'lagarto' | 'cabra' | 'garca' | 'borboleta';
+
+/** Como a espécie se vira na água: só nada quem sabe nadar. */
+export type SwimKind = 'aquatico' | 'bom' | 'flutua' | 'ruim' | 'nao_nada' | 'voa';
 
 export interface SpeciesSpec {
   label: string;
@@ -49,48 +54,90 @@ export interface SpeciesSpec {
   alarmRadius: number;
   /** Partes da carcaça, uma coleta por parte (fonte ≠ rendimento). */
   yields: ItemId[];
+  /** Relação com a água (nadar/flutuar/passar dificuldade). */
+  swim: SwimKind;
+  /** Profundidade confortável vadeando antes de precisar nadar (m). */
+  wadeDepth: number;
+  /** Caçável rende carcaça; decorativa só vive na ilha. */
+  huntable: boolean;
 }
 
 export const SPECIES: Record<Species, SpeciesSpec> = {
   caranguejo: {
-    label: 'Caranguejo', plural: 'Caranguejos', count: 7, hp: 2,
+    label: 'Caranguejo', plural: 'Caranguejos', count: 5, hp: 2,
     walkSpeed: 0.55, fleeSpeed: 2.8, visionRange: 10,
     visionHalfAngle: 2.25, hearingRange: 7, distractionChance: 0.46,
     bodyRadius: 0.34, bodyHeight: 0.16, trappable: true,
-    groupSizes: [3, 2, 2], groupRadius: 3.2, alarmRadius: 12,
-    yields: ['carne_crua'],
+    groupSizes: [3, 2], groupRadius: 3.2, alarmRadius: 12,
+    yields: ['carne_crua'], swim: 'bom', wadeDepth: 0.65, huntable: true,
   },
   gaivota: {
-    label: 'Gaivota', plural: 'Gaivotas', count: 6, hp: 2,
+    label: 'Gaivota', plural: 'Gaivotas', count: 4, hp: 2,
     walkSpeed: 0.8, fleeSpeed: 7.8, visionRange: 24,
     visionHalfAngle: 1.28, hearingRange: 12, distractionChance: 0.2,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
-    groupSizes: [3, 3], groupRadius: 4.5, alarmRadius: 20,
-    yields: ['carne_crua', 'pena', 'pena', 'osso'],
+    groupSizes: [2, 2], groupRadius: 4.5, alarmRadius: 20,
+    yields: ['carne_crua', 'pena', 'pena', 'osso'], swim: 'flutua', wadeDepth: 0.35, huntable: true,
   },
   tartaruga: {
-    label: 'Tartaruga', plural: 'Tartarugas', count: 3, hp: 6,
+    label: 'Tartaruga', plural: 'Tartarugas', count: 2, hp: 6,
     walkSpeed: 0.35, fleeSpeed: 1, visionRange: 9,
     visionHalfAngle: 1.18, hearingRange: 5, distractionChance: 0.3,
     bodyRadius: 0.55, bodyHeight: 0.3, trappable: true,
-    groupSizes: [1, 1, 1], groupRadius: 0, alarmRadius: 0,
-    yields: ['carne_crua', 'carne_crua', 'couro', 'osso'],
+    groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
+    yields: ['carne_crua', 'carne_crua', 'couro', 'osso'], swim: 'bom', wadeDepth: 0.8, huntable: true,
   },
   porco: {
-    label: 'Porco do mato', plural: 'Porcos do mato', count: 6, hp: 9,
+    label: 'Porco do mato', plural: 'Porcos do mato', count: 5, hp: 9,
     walkSpeed: 1.1, fleeSpeed: 5.9, visionRange: 26,
     visionHalfAngle: 1.06, hearingRange: 16, distractionChance: 0.42,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
-    groupSizes: [3, 3], groupRadius: 5.5, alarmRadius: 18,
+    groupSizes: [3, 2], groupRadius: 5.5, alarmRadius: 18,
     yields: ['carne_crua', 'carne_crua', 'carne_crua', 'couro', 'couro', 'osso', 'osso'],
+    swim: 'ruim', wadeDepth: 0.32, huntable: true,
   },
   peixe: {
-    label: 'Peixe', plural: 'Peixes', count: 9, hp: 1.5,
+    label: 'Peixe', plural: 'Peixes', count: 6, hp: 1.5,
     walkSpeed: 1.2, fleeSpeed: 4.5, visionRange: 10,
     visionHalfAngle: 2.35, hearingRange: 6, distractionChance: 0.26,
     bodyRadius: 0.22, bodyHeight: 0, trappable: false,
-    groupSizes: [3, 3, 3], groupRadius: 2.6, alarmRadius: 10,
-    yields: ['carne_crua', 'osso'],
+    groupSizes: [3, 3], groupRadius: 2.6, alarmRadius: 10,
+    yields: ['carne_crua', 'osso'], swim: 'aquatico', wadeDepth: 99, huntable: true,
+  },
+  lagarto: {
+    label: 'Lagarto', plural: 'Lagartos', count: 2, hp: 2.5,
+    walkSpeed: 0.75, fleeSpeed: 4.2, visionRange: 15,
+    visionHalfAngle: 1.85, hearingRange: 8, distractionChance: 0.38,
+    bodyRadius: 0.3, bodyHeight: 0.18, trappable: true,
+    groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
+    yields: ['carne_crua', 'couro'], swim: 'nao_nada', wadeDepth: 0.1,
+    huntable: true,
+  },
+  cabra: {
+    label: 'Cabra', plural: 'Cabras', count: 3, hp: 7,
+    walkSpeed: 1.15, fleeSpeed: 6.4, visionRange: 28,
+    visionHalfAngle: 1.22, hearingRange: 15, distractionChance: 0.34,
+    bodyRadius: 0.52, bodyHeight: 0.62, trappable: false,
+    groupSizes: [3], groupRadius: 5, alarmRadius: 19,
+    yields: ['carne_crua', 'carne_crua', 'carne_crua', 'couro', 'couro', 'osso'],
+    swim: 'ruim', wadeDepth: 0.3, huntable: true,
+  },
+  garca: {
+    label: 'Garça', plural: 'Garças', count: 2, hp: 2.5,
+    walkSpeed: 0.65, fleeSpeed: 8.4, visionRange: 27,
+    visionHalfAngle: 1.34, hearingRange: 12, distractionChance: 0.24,
+    bodyRadius: 0.34, bodyHeight: 0.72, trappable: false,
+    groupSizes: [2], groupRadius: 4.2, alarmRadius: 20,
+    yields: ['carne_crua', 'pena', 'pena', 'osso'],
+    swim: 'flutua', wadeDepth: 0.55, huntable: true,
+  },
+  borboleta: {
+    label: 'Borboleta', plural: 'Borboletas', count: 2, hp: 0.5,
+    walkSpeed: 1.25, fleeSpeed: 2.6, visionRange: 7,
+    visionHalfAngle: 2.5, hearingRange: 3, distractionChance: 0.55,
+    bodyRadius: 0.14, bodyHeight: 0.1, trappable: false,
+    groupSizes: [2], groupRadius: 3.2, alarmRadius: 6,
+    yields: [], swim: 'voa', wadeDepth: 0, huntable: false,
   },
 };
 
@@ -285,6 +332,10 @@ export function fleeCommitment(
     tartaruga: [2.5, 5.5],
     porco: [17, 31],
     peixe: [8, 16],
+    lagarto: [6, 13],
+    cabra: [19, 34],
+    garca: [28, 48],
+    borboleta: [4, 9],
   };
   const [min, max] = base[species];
   const distance = lerp(min, max, clamp(
@@ -344,6 +395,10 @@ export function habitatOk(
     // a pelo menos 0,85 m abaixo da superfície, nunca sobre
     // areia/terra nem na lâmina da margem.
     case 'peixe': return height < -0.85 && height > -3.0;
+    case 'lagarto': return height > 0.15 && height < 13.5 && slope < 0.78;
+    case 'cabra': return height > 1.8 && height < 13.8 && slope < 0.72;
+    case 'garca': return height > -0.35 && height < 2.4 && slope < 0.48;
+    case 'borboleta': return height > 0.8 && height < 13.5 && slope < 0.62;
   }
 }
 
@@ -369,7 +424,7 @@ export function animalGroupId(species: Species, index: number): number {
  * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 4;
+export const ANIMAL_POPULATION_VERSION = 5;
 
 /**
  * Saúde da população: viva o bastante e com algum bicho na
@@ -395,14 +450,16 @@ export function populationHealth(
 
 /** Distância mínima do spawn: sem presa fácil na vista inicial. */
 const SPAWN_MIN_DIST: Record<Species, number> = {
-  // Peixe no raso é só sinal de vida (na água, longe da mão);
-  // o resto nasce longe o bastante para ter que procurar.
+  // Peixe no raso e borboleta são só sinal de vida; o resto
+  // nasce longe o bastante para ter que procurar.
   caranguejo: 30, gaivota: 34, tartaruga: 32, porco: 30, peixe: 19,
+  lagarto: 28, cabra: 34, garca: 32, borboleta: 22,
 };
 
 /** Afastamento mínimo entre centros de grupo da mesma espécie. */
 const GROUP_SEPARATION: Record<Species, number> = {
   caranguejo: 30, gaivota: 38, tartaruga: 36, porco: 36, peixe: 30,
+  lagarto: 34, cabra: 40, garca: 38, borboleta: 34,
 };
 
 /**
@@ -451,6 +508,10 @@ export function initialAnimalSpots(
     gaivota: [46, 96],
     tartaruga: [46, 96],
     peixe: [58, 106],
+    lagarto: [30, 92],
+    cabra: [16, 66],
+    garca: [46, 98],
+    borboleta: [18, 72],
   };
   const memberSpread: Record<Species, [number, number]> = {
     porco: [2.2, 4.8],
@@ -458,6 +519,10 @@ export function initialAnimalSpots(
     gaivota: [1.6, 3.6],
     tartaruga: [0, 0],
     peixe: [0.9, 2.2],
+    lagarto: [0, 0],
+    cabra: [2, 4.4],
+    garca: [1.8, 3.8],
+    borboleta: [0.8, 2.2],
   };
 
   groups.forEach((groupSize, groupIndex) => {
@@ -487,7 +552,7 @@ export function initialAnimalSpots(
         if (nearSpawnSchool && distSpawn(x, z) > 34) continue;
         if (centers.some((c) => Math.hypot(c.x - x, c.z - z) < minSeparation)) continue;
         // Porco prefere mata baixa/média, não o topo do platô.
-        if (species === 'porco' && heightAt(x, z) > 10.5 && rng() < 0.75) continue;
+        if ((species === 'porco' || species === 'cabra') && heightAt(x, z) > 11.5 && rng() < 0.65) continue;
         const score = Math.abs(angle - sectorCenter)
           + (nearSpawnSchool ? Math.abs(distSpawn(x, z) - 26) * 0.06 : 0)
           + centers.reduce(
@@ -556,6 +621,164 @@ export function initialAnimalSpots(
     }
   });
   return spots;
+}
+
+// --- Colisão, arbusto e água ----------------------------------------------
+
+/** Colisor circular do mundo (tronco, pedra, estrutura, copa). */
+export interface AnimalObstacle {
+  x: number;
+  z: number;
+  radius: number;
+  /** Só bloqueia abaixo desta altura (topo da pedra/plataforma). */
+  topY?: number;
+  /** Esfera (copa): centro e raio vertical. */
+  centerY?: number;
+  verticalRadius?: number;
+}
+
+/** Raio XZ efetivo do obstáculo para o corpo do animal. */
+export function animalObstacleRadius(
+  obstacle: AnimalObstacle,
+  feetY: number,
+  bodyHeight: number,
+): number {
+  if (obstacle.radius <= 0) return 0;
+  if (obstacle.topY !== undefined && feetY >= obstacle.topY - 0.08) return 0;
+  if (obstacle.centerY === undefined || obstacle.verticalRadius === undefined) {
+    return obstacle.radius;
+  }
+  const nearestY = clamp(obstacle.centerY, feetY, feetY + bodyHeight);
+  const dy = nearestY - obstacle.centerY;
+  const vr = obstacle.verticalRadius;
+  if (Math.abs(dy) >= vr) return 0;
+  return obstacle.radius * Math.sqrt(1 - (dy / vr) * (dy / vr));
+}
+
+/**
+ * O segmento de movimento cruza algum obstáculo? Varredura
+ * contínua (não só o ponto final): fuga rápida não atravessa
+ * tronco nem pedra entre um quadro e outro.
+ */
+export function animalPathBlocked(
+  from: { x: number; z: number },
+  to: { x: number; z: number },
+  bodyRadius: number,
+  obstacles: readonly AnimalObstacle[],
+  feetY: number,
+  bodyHeight: number,
+): boolean {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  const len2 = dx * dx + dz * dz;
+  for (const obstacle of obstacles) {
+    const radius = animalObstacleRadius(obstacle, feetY, bodyHeight) + bodyRadius;
+    if (radius <= bodyRadius) continue;
+    const t = len2 <= 1e-9 ? 0 : clamp(
+      ((obstacle.x - from.x) * dx + (obstacle.z - from.z) * dz) / len2,
+      0, 1,
+    );
+    const px = from.x + dx * t - obstacle.x;
+    const pz = from.z + dz * t - obstacle.z;
+    if (px * px + pz * pz < radius * radius) return true;
+  }
+  return false;
+}
+
+/**
+ * Empurra o centro do animal para fora de todos os obstáculos
+ * que ele invade, deslizando ao redor em vez de travar tremendo.
+ * Repetir algumas passadas resolve canto entre dois troncos.
+ */
+export function resolveAnimalCollision(
+  point: { x: number; z: number },
+  bodyRadius: number,
+  obstacles: readonly AnimalObstacle[],
+  feetY: number,
+  bodyHeight: number,
+  fallbackHeading = 0,
+): { x: number; z: number; hit: boolean } {
+  let { x, z } = point;
+  let hit = false;
+  for (let pass = 0; pass < 8; pass++) {
+    let moved = false;
+    for (const obstacle of obstacles) {
+      const radius = animalObstacleRadius(obstacle, feetY, bodyHeight) + bodyRadius;
+      if (radius <= bodyRadius) continue;
+      let dx = x - obstacle.x;
+      let dz = z - obstacle.z;
+      let dist = Math.hypot(dx, dz);
+      if (dist >= radius) continue;
+      hit = true;
+      moved = true;
+      if (dist < 1e-6) {
+        dx = Math.sin(fallbackHeading);
+        dz = Math.cos(fallbackHeading);
+        dist = 1;
+      }
+      x = obstacle.x + (dx / dist) * radius;
+      z = obstacle.z + (dz / dist) * radius;
+    }
+    if (!moved) break;
+  }
+  return { x, z, hit };
+}
+
+/** Zona de arbusto/mato que segura a passagem. */
+export interface AnimalBrushZone {
+  x: number;
+  z: number;
+  radius: number;
+  factor: number;
+  y?: number;
+}
+
+/** Fator de velocidade no arbusto: 1 fora, `factor` no centro. */
+export function animalBrushFactorAt(
+  zones: readonly AnimalBrushZone[],
+  x: number,
+  z: number,
+  feetY = 0,
+): number {
+  let result = 1;
+  for (const zone of zones) {
+    if (zone.y !== undefined && Math.abs(feetY - zone.y) > 1.7) continue;
+    const dist = Math.hypot(x - zone.x, z - zone.z);
+    if (dist >= zone.radius) continue;
+    const edge = smoothstep(0.5, 1, dist / Math.max(zone.radius, 0.001));
+    result = Math.min(result, zone.factor + (1 - zone.factor) * edge);
+  }
+  return result;
+}
+
+export type AnimalWaterState =
+  | 'terra' | 'vadear' | 'nadar' | 'flutuar' | 'aquatico' | 'voar';
+
+/**
+ * Estado na água pela profundidade e pelo que a espécie sabe:
+ * terrestre que não sabe nadar não anda no fundo — debate-se
+ * devagar procurando a margem; quem nada mal cansa; gaivota e
+ * garça flutuam; caranguejo/tartaruga estão em casa.
+ */
+export function animalWaterState(
+  species: Species,
+  groundHeight: number,
+): { state: AnimalWaterState; depth: number; speedFactor: number } {
+  const spec = SPECIES[species];
+  const depth = Math.max(0, -groundHeight);
+  if (spec.swim === 'aquatico') return { state: 'aquatico', depth, speedFactor: 1 };
+  if (spec.swim === 'voa') return { state: 'voar', depth, speedFactor: 1 };
+  if (depth <= 0.04) return { state: 'terra', depth, speedFactor: 1 };
+  if (depth <= spec.wadeDepth) {
+    const factor = spec.swim === 'bom' ? 0.92
+      : spec.swim === 'flutua' ? 0.72
+      : 1 - 0.42 * (depth / Math.max(spec.wadeDepth, 0.01));
+    return { state: 'vadear', depth, speedFactor: clamp(factor, 0.48, 1) };
+  }
+  if (spec.swim === 'bom') return { state: 'nadar', depth, speedFactor: 0.82 };
+  if (spec.swim === 'flutua') return { state: 'flutuar', depth, speedFactor: 0.42 };
+  if (spec.swim === 'ruim') return { state: 'nadar', depth, speedFactor: 0.34 };
+  return { state: 'nadar', depth, speedFactor: 0.2 };
 }
 
 // --- Pá: grade de buracos -------------------------------------------------
