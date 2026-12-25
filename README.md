@@ -48,6 +48,22 @@ espécie em rótulo discreto; de longe, nenhum rótulo. Save
 existente ganha a população nova uma vez
 (`populationVersion: 4`), preservando o resto.
 
+Na v6 da Camada 4, a percepção deixou de ser interruptor de
+distância: cada espécie tem campo de visão ao redor do olhar
+(cabeça virando em vigia, pastando de cabeça baixa distraído) e
+a suspeita acumula conforme distância, movimento e tempo
+exposto — fora do olhar, correr atrás não identifica ninguém.
+A audição é canal separado e fraco: barulho perto atrás faz o
+bicho virar para olhar, com teto de suspeita abaixo da fuga;
+passo devagar atrás passa despercebido até bem perto. Cada
+indivíduo tem temperamento próprio (arisco identifica cedo,
+calmo observa e recua, distraído demora), atraso de resposta
+variado entre identificar e fugir, fuga comprometida que não
+para no instante em que o jogador para e alarme social com
+atraso de cada companheiro. Cabeça levantada, corpo tenso,
+pinça/asa prontas denunciam o alerta antes da fuga. População,
+terreno, modelagem e save não mudaram.
+
 ## Como rodar
 
 ```bash

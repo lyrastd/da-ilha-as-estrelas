@@ -12,7 +12,7 @@
  * entram na mochila agora; comer e usar são camadas futuras.
  */
 import type { ItemId, ToolKind } from './items';
-import { clamp, makeRng, smoothstep } from './noise';
+import { clamp, lerp, makeRng, smoothstep } from './noise';
 
 export type Species = 'caranguejo' | 'gaivota' | 'tartaruga' | 'porco' | 'peixe';
 
@@ -27,8 +27,14 @@ export interface SpeciesSpec {
   walkSpeed: number;
   /** Velocidade fugindo (m/s). */
   fleeSpeed: number;
-  /** Distância em que percebe o jogador andando devagar (m). */
-  senseRadius: number;
+  /** Alcance máximo da visão em condições boas (m). */
+  visionRange: number;
+  /** Meio-ângulo do campo de visão ao redor do olhar (rad). */
+  visionHalfAngle: number;
+  /** Alcance da audição com o jogador correndo (m); devagar, quase nada. */
+  hearingRange: number;
+  /** Tendência da espécie a ficar distraída comendo/pastando. */
+  distractionChance: number;
   /** Raio do corpo para mira/acerto (m). */
   bodyRadius: number;
   /** Altura do centro do corpo sobre o apoio (m). */
@@ -48,35 +54,40 @@ export interface SpeciesSpec {
 export const SPECIES: Record<Species, SpeciesSpec> = {
   caranguejo: {
     label: 'Caranguejo', plural: 'Caranguejos', count: 7, hp: 2,
-    walkSpeed: 0.55, fleeSpeed: 2.8, senseRadius: 6,
+    walkSpeed: 0.55, fleeSpeed: 2.8, visionRange: 10,
+    visionHalfAngle: 2.25, hearingRange: 7, distractionChance: 0.46,
     bodyRadius: 0.34, bodyHeight: 0.16, trappable: true,
     groupSizes: [3, 2, 2], groupRadius: 3.2, alarmRadius: 12,
     yields: ['carne_crua'],
   },
   gaivota: {
     label: 'Gaivota', plural: 'Gaivotas', count: 6, hp: 2,
-    walkSpeed: 0.8, fleeSpeed: 7.8, senseRadius: 10.5,
+    walkSpeed: 0.8, fleeSpeed: 7.8, visionRange: 24,
+    visionHalfAngle: 1.28, hearingRange: 12, distractionChance: 0.2,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
     groupSizes: [3, 3], groupRadius: 4.5, alarmRadius: 20,
     yields: ['carne_crua', 'pena', 'pena', 'osso'],
   },
   tartaruga: {
     label: 'Tartaruga', plural: 'Tartarugas', count: 3, hp: 6,
-    walkSpeed: 0.35, fleeSpeed: 1, senseRadius: 4.5,
+    walkSpeed: 0.35, fleeSpeed: 1, visionRange: 9,
+    visionHalfAngle: 1.18, hearingRange: 5, distractionChance: 0.3,
     bodyRadius: 0.55, bodyHeight: 0.3, trappable: true,
     groupSizes: [1, 1, 1], groupRadius: 0, alarmRadius: 0,
     yields: ['carne_crua', 'carne_crua', 'couro', 'osso'],
   },
   porco: {
     label: 'Porco do mato', plural: 'Porcos do mato', count: 6, hp: 9,
-    walkSpeed: 1.1, fleeSpeed: 5.9, senseRadius: 12.5,
+    walkSpeed: 1.1, fleeSpeed: 5.9, visionRange: 26,
+    visionHalfAngle: 1.06, hearingRange: 16, distractionChance: 0.42,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
     groupSizes: [3, 3], groupRadius: 5.5, alarmRadius: 18,
     yields: ['carne_crua', 'carne_crua', 'carne_crua', 'couro', 'couro', 'osso', 'osso'],
   },
   peixe: {
     label: 'Peixe', plural: 'Peixes', count: 9, hp: 1.5,
-    walkSpeed: 1.2, fleeSpeed: 4.5, senseRadius: 5.5,
+    walkSpeed: 1.2, fleeSpeed: 4.5, visionRange: 10,
+    visionHalfAngle: 2.35, hearingRange: 6, distractionChance: 0.26,
     bodyRadius: 0.22, bodyHeight: 0, trappable: false,
     groupSizes: [3, 3, 3], groupRadius: 2.6, alarmRadius: 10,
     yields: ['carne_crua', 'osso'],
@@ -86,18 +97,162 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
 export const SPECIES_LIST = Object.keys(SPECIES) as Species[];
 
 /**
- * Raio de fuga conforme a velocidade do jogador: parado/agachado
- * de leve ele chega perto; correndo, espanta de longe. É a regra
- * física da aproximação — caçar é chegar devagar.
+ * Temperamento individual: sorteado no nascimento e mantido
+ * enquanto o indivíduo vive. `reaction` perto de 1 é arisco
+ * (identifica cedo e responde rápido); perto de 0 é calmo ou
+ * distraído (observa mais, demora a concluir que é perigo).
  */
-export function fleeRadius(species: Species, playerSpeed: number): number {
-  const base = SPECIES[species].senseRadius;
-  // Parado o jogador chega bem perto; andando percebe um pouco
-  // além do raio da espécie; correndo espanta de 1,6×. Bicho
-  // mais arisco que na v4 (caça fácil demais), sem virar
-  // impossível: devagar ainda dá para chegar ao alcance.
-  const factor = 0.5 + clamp(playerSpeed / 8, 0, 1) * 1.1;
-  return base * factor;
+export interface AnimalTemperament {
+  reaction: number;
+  /** Suspeita acumulada necessária para identificar o perigo. */
+  threshold: number;
+  /** Atraso base entre identificar e fugir (s). */
+  responseDelay: number;
+  /** Quanto este indivíduo tende a ficar distraído comendo. */
+  distractionBias: number;
+}
+
+export function rollTemperament(
+  species: Species,
+  rng: () => number,
+): AnimalTemperament {
+  // Média de dois sorteios: maioria no meio, poucos extremos.
+  const reaction = clamp(0.06 + 0.88 * ((rng() + rng()) / 2), 0.04, 0.96);
+  const distractionBias = clamp(
+    SPECIES[species].distractionChance
+      + (0.5 - reaction) * 0.34
+      + (rng() - 0.5) * 0.16,
+    0.05,
+    0.82,
+  );
+  return {
+    reaction,
+    threshold: lerp(1.28, 0.62, reaction),
+    responseDelay: lerp(1.18, 0.2, reaction) * (0.68 + rng() * 0.85),
+    distractionBias,
+  };
+}
+
+export interface PerceptionStimulus {
+  /** Distância até o jogador (m). */
+  distance: number;
+  /** Ângulo absoluto entre o olhar do bicho e o jogador (rad). */
+  angle: number;
+  /** Velocidade do jogador (m/s). */
+  playerSpeed: number;
+  /** Comendo/pastando distraído neste momento. */
+  distracted: boolean;
+  /** Ferido: dor e memória do golpe deixam o bicho mais atento. */
+  wounded?: boolean;
+}
+
+export interface PerceptionStep {
+  suspicion: number;
+  /** Jogador dentro do campo de visão e do alcance visual. */
+  inView: boolean;
+  /** Barulho bastante para virar e olhar, sem identificar sozinho. */
+  audible: boolean;
+  visualRate: number;
+  hearingRate: number;
+}
+
+/**
+ * Percepção como processo, não interruptor de distância.
+ *
+ * Visão: só acumula suspeita dentro do campo de visão da
+ * espécie; fora dele, distância e velocidade sozinhas não
+ * identificam ninguém. Perto, de frente e em movimento acumula
+ * rápido; longe, na borda do olhar, parado ou com o bicho
+ * distraído acumula devagar.
+ *
+ * Audição: canal separado e fraco. Correr perto atrás faz o
+ * bicho virar para olhar, mas a suspeita só de ouvido tem teto
+ * abaixo do limiar de identificação — fugir exige ver (ou levar
+ * o golpe). Passo devagar atrás passa despercebido até bem
+ * perto; encostar a menos de ~1,2 m é contato e acorda qualquer
+ * um, ainda assim com o atraso de resposta do temperamento.
+ */
+export function stepPerception(
+  species: Species,
+  temperament: AnimalTemperament,
+  suspicion: number,
+  stimulus: PerceptionStimulus,
+  dt: number,
+): PerceptionStep {
+  const spec = SPECIES[species];
+  const { distance, angle, playerSpeed, distracted } = stimulus;
+  const inView = distance <= spec.visionRange && angle <= spec.visionHalfAngle;
+  let visualRate = 0;
+  if (inView) {
+    const distanceFactor = Math.pow(
+      clamp(1 - distance / spec.visionRange, 0, 1),
+      1.3,
+    );
+    const centrality = 0.42 + 0.58 * clamp(1 - angle / spec.visionHalfAngle, 0, 1);
+    const motion = 0.34 + clamp(playerSpeed / 8, 0, 1) * 1.18;
+    visualRate = (0.16 + 2.15 * distanceFactor)
+      * centrality
+      * motion
+      * (0.55 + temperament.reaction)
+      * (distracted ? 0.2 : 1)
+      * (stimulus.wounded ? 1.45 : 1);
+    // Perto demais na frente não tem como não ver, mesmo distraído.
+    if (distance < 2.2) visualRate = Math.max(visualRate, distracted ? 0.85 : 1.8);
+  }
+
+  // Ouvido: só barulho de verdade. Andando devagar o alcance
+  // desaba; correndo, chega ao alcance da espécie.
+  const noise = clamp((playerSpeed - 1.9) / 6.1, 0, 1);
+  const hearingReach = spec.hearingRange * noise;
+  const audible = noise > 0.04 && distance <= hearingReach;
+  let hearingRate = 0;
+  if (audible) {
+    const closeness = clamp(1 - distance / Math.max(hearingReach, 0.001), 0, 1);
+    hearingRate = (0.05 + 0.34 * closeness * noise)
+      * (0.6 + temperament.reaction * 0.7)
+      * (distracted ? 0.45 : 1);
+  }
+
+  let next = suspicion;
+  if (visualRate > 0) {
+    next += visualRate * dt;
+  } else if (hearingRate > 0) {
+    // Só ouvido: sobe até o teto da curiosidade/alerta e para.
+    // Identificar e fugir exige olhar para o jogador.
+    const hearingCap = temperament.threshold * 0.46;
+    next = Math.min(hearingCap, next + hearingRate * dt);
+    if (suspicion > hearingCap) next = Math.max(hearingCap, suspicion - dt * 0.08);
+  } else {
+    // Sem estímulo, a suspeita esfria devagar: parar de correr
+    // atrás não apaga o que o bicho já viu, nem congela o medo.
+    next -= dt * (suspicion > temperament.threshold ? 0.055 : 0.13);
+  }
+  // Contato quase físico atrás também é estímulo, mas continua
+  // passando pelo atraso de resposta — nada é instantâneo.
+  if (distance < 1.2) next += dt * (distracted ? 1.1 : 2.2);
+  return {
+    suspicion: clamp(next, 0, temperament.threshold * 1.6),
+    inView,
+    audible,
+    visualRate,
+    hearingRate,
+  };
+}
+
+/**
+ * Atraso do alarme social: quem percebe alerta o grupo, mas
+ * cada um reage no seu tempo — distância do companheiro,
+ * temperamento e sorte do momento espalham as fugas.
+ */
+export function groupAlarmDelay(
+  distance: number,
+  temperament: AnimalTemperament,
+  rng: () => number,
+): number {
+  return 0.22
+    + distance * 0.045
+    + (1 - temperament.reaction) * 0.55
+    + rng() * 0.75;
 }
 
 /**
