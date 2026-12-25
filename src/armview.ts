@@ -164,19 +164,20 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
 };
 /**
  * Concha segurada: valores EXATOS ajustados pelo Thiago no
- * editor (concha-thiago-2026-12-24-v2.json), sobre a base
+ * editor (concha-agua-thiago-2026-12-25.json), sobre a base
  * corrigida da v19 — clipe `relax` congelado (mão aberta),
  * deltas absolutos sobre a base capturada, mixer parado na
- * concha (dedos sem girar) e água em leque assentada na tigela.
+ * concha (dedos sem girar) e água alinhada por ele dentro da
+ * tigela (transform da água em handview.ts).
  * Não "corrigir" os números dele. Braço sem delta: a composição
  * na tela abaixo é a que estica o braço e tira o buraco do
  * ombro do quadro.
  */
 const ENCAIXE_CONCHA: Encaixe = {
-  posicao: { x: -0.057, y: 0.154, z: 0.018 },
-  rotacaoGraus: { x: -86, y: 176.5, z: -161 },
+  posicao: { x: -0.068, y: 0.157, z: 0.029 },
+  rotacaoGraus: { x: -91, y: 180, z: -159 },
   escala: 0.64,
-  maoRotacaoGraus: { x: 9, y: 71, z: -1 },
+  maoRotacaoGraus: { x: 13.5, y: 61, z: -1 },
   dedosGraus: {
     geral: 0, indicador: -7, medio: 20,
     anelar: 20, minimo: 20, polegar: -3,

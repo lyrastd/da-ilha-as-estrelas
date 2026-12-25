@@ -407,6 +407,18 @@ function buildParts(): ViewParts {
   };
   const shellWater = add(shellCup, waterGeometry(), waterMat,
     0, 0, 0, 0, 0, 0, 1, 1, 1, 999);
+  // Alinhamento da água em relação à vieira, valores EXATOS do
+  // Thiago no editor (concha-agua-thiago-2026-12-25.json), mesma
+  // semântica do aplicarAgua de lá: posição x/z direta, y =
+  // posicao.y + (nivel - 0,008) porque o nível 0,008 já vem
+  // embutido na geometria do leque; rotação em graus e escala
+  // sobre a malha, que é filha do grupo inclinado da concha —
+  // girar a concha leva a água junto. Não "corrigir" os números.
+  shellWater.position.set(0.008, 0.005 + (0.003 - 0.008), -0.011);
+  shellWater.rotation.set(
+    48.5 * Math.PI / 180, 3.5 * Math.PI / 180, 1 * Math.PI / 180,
+  );
+  shellWater.scale.setScalar(1.07);
   // Inclina a tigela para quem olha: interior perolado e água
   // visíveis, borda da frente mais baixa que a charneira.
   const shellTilt = new THREE.Group();
