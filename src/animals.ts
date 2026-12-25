@@ -128,7 +128,11 @@ export function rollTemperament(
   return {
     reaction,
     threshold: lerp(1.28, 0.62, reaction),
-    responseDelay: lerp(1.18, 0.2, reaction) * (0.68 + rng() * 0.85),
+    // Caranguejo que viu reage na hora; as outras espécies têm
+    // atraso de resposta do temperamento.
+    responseDelay: species === 'caranguejo'
+      ? 0
+      : lerp(1.18, 0.2, reaction) * (0.68 + rng() * 0.85),
     distractionBias,
   };
 }
@@ -165,12 +169,13 @@ export interface PerceptionStep {
  * rápido; longe, na borda do olhar, parado ou com o bicho
  * distraído acumula devagar.
  *
- * Audição: canal separado e fraco. Correr perto atrás faz o
- * bicho virar para olhar, mas a suspeita só de ouvido tem teto
- * abaixo do limiar de identificação — fugir exige ver (ou levar
- * o golpe). Passo devagar atrás passa despercebido até bem
- * perto; encostar a menos de ~1,2 m é contato e acorda qualquer
- * um, ainda assim com o atraso de resposta do temperamento.
+ * Audição: canal separado e fraco. Correr perto atrás só gera
+ * alerta genérico (olhar ao redor, sem mirar o jogador), com
+ * teto de suspeita abaixo do limiar de identificação — fugir
+ * exige o jogador entrar na periferia do campo de visão e ser
+ * visto (ou o bicho levar o golpe). Passo devagar atrás passa
+ * despercebido. Caranguejo é a exceção de tempo: entrou no
+ * campo de visão dele e ele olhou, a reação é instantânea.
  */
 export function stepPerception(
   species: Species,
@@ -227,9 +232,11 @@ export function stepPerception(
     // atrás não apaga o que o bicho já viu, nem congela o medo.
     next -= dt * (suspicion > temperament.threshold ? 0.055 : 0.13);
   }
-  // Contato quase físico atrás também é estímulo, mas continua
-  // passando pelo atraso de resposta — nada é instantâneo.
-  if (distance < 1.2) next += dt * (distracted ? 1.1 : 2.2);
+  // Caranguejo viu = reagiu: sem acumulação nem atraso. Fora do
+  // cone periférico dele, continua sem perceber nada.
+  if (species === 'caranguejo' && inView) {
+    next = Math.max(next, temperament.threshold);
+  }
   return {
     suspicion: clamp(next, 0, temperament.threshold * 1.6),
     inView,
@@ -253,6 +260,41 @@ export function groupAlarmDelay(
     + distance * 0.045
     + (1 - temperament.reaction) * 0.55
     + rng() * 0.75;
+}
+
+/**
+ * Compromisso da fuga, decidido pelo bicho ao começar a fugir:
+ * distância própria para percorrer e teto de tempo, conforme
+ * espécie, temperamento e sorte do momento. Não depende de o
+ * jogador parar ou continuar correndo — o porco não para em
+ * sincronia com quem persegue, para quando cumpre a fuga dele.
+ * Ao terminar, o episódio de percepção zera e só uma nova
+ * percepção (jogador de novo na periferia do olhar) faz fugir
+ * outra vez.
+ */
+export function fleeCommitment(
+  species: Species,
+  temperament: AnimalTemperament,
+  rng: () => number,
+  wounded = false,
+): { duration: number; distance: number } {
+  const base: Record<Species, [number, number]> = {
+    // [distância mínima, distância máxima] da fuga (m).
+    caranguejo: [5, 11],
+    gaivota: [26, 46],
+    tartaruga: [2.5, 5.5],
+    porco: [17, 31],
+    peixe: [8, 16],
+  };
+  const [min, max] = base[species];
+  const distance = lerp(min, max, clamp(
+    temperament.reaction * 0.55 + rng() * 0.55, 0, 1,
+  )) * (wounded ? 1.35 : 1);
+  // Teto de tempo folgado sobre a distância na velocidade de
+  // fuga: quem trava em obstáculo não foge para sempre, mas o
+  // normal é parar por distância cumprida, não pelo relógio.
+  const duration = (distance / SPECIES[species].fleeSpeed) * 1.7 + 0.8;
+  return { duration, distance };
 }
 
 /**

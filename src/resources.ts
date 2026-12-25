@@ -31,6 +31,7 @@ import {
   type ItemId, type LoosePart, type ToolKind,
 } from './items';
 import { lerp, makeRng } from './noise';
+import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
 
 /**
@@ -127,6 +128,10 @@ interface ResourceItem {
   berries?: THREE.Vector3[];
   /** Lâminas do tufo (só fibra): posição/inclinação de cada porção. */
   blades?: Array<{ x: number; z: number; tiltX: number; tiltZ: number; h: number }>;
+  /** Conchas do ponto, em conjunto variado (só concha). */
+  shells?: ShellSpec[];
+  /** Primeira instância das conchas deste ponto no InstancedMesh. */
+  shellStart?: number;
   /** Quais porções estão na fonte (só fruta/fibra). */
   portionPresent?: boolean[];
   /** Epoch ms em que cada porção ausente pode renascer (só fruta/fibra). */
@@ -210,17 +215,19 @@ function place(
 }
 
 /**
- * Conchas em leque (vieira) paramétricas: dobradiça atrás, abertura em
- * leque com sulcos radiais de verdade na geometria — o raio e a altura
- * ondulam com o ângulo, e a cor de vértice escurece nos sulcos. Lê como
- * concha de longe, não como pedra. Três tamanhos/orientações mesclados.
+ * Uma concha em leque (vieira) paramétrica de raio 1: dobradiça
+ * atrás, abertura em leque com sulcos radiais de verdade na
+ * geometria — o raio e a altura ondulam com o ângulo, e a cor de
+ * vértice (neutra) escurece nos sulcos. Cada concha do conjunto
+ * é uma instância com tamanho e cor próprios (shells.ts); nada
+ * de sempre 3 por ponto.
  */
-function buildShellsGeometry(): THREE.BufferGeometry {
+function buildShellGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const colors: number[] = [];
-  const cream = new THREE.Color(0xfff1dd);
-  const pink = new THREE.Color(0xf2a7b8);
-  const groove = new THREE.Color(0xc97f92);
+  const cream = new THREE.Color(0xffffff);
+  const pink = new THREE.Color(0xe8e2e2);
+  const groove = new THREE.Color(0x9a9296);
   const tmp = new THREE.Color();
 
   const addShell = (
@@ -285,9 +292,8 @@ function buildShellsGeometry(): THREE.BufferGeometry {
     }
   };
 
-  addShell(0, -0.18, 0.35, 0.1, 0.5);
-  addShell(0.42, 0.16, 2.3, 0.16, 0.38);
-  addShell(-0.4, 0.2, 4.1, 0.06, 0.34);
+  // Centrada no conjunto: dobradiça atrás do centro, borda à frente.
+  addShell(0, -0.36, 0, 0.08, 1);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -390,7 +396,7 @@ function buildGeometry(type: ResourceType): THREE.BufferGeometry {
       return mound;
     }
     case 'concha':
-      return buildShellsGeometry();
+      return buildShellGeometry();
   }
 }
 
@@ -411,8 +417,9 @@ function buildMaterial(type: ResourceType): THREE.MeshStandardMaterial {
     case 'flor':
       return new THREE.MeshStandardMaterial({ ...base, color: 0xffffff });
     case 'concha':
-      // Cor perolada/rosada nos vértices (sulcos escuros) + leve emissivo
-      // rosado para destacar na areia clara, distinta da pedra cinzenta.
+      // Sombreamento neutro nos vértices (sulcos escuros) multiplicado
+      // pela cor de cada concha na instância + leve emissivo rosado
+      // para destacar na areia clara, distinta da pedra cinzenta.
       return new THREE.MeshStandardMaterial({
         ...base,
         color: 0xffffff,
@@ -977,6 +984,14 @@ export class ResourceSystem {
             });
           }
         }
+        if (type === 'concha') {
+          // Conjunto variado por ponto (1, 2, 3, 4+), cada concha
+          // com tamanho/cor próprios. RNG próprio do ponto: não
+          // desloca o sorteio dos outros recursos nem do save.
+          item.shells = shellCluster(
+            makeRng(CONFIG.seed ^ 0x5e11 ^ (placed * 7919)),
+          );
+        }
         if (isSource(type)) {
           const n = PORTIONS[type]!;
           item.portionPresent = new Array<boolean>(n).fill(true);
@@ -991,6 +1006,30 @@ export class ResourceSystem {
   private buildMeshes(): void {
     for (const type of TYPES) {
       const items = this.items.filter((i) => i.type === type);
+      if (type === 'concha') {
+        // Uma instância por concha: conjunto variado por ponto,
+        // cada uma com tamanho e cor próprios.
+        const total = items.reduce((sum, i) => sum + (i.shells?.length ?? 1), 0);
+        const mesh = new THREE.InstancedMesh(
+          buildGeometry(type), buildMaterial(type), total,
+        );
+        mesh.receiveShadow = true;
+        mesh.name = 'recurso-concha';
+        let cursor = 0;
+        for (const item of items) {
+          item.shellStart = cursor;
+          for (const shell of item.shells ?? []) {
+            const color = new THREE.Color(SHELL_PALETTE[shell.color])
+              .offsetHSL(0, (shell.tint - 0.5) * 0.06, (shell.tint - 0.5) * 0.07);
+            mesh.setColorAt(cursor, color);
+            cursor++;
+          }
+        }
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        this.meshes.set(type, mesh);
+        this.group.add(mesh);
+        continue;
+      }
       const mesh = new THREE.InstancedMesh(buildGeometry(type), buildMaterial(type), items.length);
       mesh.castShadow = type === 'fruta' || type === 'fruta_dourada' || type === 'bambu';
       mesh.receiveShadow = true;
@@ -1086,6 +1125,31 @@ export class ResourceSystem {
   private refreshInstance(item: ResourceItem, highlight = false, sway = 0): void {
     const mesh = this.meshes.get(item.type);
     if (!mesh) return;
+    if (item.type === 'concha' && item.shells && item.shellStart !== undefined) {
+      // Cada concha do conjunto na sua posição, assentada na
+      // orientação do solo daquele ponto da areia; coletar o
+      // ponto esconde o conjunto inteiro, como antes.
+      const cosR = Math.cos(item.rotation);
+      const sinR = Math.sin(item.rotation);
+      item.shells.forEach((shell, i) => {
+        const wx = item.x + shell.dx * cosR + shell.dz * sinR;
+        const wz = item.z - shell.dx * sinR + shell.dz * cosR;
+        dummy.position.set(wx, terrainHeight(wx, wz) - 0.01, wz);
+        dummy.quaternion.copy(
+          groundAlignQuaternion(wx, wz, 0.95, item.rotation + shell.rotation),
+        ).multiply(new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(shell.tilt, 0, (shell.tint - 0.5) * 0.12),
+        ));
+        const s = item.available
+          ? item.scale * shell.radius * (highlight ? 1.13 : 1)
+          : 0.0001;
+        dummy.scale.setScalar(s);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(item.shellStart! + i, dummy.matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      return;
+    }
     const visible = isSource(item.type) || item.available;
     const s = visible ? item.scale * (highlight ? 1.13 : 1) : 0.0001;
     // Arbusto/fonte assentado na encosta: eixo Y na normal do solo

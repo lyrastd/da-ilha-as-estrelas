@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import {
   ANIMAL_POPULATION_VERSION, HOLE_CELL, HOLE_MAX_LEVEL, SPECIES,
   SPECIES_LIST, TRAP_LEVEL,
-  animalGroupId, buriedSpots, diggableSoil, groupAlarmDelay, habitatOk, holeCellAt,
+  animalGroupId, buriedSpots, diggableSoil, fleeCommitment, groupAlarmDelay,
+  habitatOk, holeCellAt,
   holeCenter, holeDepression, holeKey, huntDamage, initialAnimalSpots,
   populationHealth, rollTemperament, stepPerception,
   type AnimalTemperament, type BuriedSpot, type HoleCell, type Species,
@@ -23,11 +24,14 @@ import { clamp, lerp, makeRng, smoothstep } from './noise';
  * tartaruga, porco do mato e peixe), comportamento por estado:
  * pastar/andar, vigiar e ficar distraído, perceber o jogador
  * como processo — campo de visão, suspeita que acumula,
- * audição fraca que só faz virar para olhar, temperamento
- * individual e atraso de resposta — e fugir do jeito da
- * espécie: caranguejo de lado para a água, gaivota levantando
- * voo, peixe para o fundo. Nada de interruptor de distância:
- * fora do olhar, o bicho não sabe do jogador até virar e ver.
+ * audição fraca que só gera alerta genérico sem mirar o
+ * jogador, temperamento individual e atraso de resposta — e
+ * fugir do jeito da espécie: caranguejo de lado para a água
+ * (reação instantânea ao ver), gaivota levantando voo, peixe
+ * para o fundo. Nada de interruptor de distância: fora da
+ * periferia do olhar, o bicho não percebe nem olha para o
+ * jogador; a fuga tem distância própria e, ao terminar, só
+ * foge de novo após perceber outra vez.
  * Nascem e reciclam fora da vista, como as nuvens.
  *
  * Caça pelo golpe da ferramenta equipada (mira e alcance);
@@ -83,8 +87,12 @@ interface Animal {
   identified: boolean;
   /** Tempo restante entre identificar e fugir (s); null = sem episódio. */
   reactionT: number | null;
-  /** Fuga comprometida mínima: não para no instante em que o jogador para. */
+  /** Teto de tempo da fuga comprometida (s). */
   fleeT: number;
+  /** Distância própria que a fuga ainda vai percorrer (m). */
+  fleeDistance: number;
+  /** Alerta genérico (ouvido/alarme) sem olhar para o jogador. */
+  genericAlertT: number;
   /** Alarme social agendado, com atraso próprio de cada um. */
   pendingAlarmT: number | null;
   pendingAlarmStrength: number;
@@ -728,7 +736,8 @@ export class Wildlife {
     const animal: Animal = {
       species, index, groupId: animalGroupId(species, index),
       temperament, suspicion: 0, identified: false, reactionT: null,
-      fleeT: 0, pendingAlarmT: null, pendingAlarmStrength: 0,
+      fleeT: 0, fleeDistance: 0, genericAlertT: 0,
+      pendingAlarmT: null, pendingAlarmStrength: 0,
       gazeHeading: heading, gazeTarget: heading, gazeTimer: 1 + rng() * 2,
       distractedT: 0, vigilanceT: 1 + rng() * 2, alertPose: 0,
       group, material, parts,
@@ -817,6 +826,8 @@ export class Wildlife {
     animal.identified = false;
     animal.reactionT = null;
     animal.fleeT = 0;
+    animal.fleeDistance = 0;
+    animal.genericAlertT = 0;
     animal.pendingAlarmT = null;
     animal.pendingAlarmStrength = 0;
     animal.gazeHeading = animal.heading;
@@ -825,6 +836,73 @@ export class Wildlife {
     animal.distractedT = 0;
     animal.vigilanceT = 0.8 + animal.rng() * 2.4;
     animal.alertPose = 0;
+  }
+
+  /**
+   * Começa (ou estende, ao levar golpe fugindo) a fuga com
+   * compromisso próprio: distância e teto de tempo decididos
+   * pelo bicho e pelo temperamento, sem depender de o jogador
+   * parar ou seguir correndo.
+   */
+  private startFlee(animal: Animal, extend = false): void {
+    const commitment = fleeCommitment(
+      animal.species, animal.temperament, animal.rng, animal.wounded,
+    );
+    if (extend) {
+      animal.fleeDistance += commitment.distance * 0.55;
+      animal.fleeT += commitment.duration * 0.55;
+    } else {
+      animal.fleeDistance = commitment.distance;
+      animal.fleeT = commitment.duration;
+    }
+    animal.genericAlertT = 0;
+  }
+
+  /**
+   * Fuga cumprida: o episódio de percepção zera inteiro. O
+   * bicho volta a vigia/pasto e só foge de novo se perceber o
+   * jogador outra vez — entrar na periferia do olhar, ser
+   * visto, identificar e reagir. Sem memória instantânea que
+   * responda ao movimento do jogador fora do olhar.
+   */
+  private finishFlee(animal: Animal): void {
+    animal.fleeT = 0;
+    animal.fleeDistance = 0;
+    animal.suspicion = 0;
+    animal.identified = false;
+    animal.reactionT = null;
+    animal.pendingAlarmT = null;
+    animal.pendingAlarmStrength = 0;
+    animal.genericAlertT = 0;
+    animal.wounded = false;
+    animal.distractedT = 0;
+    animal.vigilanceT = 1.6 + animal.rng() * 2.2;
+    animal.gazeTarget = animal.heading
+      + (animal.rng() * 2 - 1) * 0.9;
+    animal.gazeTimer = 0.9 + animal.rng() * 1.4;
+  }
+
+  /**
+   * Alerta genérico de ouvido/alarme: levanta a cabeça e olha
+   * ao redor, para o lado oposto ao do jogador — nunca mira o
+   * jogador fora do cone periférico. Se numa varredura dessas
+   * o jogador entrar na periferia, aí sim a visão assume.
+   */
+  private genericLookAround(animal: Animal, bearing: number): void {
+    const side = this.angleDelta(animal.heading, bearing) >= 0 ? -1 : 1;
+    // Varredura genérica nunca aponta para o jogador: o alvo do
+    // olhar fica fora do cone periférico em relação a ele, mesmo
+    // em espécie de olhos largos como o caranguejo.
+    const bearingOffset = Math.abs(this.angleDelta(animal.heading, bearing));
+    const maxOffset = Math.max(
+      0.3,
+      bearingOffset - (SPECIES[animal.species].visionHalfAngle + 0.18),
+    );
+    const offset = Math.min(0.75 + animal.rng() * 1.45, maxOffset);
+    animal.gazeTarget = animal.heading + side * offset;
+    animal.gazeTimer = 0.8 + animal.rng() * 1.1;
+    animal.vigilanceT = Math.max(animal.vigilanceT, 1.8);
+    animal.genericAlertT = Math.max(animal.genericAlertT, 1.6);
   }
 
   /**
@@ -862,12 +940,15 @@ export class Wildlife {
   }
 
   /**
-   * Percepção de um animal neste quadro: visão só dentro do
-   * campo do olhar, audição fraca que faz virar para olhar sem
-   * identificar sozinha, distração que atrasa tudo, suspeita
-   * que acumula/esfria e — ao cruzar o limiar do temperamento —
-   * um atraso de resposta variado antes da fuga. Devolve se o
-   * bicho está em fuga comprometida neste quadro.
+   * Percepção de um animal neste quadro. Regras do Thiago:
+   * só percebe e olha para o jogador quem tem o jogador na
+   * periferia do campo de visão; ouvido e alarme do grupo só
+   * geram alerta genérico olhando ao redor, nunca mirada nem
+   * fuga sem ver. Caranguejo que viu reage instantâneo; as
+   * outras espécies acumulam suspeita e respondem com atraso
+   * do temperamento. A fuga tem distância própria: não para
+   * em sincronia com o jogador parar, e ao terminar zera o
+   * episódio — fugir de novo exige perceber de novo.
    */
   private updatePerception(
     animal: Animal,
@@ -875,33 +956,57 @@ export class Wildlife {
     playerPos: THREE.Vector3,
     playerSpeed: number,
     distPlayer: number,
-  ): boolean {
+  ): { fleeing: boolean; inView: boolean; genericAlert: boolean } {
     const spec = SPECIES[animal.species];
     const pos = animal.group.position;
     const bearing = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
     const flying = animal.state === 'voar';
+    animal.genericAlertT = Math.max(0, animal.genericAlertT - dt);
 
-    // Alarme social agendado chega: levanta a cabeça, vira para
-    // o perigo e a suspeita salta — mas a fuga ainda passa pelo
-    // atraso de resposta dele (golpe no grupo é mais forte).
+    // Fuga em curso: compromisso próprio, decidido ao começar.
+    // O jogador parar ou seguir correndo atrás não encurta nem
+    // estende a fuga; ela termina pela distância do bicho (ou
+    // pelo teto de tempo, se travar) e zera a percepção.
+    if (animal.fleeDistance > 0 && animal.fleeT > 0) {
+      animal.fleeT = Math.max(0, animal.fleeT - dt);
+      animal.pendingAlarmT = null;
+      animal.pendingAlarmStrength = 0;
+      animal.gazeTarget = animal.heading;
+      const gazeRate = 2.6;
+      const gazeTurn = this.angleDelta(animal.gazeHeading, animal.gazeTarget);
+      animal.gazeHeading += clamp(gazeTurn, -gazeRate * dt, gazeRate * dt);
+      animal.alertPose = lerp(animal.alertPose, 1, Math.min(1, dt * 5));
+      if (animal.fleeDistance <= 0.01 || animal.fleeT <= 0) {
+        this.finishFlee(animal);
+        return { fleeing: false, inView: false, genericAlert: false };
+      }
+      return { fleeing: true, inView: false, genericAlert: false };
+    }
+    if (animal.fleeDistance > 0 || animal.fleeT > 0) {
+      // Distância cumprida no movimento do quadro anterior.
+      this.finishFlee(animal);
+      return { fleeing: false, inView: false, genericAlert: false };
+    }
+
+    // Alarme social agendado chega: alerta genérico, olhar ao
+    // redor sem mirar o jogador e suspeita com teto abaixo da
+    // identificação. Fugir continua exigindo ver o jogador.
     if (animal.pendingAlarmT !== null) {
       animal.pendingAlarmT -= dt;
       if (animal.pendingAlarmT <= 0) {
-        const strength = animal.pendingAlarmStrength;
         animal.pendingAlarmT = null;
         animal.pendingAlarmStrength = 0;
         animal.distractedT = 0;
-        animal.vigilanceT = Math.max(animal.vigilanceT, 2);
-        animal.gazeTarget = bearing;
-        animal.gazeTimer = 1.6;
-        const jump = animal.temperament.threshold
-          * (strength > 1 ? 1.02 : 0.78 + animal.temperament.reaction * 0.18);
-        animal.suspicion = Math.max(animal.suspicion, jump);
+        animal.suspicion = Math.max(
+          animal.suspicion, animal.temperament.threshold * 0.46,
+        );
+        this.genericLookAround(animal, bearing);
       }
     }
 
-    // Companheiro fugindo à vista também é estímulo visual:
-    // ver a vara correr assusta, com a mesma acumulação gradual.
+    // Companheiro fugindo à vista é estímulo visual de alerta,
+    // mas também não identifica o jogador sozinho: teto abaixo
+    // do limiar até o jogador entrar na periferia do olhar.
     let socialRate = 0;
     if (!flying && animal.state !== 'fugir') {
       for (const mate of this.groupMates(animal)) {
@@ -940,34 +1045,41 @@ export class Wildlife {
       dt,
     );
     animal.suspicion = step.suspicion;
-    if (socialRate > 0 && !animal.identified) {
+    if (socialRate > 0 && !animal.identified && !step.inView) {
       animal.suspicion = Math.min(
-        animal.temperament.threshold * 1.3,
+        animal.temperament.threshold * 0.85,
         animal.suspicion + socialRate * dt,
       );
     }
 
-    // Ouvido ou suspeita subindo: quebra a distração, levanta a
-    // cabeça e vira o olhar para o jogador. Virar leva tempo —
-    // é esse tempo que separa ouvir de identificar.
-    const curious = step.audible
-      || animal.suspicion > animal.temperament.threshold * 0.22;
-    if (curious && animal.state !== 'fugir' && !flying) {
-      if (step.audible || step.inView) {
-        animal.gazeTarget = bearing;
-        animal.gazeTimer = Math.max(animal.gazeTimer, 0.9);
-      }
+    // Olhar dirigido ao jogador SÓ com ele na periferia do
+    // campo de visão. Ouvido ou suspeita sem visão: alerta
+    // genérico, cabeça levantada olhando ao redor.
+    if (step.inView && !flying) {
+      animal.gazeTarget = bearing;
+      animal.gazeTimer = Math.max(animal.gazeTimer, 0.9);
+      animal.genericAlertT = 0;
       if (animal.suspicion > animal.temperament.threshold * 0.35) {
         animal.distractedT = 0;
         animal.vigilanceT = Math.max(animal.vigilanceT, 1.6);
+      }
+    } else if (!flying && (step.audible
+      || animal.suspicion > animal.temperament.threshold * 0.22)) {
+      animal.gazeTimer -= dt;
+      if (animal.gazeTimer <= 0 || animal.genericAlertT <= 0) {
+        this.genericLookAround(animal, bearing);
+      }
+      if (animal.suspicion > animal.temperament.threshold * 0.35) {
+        animal.distractedT = 0;
       }
     }
 
     // Ciclo vigia × distração quando calmo: pastando de cabeça
     // baixa alguns segundos, depois cabeça levantada olhando ao
-    // redor. Quem é distraído por temperamento demora mais a
-    // vigiar — é a janela para chegar perto por trás.
+    // redor. A varredura pode trazer o jogador para a periferia
+    // do olhar — só então a visão percebe e mira.
     if (!animal.identified && animal.suspicion < animal.temperament.threshold * 0.35
+      && animal.genericAlertT <= 0
       && !flying && animal.state !== 'fugir') {
       if (animal.distractedT > 0) {
         animal.distractedT -= dt;
@@ -979,8 +1091,6 @@ export class Wildlife {
         animal.vigilanceT -= dt;
         animal.gazeTimer -= dt;
         if (animal.gazeTimer <= 0) {
-          // Olha ao redor: varredura ao redor do rumo do corpo,
-          // mais ampla em quem vigia, curta em quem só pasta.
           const scan = animal.species === 'caranguejo' ? 0.9
             : animal.species === 'peixe' ? 0.7 : 1.25;
           animal.gazeTarget = animal.heading
@@ -1013,60 +1123,52 @@ export class Wildlife {
     const gazeTurn = this.angleDelta(animal.gazeHeading, animal.gazeTarget);
     animal.gazeHeading += clamp(gazeTurn, -gazeRate * dt, gazeRate * dt);
 
-    // Identificação: cruzar o limiar não foge no mesmo quadro.
-    // Começa o atraso de resposta do indivíduo, variado pelo
+    // Identificação só com o jogador visto na periferia do
+    // olhar. Caranguejo: reação instantânea, sem atraso. Os
+    // outros: atraso de resposta do indivíduo, variado pelo
     // momento — distraído demora mais, perigo perto/correndo
     // encurta, mas nunca zera.
-    if (!animal.identified
+    if (!animal.identified && step.inView
       && animal.suspicion >= animal.temperament.threshold) {
       animal.identified = true;
-      const urgency = clamp(1.25 - distPlayer / (spec.visionRange * 0.9), 0.45, 1.25)
-        * (playerSpeed > 6 ? 0.72 : 1);
-      animal.reactionT = Math.max(
-        0.14,
-        animal.temperament.responseDelay
-          * (0.7 + animal.rng() * 0.75)
-          * urgency
-          * (distracted ? 1.45 : 1),
-      );
+      if (animal.species === 'caranguejo') {
+        animal.reactionT = 0;
+      } else {
+        const urgency = clamp(1.25 - distPlayer / (spec.visionRange * 0.9), 0.45, 1.25)
+          * (playerSpeed > 6 ? 0.72 : 1);
+        animal.reactionT = Math.max(
+          0.14,
+          animal.temperament.responseDelay
+            * (0.7 + animal.rng() * 0.75)
+            * urgency
+            * (distracted ? 1.45 : 1),
+        );
+      }
       animal.distractedT = 0;
       animal.vigilanceT = Math.max(animal.vigilanceT, 2.4);
     }
     // Calmo que só observava: se o jogador recua/some antes da
-    // resposta e a suspeita esfria, desiste de fugir.
+    // resposta e a suspeita esfria, desiste — e a suspeita cai
+    // abaixo do limiar, para não reidentificar sem ver de novo.
     if (animal.identified && animal.reactionT !== null
       && animal.suspicion < animal.temperament.threshold * 0.52
       && distPlayer > spec.visionRange * 0.55) {
       animal.identified = false;
       animal.reactionT = null;
+      animal.suspicion = Math.min(
+        animal.suspicion, animal.temperament.threshold * 0.45,
+      );
     }
+    let fleeing = false;
     if (animal.reactionT !== null) {
       animal.reactionT -= dt;
       if (animal.reactionT <= 0) {
         animal.reactionT = null;
-        animal.fleeT = Math.max(
-          animal.fleeT,
-          (1.25 + animal.rng() * 1.7)
-            * (0.75 + animal.temperament.reaction * 0.55)
-            * (animal.wounded ? 1.5 : 1),
-        );
+        this.startFlee(animal);
+        fleeing = true;
         // Quem foge agenda o alarme do grupo, com atraso de cada um.
         this.alertGroup(animal);
       }
-    }
-    animal.fleeT = Math.max(0, animal.fleeT - dt);
-
-    // Fuga comprometida: dura o fleeT e enquanto o perigo
-    // estiver perto; parar de correr atrás não para o bicho no
-    // mesmo instante, e ele só acalma olhando para trás.
-    const escapeRadius = spec.visionRange * (animal.wounded ? 0.95 : 0.72);
-    const fleeing = animal.identified && animal.reactionT === null
-      && (animal.fleeT > 0 || distPlayer < escapeRadius);
-    if (animal.identified && !fleeing && animal.reactionT === null
-      && animal.suspicion < animal.temperament.threshold * 0.45
-      && distPlayer > escapeRadius) {
-      animal.identified = false;
-      animal.wounded = false;
     }
 
     // Postura de alerta legível: sobe com a suspeita, cheia ao
@@ -1077,7 +1179,11 @@ export class Wildlife {
       animal.alertPose, alertTarget,
       Math.min(1, dt * (alertTarget > animal.alertPose ? 5 : 1.6)),
     );
-    return fleeing;
+    return {
+      fleeing,
+      inView: step.inView,
+      genericAlert: animal.genericAlertT > 0 && !step.inView,
+    };
   }
 
   /**
@@ -1475,7 +1581,7 @@ export class Wildlife {
           animal.state = 'fugir';
           animal.identified = true;
           animal.reactionT = null;
-          animal.fleeT = Math.max(animal.fleeT, 1.6);
+          this.startFlee(animal);
           animal.suspicion = animal.temperament.threshold;
         } else {
           // Tenta sair pulando, sem conseguir; olha para o jogador.
@@ -1506,15 +1612,20 @@ export class Wildlife {
           this.placeOnGround(animal, 0, true);
         }
       }
-      // Percepção como processo: visão no campo do olhar,
-      // audição que só faz virar, suspeita acumulada, atraso de
-      // resposta do temperamento. `fleeing` só vem depois disso.
-      const fleeing = this.updatePerception(
+      // Percepção como processo: olhar dirigido só com o
+      // jogador na periferia do campo de visão; ouvido/alarme
+      // é alerta genérico sem mirada. `fleeing` é compromisso
+      // próprio do bicho, sem sincronia com o jogador.
+      const perception = this.updatePerception(
         animal, dt, playerPos, playerSpeed, distPlayer,
       );
-      const alerted = !fleeing && animal.state !== 'voar'
+      const fleeing = perception.fleeing;
+      const visualAlert = !fleeing && animal.state !== 'voar'
         && (animal.identified
-          || animal.suspicion > animal.temperament.threshold * 0.3);
+          || (perception.inView
+            && animal.suspicion > animal.temperament.threshold * 0.3));
+      const alerted = visualAlert
+        || (!fleeing && animal.state !== 'voar' && perception.genericAlert);
 
       if (animal.species === 'gaivota') {
         if (animal.state !== 'voar' && fleeing) {
@@ -1529,7 +1640,7 @@ export class Wildlife {
           // Sem susto (jogador longe), circula a costa devagar em
           // vez de fugir em linha reta até sumir no horizonte.
           const circling = animal.timer > 3;
-          const calm = !fleeing && !animal.identified && distPlayer > 18;
+          const calm = !fleeing && !animal.identified;
           let moveDir = circling
             ? { x: dir.x * 0.4 - dir.z * 0.9, z: dir.z * 0.4 + dir.x * 0.9 }
             : dir;
@@ -1549,14 +1660,20 @@ export class Wildlife {
             const l = Math.hypot(moveDir.x, moveDir.z) || 1;
             moveDir = { x: moveDir.x / l, z: moveDir.z / l };
           }
+          const flySpeed = calm ? 4.6 : spec.fleeSpeed;
           this.moveAnimal(
             animal,
             this.socialDirection(animal, moveDir, calm ? 0.35 : 0),
-            calm ? 4.6 : spec.fleeSpeed, dt,
+            flySpeed, dt,
           );
+          if (fleeing) {
+            animal.fleeDistance = Math.max(
+              0, animal.fleeDistance - flySpeed * dt,
+            );
+          }
           // Não pousa perto do jogador: continua circulando alto
           // (vida no céu) e só desce com a praia livre.
-          const targetH = circling || distPlayer <= 18
+          const targetH = circling
             ? 8.5 + Math.sin(this.elapsed * 0.7 + animal.phase) * 2 : 0;
           animal.flyHeight = lerp(animal.flyHeight, targetH, Math.min(1, dt * 0.9));
           if (animal.timer <= 0 && animal.flyHeight < 0.6
@@ -1582,29 +1699,34 @@ export class Wildlife {
         animal.state = 'fugir';
         const dir = this.fleeDirection(animal, playerPos);
         const speed = spec.fleeSpeed * (animal.wounded ? 1.12 : 1);
-        // Fugindo junto, sem colar um no outro.
+        // Fugindo junto, sem colar um no outro. A distância
+        // percorrida consome o compromisso da fuga dele.
         this.moveAnimal(animal, this.socialDirection(animal, dir, 0.18), speed, dt);
+        animal.fleeDistance = Math.max(0, animal.fleeDistance - speed * dt);
         this.placeOnGround(animal, dt);
         this.animateAnimal(animal, dt, speed);
         continue;
       }
 
       if (alerted) {
-        // Alerta legível: para de pastar, levanta a cabeça e
-        // vira o corpo para olhar o jogador — virar leva tempo,
-        // principalmente quem ouviu atrás. Calmo recua devagar
-        // observando; arisco congela tenso até responder.
+        // Alerta visual: para de pastar, levanta a cabeça e vira
+        // o corpo para olhar o jogador que está na periferia do
+        // olhar. Alerta genérico (ouvido/alarme, jogador fora do
+        // cone): congela tenso olhando ao redor, sem virar o
+        // corpo nem a cabeça para o jogador.
         animal.state = 'alerta';
-        const bearing = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
-        const bodyTurn = this.angleDelta(animal.heading, bearing);
-        const headReach = animal.species === 'caranguejo' ? 0.55 : 1.05;
-        if (Math.abs(bodyTurn) > headReach) {
-          const turnRate = (animal.species === 'tartaruga' ? 0.75
-            : animal.species === 'caranguejo' ? 1.5 : 1.65)
-            * (0.7 + animal.temperament.reaction * 0.6);
-          animal.heading += clamp(bodyTurn, -turnRate * dt, turnRate * dt);
+        if (visualAlert) {
+          const bearing = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+          const bodyTurn = this.angleDelta(animal.heading, bearing);
+          const headReach = animal.species === 'caranguejo' ? 0.55 : 1.05;
+          if (Math.abs(bodyTurn) > headReach) {
+            const turnRate = (animal.species === 'tartaruga' ? 0.75
+              : animal.species === 'caranguejo' ? 1.5 : 1.65)
+              * (0.7 + animal.temperament.reaction * 0.6);
+            animal.heading += clamp(bodyTurn, -turnRate * dt, turnRate * dt);
+          }
         }
-        const calmBacking = !animal.identified
+        const calmBacking = visualAlert && !animal.identified
           && animal.temperament.reaction < 0.55
           && distPlayer < spec.visionRange * 0.55
           && playerSpeed < 6;
@@ -1920,7 +2042,8 @@ export class Wildlife {
         * (1.15 - best.temperament.reaction * 0.6);
       best.state = 'alerta';
     } else if (best.state === 'fugir' || best.state === 'voar') {
-      best.fleeT = Math.max(best.fleeT, 1.8);
+      // Golpe fugindo estende o compromisso da fuga dele.
+      this.startFlee(best, true);
     }
     this.alertGroup(best, 1.6);
     this.cb.discover('caca');

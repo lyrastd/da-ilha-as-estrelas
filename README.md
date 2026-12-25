@@ -52,17 +52,27 @@ Na v6 da Camada 4, a percepção deixou de ser interruptor de
 distância: cada espécie tem campo de visão ao redor do olhar
 (cabeça virando em vigia, pastando de cabeça baixa distraído) e
 a suspeita acumula conforme distância, movimento e tempo
-exposto — fora do olhar, correr atrás não identifica ninguém.
-A audição é canal separado e fraco: barulho perto atrás faz o
-bicho virar para olhar, com teto de suspeita abaixo da fuga;
-passo devagar atrás passa despercebido até bem perto. Cada
-indivíduo tem temperamento próprio (arisco identifica cedo,
-calmo observa e recua, distraído demora), atraso de resposta
-variado entre identificar e fugir, fuga comprometida que não
-para no instante em que o jogador para e alarme social com
-atraso de cada companheiro. Cabeça levantada, corpo tenso,
-pinça/asa prontas denunciam o alerta antes da fuga. População,
-terreno, modelagem e save não mudaram.
+exposto. Cada indivíduo tem temperamento próprio (arisco
+identifica cedo, calmo observa e recua, distraído demora) e
+atraso de resposta variado entre identificar e fugir. Cabeça
+levantada, corpo tenso, pinça/asa prontas denunciam o alerta
+antes da fuga.
+
+Na v7, a fuga ganhou compromisso próprio: distância e teto de
+tempo decididos pelo bicho e pelo temperamento ao começar a
+fugir, sem parar em sincronia com o jogador parar nem reagir
+na hora quando ele volta a andar/correr em direção ao bicho.
+Ao terminar a fuga, o episódio de percepção zera — fugir de
+novo exige perceber outra vez. Bicho só percebe e olha para o
+jogador se ele entrar na periferia do campo de visão; audição
+e alarme do grupo só geram alerta genérico olhando ao redor,
+sem mirar o jogador e sem fuga sem ver. Caranguejo que viu
+reage instantâneo, sem o atraso das outras espécies.
+As conchas coletáveis deixaram o trio fixo: cada ponto sorteia
+o conjunto (individual é o mais comum, 4+ é raro) e cada concha
+tem tamanho, cor, giro e inclinação próprios, assentada na
+orientação do solo da posição dela; a coleta do ponto não muda.
+População, terreno, modelagem e save não mudaram.
 
 ## Como rodar
 
