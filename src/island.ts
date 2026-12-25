@@ -240,17 +240,33 @@ export function buildTerrain(): THREE.Mesh {
 }
 
 /**
- * Deforma a malha do terreno pela escavação (v12): cada vértice
- * desce a depressão da grade fina e ganha a cor da CAMADA
- * exposta naquela profundidade (areia, terra dura, pedra — o
- * perfil do subsolo revelado, não terra mexida genérica).
+ * Deforma a malha do terreno pela escavação suave (v14): cada
+ * vértice desce a depressão dos golpes naquele ponto e ganha a
+ * cor da CAMADA exposta naquela profundidade (areia, terra
+ * dura, pedra — o perfil do subsolo revelado, não terra mexida
+ * genérica). Nenhuma geometria nova: o buraco é o próprio
+ * campo de alturas da malha, com quinas arredondadas pela
+ * curva de queda do golpe.
  *
- * Localizada: com `region`, só os vértices perto do golpe são
- * tocados (índice espacial construído uma vez) e só as normais
- * dos triângulos afetados são refeitas — cavar não reconstrói
- * a ilha inteira a cada golpe. Sem região (carregar o save),
- * deforma tudo uma vez.
+ * Otimizado como o Thiago pediu: índice espacial de vértices
+ * ÚNICOS construído uma vez (a malha facetada repete cada
+ * vértice em vários triângulos — calcula uma vez, escreve em
+ * todas as cópias), altura-base guardada (sem reavaliar o
+ * relevo analítico a cada golpe) e, com `region`, só os
+ * vértices do entorno do golpe e as normais dos triângulos
+ * tocados são refeitos. Sem região (carregar o save), deforma
+ * tudo uma vez.
  */
+interface DeformVertex {
+  x: number;
+  z: number;
+  baseY: number;
+  /** Índices do mesmo vértice na malha não-indexada. */
+  indices: number[];
+  /** Faces que usam este vértice. */
+  faces: number[];
+}
+
 export function deformTerrain(
   mesh: THREE.Mesh,
   depressionAt: (x: number, z: number) => number,
@@ -263,52 +279,69 @@ export function deformTerrain(
   const base = (mesh.userData.baseColors as Float32Array | undefined)
     ?? (colors.array as Float32Array).slice();
   mesh.userData.baseColors = base;
-  // Índice espacial dos vértices (células de 4 m), uma vez só.
-  let grid = mesh.userData.vertexGrid as Map<string, number[]> | undefined;
+  // Índice espacial de vértices únicos (células de 2 m), uma vez só.
+  let grid = mesh.userData.deformGrid as Map<string, DeformVertex[]> | undefined;
   if (!grid) {
     grid = new Map();
+    const byKey = new Map<string, DeformVertex>();
     for (let i = 0; i < pos.count; i++) {
-      const key = `${Math.floor(pos.getX(i) / 4)},${Math.floor(pos.getZ(i) / 4)}`;
-      const list = grid.get(key) ?? [];
-      list.push(i);
-      grid.set(key, list);
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const key = `${Math.round(x * 64)},${Math.round(z * 64)}`;
+      let vertex = byKey.get(key);
+      if (!vertex) {
+        vertex = { x, z, baseY: pos.getY(i), indices: [], faces: [] };
+        byKey.set(key, vertex);
+        const cellKey = `${Math.floor(x / 2)},${Math.floor(z / 2)}`;
+        const list = grid.get(cellKey) ?? [];
+        list.push(vertex);
+        grid.set(cellKey, list);
+      }
+      vertex.indices.push(i);
+      const face = Math.floor(i / 3);
+      if (!vertex.faces.includes(face)) vertex.faces.push(face);
     }
-    mesh.userData.vertexGrid = grid;
+    mesh.userData.deformGrid = grid;
   }
-  let indices: number[];
+  const vertices: DeformVertex[] = [];
   if (region) {
-    indices = [];
-    const minX = Math.floor((region.x - region.radius) / 4);
-    const maxX = Math.floor((region.x + region.radius) / 4);
-    const minZ = Math.floor((region.z - region.radius) / 4);
-    const maxZ = Math.floor((region.z + region.radius) / 4);
+    const minX = Math.floor((region.x - region.radius) / 2);
+    const maxX = Math.floor((region.x + region.radius) / 2);
+    const minZ = Math.floor((region.z - region.radius) / 2);
+    const maxZ = Math.floor((region.z + region.radius) / 2);
     for (let ix = minX; ix <= maxX; ix++) {
       for (let iz = minZ; iz <= maxZ; iz++) {
-        for (const i of grid.get(`${ix},${iz}`) ?? []) {
-          if (Math.hypot(pos.getX(i) - region.x, pos.getZ(i) - region.z)
-            <= region.radius) indices.push(i);
+        for (const vertex of grid.get(`${ix},${iz}`) ?? []) {
+          if (Math.hypot(vertex.x - region.x, vertex.z - region.z)
+            <= region.radius) vertices.push(vertex);
         }
       }
     }
   } else {
-    indices = Array.from({ length: pos.count }, (_, i) => i);
+    for (const list of grid.values()) vertices.push(...list);
   }
   const soil = new THREE.Color(0x6e5233);
   const tmp = new THREE.Color();
   const faces = new Set<number>();
-  for (const i of indices) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const depth = depressionAt(x, z);
-    pos.setY(i, terrainHeight(x, z) - depth);
-    tmp.setRGB(base[i * 3], base[i * 3 + 1], base[i * 3 + 2]);
+  for (const vertex of vertices) {
+    const depth = depressionAt(vertex.x, vertex.z);
+    const y = vertex.baseY - depth;
+    const first = vertex.indices[0];
+    tmp.setRGB(base[first * 3], base[first * 3 + 1], base[first * 3 + 2]);
     if (depth > 0.015) {
-      const exposed = exposedColorAt?.(x, z, depth);
-      if (exposed) tmp.lerp(exposed, 0.92);
-      else tmp.lerp(soil, Math.min(0.94, 0.55 + depth * 0.55));
+      // Cor da camada por profundidade, misturada conforme o
+      // ombro do buraco: borda rasa ainda mostra o solo de cima,
+      // parede/fundo mostram a camada exposta — sem faixa dura.
+      const exposed = exposedColorAt?.(vertex.x, vertex.z, depth);
+      const amount = Math.min(0.97, depth * 2.2);
+      if (exposed) tmp.lerp(exposed, amount);
+      else tmp.lerp(soil, amount);
     }
-    colors.setXYZ(i, tmp.r, tmp.g, tmp.b);
-    faces.add(Math.floor(i / 3));
+    for (const i of vertex.indices) {
+      pos.setY(i, y);
+      colors.setXYZ(i, tmp.r, tmp.g, tmp.b);
+    }
+    for (const face of vertex.faces) faces.add(face);
   }
   // Normais só dos triângulos tocados (malha não-indexada,
   // facetada: normal da face nos três vértices).

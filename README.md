@@ -187,9 +187,9 @@ cascalho no meio, pedra e rocha embaixo, com o teto da pedra
 raso na costa rochosa/encosta e fundo na areia, e bolsões de
 pedra enterrados. Cavar só revela as camadas: a parede do
 buraco mostra as faixas por profundidade e o fundo ganha a cor
-da camada em que parou. A grade é fina (0,7 m) e a fatia é de
-um palmo (0,25 m): mirar um ponto escava a célula daquele
-ponto, mirar a PAREDE escava a célula atrás dela, na direção
+da camada em que parou. A fatia é de um palmo (0,25 m): mirar
+um ponto escava naquele ponto, mirar a PAREDE escava atrás
+dela, na direção
 mirada — aprofundar, alargar e abrir passagem lateral são o
 mesmo gesto (passagem é trincheira aberta, sem teto: o mundo é
 heightfield, limite declarado). Quanto mais fundo, mais duro:
@@ -200,18 +200,38 @@ picareta continua — revezar é regra do material, ferramenta
 errada bate e não tira nada (pá raspando pedra desgasta à toa).
 Fatia de pedra rende pedra na mochila, cascalho às vezes.
 Limites: 3,0 m abaixo da superfície original, piso nunca abaixo
-de −0,35 m (lençol d'água na praia), até 700 células escavadas
-salvas. Soterrado tem profundidade própria (0,5–1,25 m) e só
+de −0,35 m (lençol d'água na praia), até 900 golpes salvos. Soterrado tem profundidade própria (0,5–1,25 m) e só
 aparece escavando até ela; aterrar por cima esconde de novo.
 Fosso de 1,0 m+ continua prendendo bicho pequeno (poço ou
 trincheira, pela profundidade sob os pés), parede escavada se
-sobe escalando devagar, não andando. Desempenho: deformação da
-malha localizada no golpe (índice espacial de vértices, normais
-só dos triângulos tocados) — na bancada, 10 fatias até 2,5 m
-revezando pá (11 golpes) e picareta (6) custaram ~16 ms no
-total. Save antigo (grade grossa de 1,4 m) migra cada célula
-para o bloco 2×2 da grade fina, mesmo centro e profundidade.
-Closes e simulação em `preview-mao/v36-*.png` / `v36.ts`.
+sobe escalando devagar, não andando. Closes e simulação em `preview-mao/v36-*.png` / `v36.ts`.
+
+Na v14, a escavação foi reformada a pedido do Thiago (buraco
+muito quadrado, abrupto e pesado): nada de grade de células com
+parede/fundo próprios. Cada fatia removida é um GOLPE salvo
+(posição, raio de 1,8 m, profundidade) e a depressão é o
+máximo dos golpes com curva suave de queda — fundo arredondado,
+quina viva nenhuma, trincheira de fundo contínuo ao cavar em
+linha. O buraco é só altura menor nos vértices da malha do
+terreno que já existe, colorida pela camada do subsolo naquela
+profundidade; colisão, apoio e bicho leem a mesma altura, sem
+grade para consultar (índice espacial de golpes por trecho de
+2 m). Só o entorno do golpe recalcula: vértices únicos num raio
+pequeno (a malha facetada repete cada vértice — calcula uma
+vez, escreve nas cópias), altura-base guardada sem reavaliar o
+relevo analítico, cor da camada com cache por trecho/faixa e
+normais só dos triângulos tocados. Save enxuto guarda os golpes
+compactados e reconstrói ao carregar; buracos das grades
+antigas (1,4 m e 0,7 m) migram para golpes no mesmo centro e
+profundidade, sem perder o que foi cavado. Tudo que dependia
+da escavação continua sobre a mesma depressão: cavar na
+parede/passagem lateral, pá × picareta por camada, soterrado,
+fosso, aterrar (reduz o golpe que mais contribui no ponto),
+objeto sem apoio caindo, cone de raiz e desabamento por base.
+Custo medido na bancada v38 com 200 marcas abertas: golpe
+mediano de 5,17 ms (v13, reconstruindo paredes de todas as
+células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
+Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
 Na v13, apoio é de verdade (lógica pura em `src/support.ts`):
 cavar embaixo de planta, pedra pequena, galho, flor, fonte

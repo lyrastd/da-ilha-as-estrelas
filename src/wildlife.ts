@@ -1,19 +1,19 @@
 import * as THREE from 'three';
 import {
-  ANIMAL_POPULATION_VERSION, EXCAVATION_VERSION, HOLE_CELL,
-  HOLE_MAX_CELLS, HOLE_MAX_LEVEL, HOLE_MIN_FLOOR_Y, HOLE_STEP,
-  SPECIES, SPECIES_LIST, TRAP_LEVEL,
+  ANIMAL_POPULATION_VERSION, DIG_MAX_STROKES, DIG_RADIUS,
+  EXCAVATION_VERSION, HOLE_MAX_DEPTH, HOLE_MAX_LEVEL,
+  HOLE_MIN_FLOOR_Y, HOLE_STEP, SPECIES, SPECIES_LIST, TRAP_DEPTH,
   animalBrushFactorAt, animalGroupId, animalPathBlocked,
   animalWaterState, buriedSpots, carcassPrompt, carcassStage,
-  diggableSoil, excavationHit, fleeCommitment,
-  groupAlarmDelay, habitatOk, holeCellAt, migrateCarcassParts,
-  holeCenter, holeDepression, holeKey, huntDamage, initialAnimalSpots,
-  migrateLegacyHoles, populationHealth, resolveAnimalCollision,
-  rollTemperament, rootAllowedDepression, rootSoilLayer, rootZoneAtCell,
-  rootZoneRadius, soilLayerAt, stepPerception,
+  compactStrokes, diggableSoil, excavationHit, fleeCommitment,
+  groupAlarmDelay, habitatOk, huntDamage, initialAnimalSpots,
+  migrateCarcassParts, migrateCellsToStrokes, populationHealth,
+  resolveAnimalCollision, rollTemperament, rootAllowedDepression,
+  rootSoilLayer, rootZoneAtPoint, rootZoneRadius, soilLayerAt,
+  stepPerception, strokeDepression,
   type AnimalBrushZone, type AnimalObstacle, type AnimalTemperament,
-  type AnimalWaterState, type BuriedSpot, type HoleCell,
-  type RootObstacle, type SoilLayer, type Species,
+  type AnimalWaterState, type BuriedSpot, type DigStroke,
+  type HoleCell, type RootObstacle, type SoilLayer, type Species,
 } from './animals';
 import { CONFIG } from './config';
 import { coastMetrics } from './density';
@@ -45,10 +45,11 @@ import { clamp, lerp, makeRng, smoothstep } from './noise';
  *
  * Caça pelo golpe da ferramenta equipada (mira e alcance);
  * carcaça é fonte por partes (carne/couro/osso/pena, uma coleta
- * por vez) e o animal renasce longe depois. A pá cava em grade
- * de células só em solo macio: buraco deforma a malha do terreno
- * e o apoio lê a mesma depressão, fosso fundo prende bicho
- * pequeno e cavar a célula certa desenterra o que foi soterrado.
+ * por vez) e o animal renasce longe depois. A escavação suave
+ * (v14) guarda golpes (posição, raio, profundidade): o buraco é
+ * depressão arredondada no campo de alturas da malha existente,
+ * o apoio lê a mesma altura, fosso fundo prende bicho pequeno e
+ * cavar até a profundidade desenterra o que foi soterrado.
  */
 
 export interface SavedCarcass {
@@ -61,8 +62,11 @@ export interface SavedCarcass {
 }
 
 export interface Layer4Save {
+  /** Golpes de escavação suaves (formato 3). */
+  strokes?: DigStroke[];
+  /** Buracos dos formatos de grade antigos (só para migrar). */
   holes?: HoleCell[];
-  /** Formato da escavação (2 = grade fina com camadas). */
+  /** Formato da escavação (3 = golpes suaves no campo de alturas). */
   excavationVersion?: number;
   buriedTaken?: number[];
   carcasses?: SavedCarcass[];
@@ -75,7 +79,7 @@ export interface Layer4Callbacks {
   popup: (text: string, icon?: string) => void;
   discover: (key: string) => void;
   save: () => void;
-  /** Fatia escavada/aterrada: apoio de objetos/estruturas muda. */
+  /** Golpe escavado/aterrado: apoio de objetos/estruturas muda. */
   excavationChanged?: (x: number, z: number) => void;
 }
 
@@ -699,8 +703,14 @@ function buildAnimalModel(
 export class Wildlife {
   readonly group = new THREE.Group();
   private animals: Animal[] = [];
-  private holes = new Map<string, HoleCell>();
-  private holeGroup = new THREE.Group();
+  /** Golpes de escavação e índice espacial deles (células de 2 m). */
+  private strokes: DigStroke[] = [];
+  private strokeGrid = new Map<string, DigStroke[]>();
+  /** Fatia rachando: golpes já dados no ponto/material atuais. */
+  private pendingDig: {
+    x: number; z: number; material: string; hits: number;
+  } | null = null;
+  private crackMesh: THREE.Mesh | null = null;
   private buried: BuriedSpot[];
   private buriedTaken = new Set<number>();
   private buriedRevealed = new Set<number>();
@@ -731,7 +741,7 @@ export class Wildlife {
 
   constructor(private cb: Layer4Callbacks) {
     this.group.name = 'vida-selvagem';
-    this.group.add(this.holeGroup, this.buriedGroup);
+    this.group.add(this.buriedGroup);
     this.buried = buriedSpots(CONFIG.seed, terrainHeight, terrainSlope);
     for (const species of SPECIES_LIST) {
       // População inicial já distribuída pelos habitats, com vida
@@ -912,30 +922,78 @@ export class Wildlife {
 
   private deform(region?: { x: number; z: number; radius: number }): void {
     if (this.terrain) {
+      // Cor da camada por profundidade, com cache por trecho de
+      // 2 m e faixa de profundidade: o perfil do subsolo é do
+      // lugar, não precisa recalcular por vértice.
+      const colorCache = new Map<string, THREE.Color>();
       deformTerrain(
         this.terrain,
         (x, z) => this.depressionAt(x, z),
         region,
-        // Cor da camada exposta naquela profundidade: o fundo e a
-        // parede mostram areia/terra dura/pedra conforme o perfil.
-        (x, z, depth) => new THREE.Color(soilLayerAt(
-          CONFIG.seed, x, z, depth,
-          coastMetrics(x, z).sandiness, terrainSlope(x, z),
-        ).color),
+        (x, z, depth) => {
+          const key = `${Math.round(x / 2)},${Math.round(z / 2)},${Math.round(depth * 4)}`;
+          let color = colorCache.get(key);
+          if (!color) {
+            color = new THREE.Color(soilLayerAt(
+              CONFIG.seed, x, z, depth,
+              coastMetrics(x, z).sandiness, terrainSlope(x, z),
+            ).color);
+            // Faixa alternada por fatia: a estratificação lê na
+            // parede mesmo com a malha grossa do terreno.
+            if (Math.floor(depth / HOLE_STEP) % 2 === 1) {
+              color.multiplyScalar(0.8);
+            }
+            colorCache.set(key, color);
+          }
+          return color;
+        },
       );
     }
-    this.rebuildHoleVisuals();
+    this.updateCrackVisual();
+  }
+
+  /** Registra um golpe no índice espacial (consulta só a vizinhança). */
+  private addStroke(stroke: DigStroke): void {
+    this.strokes.push(stroke);
+    const cell = 2;
+    const minX = Math.floor((stroke.x - stroke.r) / cell);
+    const maxX = Math.floor((stroke.x + stroke.r) / cell);
+    const minZ = Math.floor((stroke.z - stroke.r) / cell);
+    const maxZ = Math.floor((stroke.z + stroke.r) / cell);
+    for (let ix = minX; ix <= maxX; ix++) {
+      for (let iz = minZ; iz <= maxZ; iz++) {
+        const key = `${ix},${iz}`;
+        const list = this.strokeGrid.get(key) ?? [];
+        list.push(stroke);
+        this.strokeGrid.set(key, list);
+      }
+    }
+    // Aterros zerados não acumulam para sempre na memória.
+    if (this.strokes.length > DIG_MAX_STROKES * 1.6) {
+      this.strokes = compactStrokes(this.strokes);
+      this.strokeGrid.clear();
+      const kept = this.strokes;
+      this.strokes = [];
+      for (const keptStroke of kept) this.addStroke(keptStroke);
+    }
+  }
+
+  private nearbyStrokes(x: number, z: number): DigStroke[] {
+    return this.strokeGrid.get(
+      `${Math.floor(x / 2)},${Math.floor(z / 2)}`,
+    ) ?? [];
   }
 
   depressionAt(x: number, z: number): number {
-    const depression = holeDepression(this.holes, x, z);
+    if (this.strokes.length === 0) return 0;
+    const depression = strokeDepression(this.nearbyStrokes(x, z), x, z);
     if (depression <= 0 || this.roots.length === 0) return depression;
-    // Pedestal em CONE da raiz: mesmo buraco antigo (save da
-    // v12) sob o tronco não deixa a árvore flutuando. A
-    // depressão permitida cresce com a distância do tronco
-    // (rampa do cone) até o raio máximo; além dele, parede
-    // vertical livre. O solo que sobra ao cavar o entorno tem
-    // exatamente esse perfil inclinado, abrindo para baixo.
+    // Pedestal em CONE da raiz: mesmo buraco antigo sob o tronco
+    // não deixa a árvore flutuando. A depressão permitida cresce
+    // com a distância do tronco (rampa do cone) até o raio
+    // máximo; além dele, parede vertical livre. O solo que sobra
+    // ao cavar o entorno tem exatamente esse perfil inclinado,
+    // abrindo para baixo.
     let allowed = depression;
     for (const root of this.nearbyRoots(x, z)) {
       const dist = Math.hypot(x - root.x, z - root.z);
@@ -952,174 +1010,50 @@ export class Wildlife {
   }
 
   holeLevelAt(x: number, z: number): number {
-    const cell = holeCellAt(x, z);
-    return this.holes.get(holeKey(cell.cx, cell.cz))?.level ?? 0;
+    return Math.round(this.depressionAt(x, z) / HOLE_STEP);
   }
 
-  /** Zona de raiz da célula: base intocável, raiz cortável ou nada. */
-  rootZoneAt(cx: number, cz: number, level: number): 'base' | 'raiz' | null {
-    const c = holeCenter(cx, cz);
-    return rootZoneAtCell(cx, cz, level, this.nearbyRoots(c.x, c.z));
+  /** Zona de raiz do ponto: base intocável, raiz cortável ou nada. */
+  rootZoneAt(x: number, z: number, depth: number): 'base' | 'raiz' | null {
+    return rootZoneAtPoint(x, z, depth, this.nearbyRoots(x, z));
   }
 
-  /** Camada do subsolo na fatia atual de uma célula. */
-  private layerAtCell(cx: number, cz: number, level: number): SoilLayer {
-    if (this.rootZoneAt(cx, cz, level) === 'raiz') return rootSoilLayer();
-    const c = holeCenter(cx, cz);
+  /** Camada do subsolo na fatia atual de um ponto. */
+  private layerAtPoint(x: number, z: number, depth: number): SoilLayer {
+    if (this.rootZoneAt(x, z, depth) === 'raiz') return rootSoilLayer();
     return soilLayerAt(
-      CONFIG.seed, c.x, c.z, level * HOLE_STEP + HOLE_STEP / 2,
-      coastMetrics(c.x, c.z).sandiness, terrainSlope(c.x, c.z),
+      CONFIG.seed, x, z, depth + HOLE_STEP / 2,
+      coastMetrics(x, z).sandiness, terrainSlope(x, z),
     );
   }
 
   /**
-   * Paredes do buraco com as camadas expostas: para cada borda
-   * onde a célula é mais funda que a vizinha, uma faixa por fatia
-   * com a cor do material daquela profundidade — o perfil do
-   * subsolo lido na parede, revelado conforme cava. Montinhos de
-   * terra tirada só na borda, esparsos. Geometria única fundida.
+   * Mancha de rachadura da fatia em andamento — um disco só,
+   * seguindo o ponto mirado. Parede/fundo do buraco são a
+   * própria malha do terreno deformada e colorida por camada;
+   * nenhuma geometria por célula para reconstruir a cada golpe.
    */
-  private rebuildHoleVisuals(): void {
-    for (const child of [...this.holeGroup.children]) {
-      child.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
-        const mat = mesh.material as THREE.Material | undefined;
-        mat?.dispose();
-      });
+  private updateCrackVisual(): void {
+    if (!this.pendingDig || this.pendingDig.hits <= 0) {
+      if (this.crackMesh) this.crackMesh.visible = false;
+      return;
     }
-    this.holeGroup.clear();
-    const positions: number[] = [];
-    const colors: number[] = [];
-    const color = new THREE.Color();
-    const dirs = [
-      { dx: 1, dz: 0 }, { dx: -1, dz: 0 }, { dx: 0, dz: 1 }, { dx: 0, dz: -1 },
-    ];
-    const moundMat = new THREE.MeshStandardMaterial({
-      color: 0x7a5c38, flatShading: true, roughness: 1,
-    });
-    for (const hole of this.holes.values()) {
-      if (hole.level <= 0) continue;
-      const c = holeCenter(hole.cx, hole.cz);
-      let perimeter: { dx: number; dz: number } | null = null;
-      for (const dir of dirs) {
-        const neighbor = this.holes.get(
-          holeKey(hole.cx + dir.dx, hole.cz + dir.dz),
-        );
-        const neighborLevel = neighbor?.level ?? 0;
-        if (neighborLevel === 0) perimeter = dir;
-        if (hole.level <= neighborLevel) continue;
-        // Corte inclinado do solo: o topo da parede avança para
-        // a célula vizinha e a base recua para a funda, seguindo
-        // a rampa da depressão — faixas de camada sobre a rampa,
-        // não painel vertical espetado no terreno.
-        const perpX = dir.dz * (HOLE_CELL / 2 - 0.02);
-        const perpZ = dir.dx * (HOLE_CELL / 2 - 0.02);
-        const outer = HOLE_CELL / 2 + 0.17;
-        const inner = HOLE_CELL / 2 - 0.09;
-        const span = Math.max(1, hole.level - neighborLevel);
-        for (let slice = neighborLevel; slice < hole.level; slice++) {
-          const edgeX = c.x + dir.dx * (HOLE_CELL / 2);
-          const edgeZ = c.z + dir.dz * (HOLE_CELL / 2);
-          const layer = soilLayerAt(
-            CONFIG.seed, edgeX, edgeZ, slice * HOLE_STEP + HOLE_STEP / 2,
-            coastMetrics(edgeX, edgeZ).sandiness,
-            terrainSlope(edgeX, edgeZ),
-          );
-          color.setHex(layer.color);
-          // Variação leve por fatia/célula: camada não é tinta chapada.
-          const shade = 0.92 + ((hole.cx * 7 + hole.cz * 13 + slice * 5) % 5) * 0.04;
-          const offTop = lerp(outer, inner, (slice - neighborLevel) / span);
-          const offBot = lerp(
-            outer, inner, (slice + 1 - neighborLevel) / span,
-          );
-          const topAX = c.x + dir.dx * offTop - perpX;
-          const topAZ = c.z + dir.dz * offTop - perpZ;
-          const topBX = c.x + dir.dx * offTop + perpX;
-          const topBZ = c.z + dir.dz * offTop + perpZ;
-          const botAX = c.x + dir.dx * offBot - perpX;
-          const botAZ = c.z + dir.dz * offBot - perpZ;
-          const botBX = c.x + dir.dx * offBot + perpX;
-          const botBZ = c.z + dir.dz * offBot + perpZ;
-          const quad = [
-            [topAX, terrainHeight(topAX, topAZ) - slice * HOLE_STEP + 0.04, topAZ],
-            [topBX, terrainHeight(topBX, topBZ) - slice * HOLE_STEP + 0.04, topBZ],
-            [botBX, terrainHeight(botBX, botBZ) - (slice + 1) * HOLE_STEP - 0.04, botBZ],
-            [topAX, terrainHeight(topAX, topAZ) - slice * HOLE_STEP + 0.04, topAZ],
-            [botBX, terrainHeight(botBX, botBZ) - (slice + 1) * HOLE_STEP - 0.04, botBZ],
-            [botAX, terrainHeight(botAX, botAZ) - (slice + 1) * HOLE_STEP - 0.04, botAZ],
-          ];
-          for (const v of quad) {
-            positions.push(v[0], v[1], v[2]);
-            colors.push(color.r * shade, color.g * shade, color.b * shade);
-          }
-        }
-      }
-      // Fundo da célula com a cor da camada em que parou (a malha
-      // do terreno é grossa demais para a grade fina sozinha).
-      {
-        const layer = this.layerAtCell(hole.cx, hole.cz, hole.level);
-        color.setHex(layer.color);
-        const shade = 0.88 + ((hole.cx * 11 + hole.cz * 7) % 4) * 0.05;
-        const h = HOLE_CELL / 2 - 0.02;
-        const corners = [
-          [c.x - h, c.z - h], [c.x + h, c.z - h],
-          [c.x + h, c.z + h], [c.x - h, c.z + h],
-        ].map(([x, z]) => [
-          x, terrainHeight(x, z) - hole.level * HOLE_STEP + 0.03, z,
-        ]);
-        for (const v of [
-          corners[0], corners[2], corners[1],
-          corners[0], corners[3], corners[2],
-        ]) {
-          positions.push(v[0], v[1], v[2]);
-          colors.push(color.r * shade, color.g * shade, color.b * shade);
-        }
-      }
-      // Terra tirada na borda: um montinho esparso por trecho de
-      // perímetro, não um anel de bolas em volta de cada célula.
-      if (perimeter && ((hole.cx * 31 + hole.cz * 17) % 3 + 3) % 3 === 0) {
-        const rng = makeRng(CONFIG.seed ^ (hole.cx * 131 + hole.cz * 17));
-        const x = c.x + perimeter.dx * (HOLE_CELL / 2 + 0.32) + (rng() - 0.5) * 0.3;
-        const z = c.z + perimeter.dz * (HOLE_CELL / 2 + 0.32) + (rng() - 0.5) * 0.3;
-        const mound = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(0.13 + rng() * 0.09, 0), moundMat,
-        );
-        mound.position.set(x, this.groundHeightAt(x, z) + 0.04, z);
-        mound.scale.y = 0.55;
-        mound.rotation.set(rng() * 3, rng() * 3, rng() * 3);
-        mound.castShadow = true;
-        this.holeGroup.add(mound);
-      }
-      // Fatia rachando: mancha escura no fundo conforme os golpes.
-      if ((hole.hits ?? 0) > 0) {
-        const crack = new THREE.Mesh(
-          new THREE.CircleGeometry(0.24, 8),
-          new THREE.MeshBasicMaterial({
-            color: 0x2e2118, transparent: true,
-            opacity: 0.3 + Math.min(0.4, (hole.hits ?? 0) * 0.15),
-            depthWrite: false,
-          }),
-        );
-        crack.rotation.x = -Math.PI / 2;
-        crack.position.set(c.x, this.groundHeightAt(c.x, c.z) + 0.04, c.z);
-        this.holeGroup.add(crack);
-      }
-    }
-    if (positions.length > 0) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute(
-        'position', new THREE.Float32BufferAttribute(positions, 3),
+    if (!this.crackMesh) {
+      this.crackMesh = new THREE.Mesh(
+        new THREE.CircleGeometry(0.3, 10),
+        new THREE.MeshBasicMaterial({
+          color: 0x2e2118, transparent: true, opacity: 0.45,
+          depthWrite: false,
+        }),
       );
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-      geo.computeVertexNormals();
-      const walls = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-        vertexColors: true, flatShading: true, roughness: 1,
-        side: THREE.DoubleSide,
-      }));
-      walls.receiveShadow = true;
-      this.holeGroup.add(walls);
+      this.crackMesh.rotation.x = -Math.PI / 2;
+      this.group.add(this.crackMesh);
     }
+    const { x, z, hits } = this.pendingDig;
+    this.crackMesh.visible = true;
+    (this.crackMesh.material as THREE.MeshBasicMaterial).opacity
+      = 0.3 + Math.min(0.4, hits * 0.15);
+    this.crackMesh.position.set(x, this.groundHeightAt(x, z) + 0.04, z);
   }
 
   /** Partículas do impacto: terra/pedra voando do ponto do golpe. */
@@ -1204,17 +1138,17 @@ export class Wildlife {
 
   /**
    * Alvo da escavação pela mira: marcha o raio até a superfície
-   * escavada. Mirando o fundo, a célula é a do ponto; mirando a
-   * PAREDE (superfície íngreme do buraco, olhar não vertical), a
-   * célula é a de trás da parede, na direção mirada — é assim
+   * escavada. Mirando o fundo, cava naquele ponto; mirando a
+   * PAREDE (superfície íngreme do buraco, olhar não vertical), o
+   * golpe entra atrás da parede, na direção mirada — é assim
    * que se alarga e se abre passagem lateral.
    */
   private aimedExcavation(
     playerPos: THREE.Vector3,
     camDir: THREE.Vector3,
   ): {
-    cx: number; cz: number; hit: THREE.Vector3; wall: boolean;
-    level: number; layer: SoilLayer;
+    x: number; z: number; hit: THREE.Vector3; wall: boolean;
+    depth: number; layer: SoilLayer;
   } | null {
     let hit: THREE.Vector3 | null = null;
     for (let d = 0.35; d <= 3.9; d += 0.06) {
@@ -1248,36 +1182,42 @@ export class Wildlife {
     let tz = hit.z;
     if (wall) {
       const flat = Math.hypot(camDir.x, camDir.z) || 1;
-      tx += (camDir.x / flat) * 0.45;
-      tz += (camDir.z / flat) * 0.45;
+      tx += (camDir.x / flat) * 0.4;
+      tz += (camDir.z / flat) * 0.4;
     }
-    const cell = holeCellAt(tx, tz);
-    const level = this.holes.get(holeKey(cell.cx, cell.cz))?.level ?? 0;
+    const depth = this.depressionAt(tx, tz);
     return {
-      ...cell, hit, wall, level,
-      layer: this.layerAtCell(cell.cx, cell.cz, level),
+      x: tx, z: tz, hit, wall, depth,
+      layer: this.layerAtPoint(tx, tz, depth),
     };
   }
 
   /** Por que não dá para escavar aqui (null = dá). */
   private excavationBlock(
-    cx: number, cz: number, level: number,
+    x: number, z: number, depth: number,
   ): string | null {
-    const c = holeCenter(cx, cz);
-    const surfaceY = terrainHeight(c.x, c.z);
-    if (this.rootZoneAt(cx, cz, level) === 'base') {
+    const surfaceY = terrainHeight(x, z);
+    if (this.rootZoneAt(x, z, depth) === 'base') {
       return 'Base da raiz — a árvore se apoia aqui; cave só o entorno';
     }
     if (surfaceY < -0.25) return 'Debaixo d\'água não se cava';
-    if (level >= HOLE_MAX_LEVEL) return 'Fundo demais — a terra não cede mais';
-    if (surfaceY - (level + 1) * HOLE_STEP < HOLE_MIN_FLOOR_Y) {
+    if (depth >= HOLE_MAX_DEPTH - 0.01) {
+      return 'Fundo demais — a terra não cede mais';
+    }
+    if (surfaceY - depth - HOLE_STEP < HOLE_MIN_FLOOR_Y) {
       return 'O lençol d\'água aparece — não dá para aprofundar';
     }
-    if (level === 0 && !this.holes.has(holeKey(cx, cz))
-      && this.holes.size >= HOLE_MAX_CELLS) {
+    if (depth <= 0.01 && this.strokes.length >= DIG_MAX_STROKES) {
       return 'Escavação grande demais — aterre um trecho antes';
     }
     return null;
+  }
+
+  /** Golpes já dados na fatia do ponto/material (rachando). */
+  private pendingHits(x: number, z: number, material: string): number {
+    if (!this.pendingDig || this.pendingDig.material !== material) return 0;
+    return Math.hypot(this.pendingDig.x - x, this.pendingDig.z - z) < 0.5
+      ? this.pendingDig.hits : 0;
   }
 
   /** Rótulo do prompt de escavação para a ferramenta na mão. */
@@ -1289,7 +1229,7 @@ export class Wildlife {
   ): string | null {
     const target = this.aimedExcavation(playerPos, camDir);
     if (!target) return null;
-    const block = this.excavationBlock(target.cx, target.cz, target.level);
+    const block = this.excavationBlock(target.x, target.z, target.depth);
     if (block) return block;
     const { layer } = target;
     const hit = excavationHit(layer, toolKind, quality);
@@ -1300,14 +1240,13 @@ export class Wildlife {
           ? `${layer.label} — raiz dura, corte com o machado`
           : `${layer.label} — a picareta só fura, tire com a pá`;
     }
-    const cell = this.holes.get(holeKey(target.cx, target.cz));
-    const progress = (cell?.hits ?? 0) > 0
-      ? ` (${cell!.hits}/${hit.hitsNeeded})` : '';
+    const done = this.pendingHits(target.x, target.z, layer.material);
+    const progress = done > 0 ? ` (${done}/${hit.hitsNeeded})` : '';
     if (layer.material === 'raiz') {
       return `Cortar a raiz exposta${progress} — a base fica firme`;
     }
     if (target.wall) return `Cavar a parede — ${layer.label}${progress}`;
-    return target.level > 0
+    return target.depth > 0.01
       ? `Cavar mais fundo — ${layer.label}${progress}`
       : `Cavar aqui — ${layer.label}${progress}`;
   }
@@ -1325,16 +1264,17 @@ export class Wildlife {
   ): string | null {
     const target = this.aimedExcavation(playerPos, camDir);
     if (!target) return null;
-    const zone = this.rootZoneAt(target.cx, target.cz, target.level);
+    const zone = this.rootZoneAt(target.x, target.z, target.depth);
     if (zone === null) return null;
     return this.digLabel(playerPos, camDir, toolKind, quality);
   }
 
   /**
-   * Um golpe de escavação com pá ou picareta, na célula mirada
+   * Um golpe de escavação com pá ou picareta, no ponto mirado
    * (fundo ou parede). Camada dura leva vários golpes rachando;
-   * ferramenta errada bate e não tira nada. Fatia de pedra rende
-   * pedra; soterrado aparece ao escavar até a profundidade dele.
+   * ferramenta errada bate e não tira nada. Fatia removida vira
+   * um golpe suave salvo; pedra escavada rende pedra; soterrado
+   * aparece ao escavar até a profundidade dele.
    */
   dig(
     playerPos: THREE.Vector3,
@@ -1351,7 +1291,7 @@ export class Wildlife {
         wear: 0, cooldown: 0.3,
       };
     }
-    const block = this.excavationBlock(target.cx, target.cz, target.level);
+    const block = this.excavationBlock(target.x, target.z, target.depth);
     if (block) return { ok: false, message: block, wear: 0, cooldown: 0.3 };
     const { layer } = target;
     const hit = excavationHit(layer, toolKind, quality);
@@ -1367,34 +1307,37 @@ export class Wildlife {
         wear: hit.wear, cooldown: hit.cooldown + 0.15,
       };
     }
-    const key = holeKey(target.cx, target.cz);
-    const cell = this.holes.get(key)
-      ?? { cx: target.cx, cz: target.cz, level: target.level, hits: 0 };
-    cell.hits = (cell.hits ?? 0) + 1;
-    this.holes.set(key, cell);
+    const done = this.pendingHits(target.x, target.z, layer.material) + 1;
+    this.pendingDig = {
+      x: target.x, z: target.z, material: layer.material, hits: done,
+    };
     this.spawnDigParticles(
       target.hit, layer.color, 6 + layer.hardness * 3,
     );
-    if (cell.hits < hit.hitsNeeded) {
-      this.rebuildHoleVisuals();
-      this.cb.save();
+    if (done < hit.hitsNeeded) {
+      this.updateCrackVisual();
       return {
         ok: true,
-        message: `${layer.label} rachando (${cell.hits}/${hit.hitsNeeded})`,
+        message: `${layer.label} rachando (${done}/${hit.hitsNeeded})`,
         wear: hit.wear, cooldown: hit.cooldown,
       };
     }
-    cell.level++;
-    cell.hits = 0;
-    const center = holeCenter(target.cx, target.cz);
-    this.deform({ x: center.x, z: center.z, radius: 1.7 });
+    this.pendingDig = null;
+    const newDepth = Math.min(HOLE_MAX_DEPTH, target.depth + HOLE_STEP);
+    this.addStroke({
+      x: target.x, z: target.z, r: DIG_RADIUS, depth: newDepth,
+      ...(layer.material === 'raiz' ? { root: true } : {}),
+    });
+    this.deform({
+      x: target.x, z: target.z, radius: DIG_RADIUS + 0.45,
+    });
     // Soterrado aparece ao escavar até a profundidade dele.
     let revealed = false;
     for (const spot of this.buried) {
       if (this.buriedTaken.has(spot.id) || this.buriedRevealed.has(spot.id)) {
         continue;
       }
-      if (Math.hypot(spot.x - center.x, spot.z - center.z) < 1.05
+      if (Math.hypot(spot.x - target.x, spot.z - target.z) < 1.25
         && this.depressionAt(spot.x, spot.z) >= spot.depth - 0.13) {
         this.buriedRevealed.add(spot.id);
         revealed = true;
@@ -1404,23 +1347,33 @@ export class Wildlife {
       this.rebuildBuriedMarkers();
       this.cb.discover('soterrado');
     }
-    if (cell.level >= TRAP_LEVEL) this.cb.discover('fosso');
+    if (newDepth >= TRAP_DEPTH) this.cb.discover('fosso');
     // Pedra escavada vira pedra na mochila; cascalho, às vezes.
-    // Raiz cortada rende madeira na primeira fatia da célula;
-    // a coroa sob o tronco continua intocável e a árvore em pé.
+    // Raiz cortada rende madeira uma vez por trecho; a coroa sob
+    // o tronco continua intocável e a árvore em pé.
     let yielded = false;
     let rootYielded = false;
+    const hash = Math.abs(Math.round(
+      target.x * 31 + target.z * 17 + newDepth * 13,
+    )) % 3;
     if (layer.material === 'pedra' || layer.material === 'rocha'
-      || (layer.material === 'cascalho'
-        && ((target.cx * 31 + target.cz * 17 + cell.level) % 3 + 3) % 3 === 0)) {
+      || (layer.material === 'cascalho' && hash === 0)) {
       this.cb.gainItem('pedra');
       yielded = true;
-    } else if (layer.material === 'raiz' && cell.level === 1) {
-      this.cb.gainItem('madeira');
-      rootYielded = true;
+    } else if (layer.material === 'raiz') {
+      const already = this.strokes.some(
+        (stroke) => stroke.root
+          && Math.hypot(stroke.x - target.x, stroke.z - target.z) < 1.2
+          && !(Math.abs(stroke.x - target.x) < 0.01
+            && Math.abs(stroke.z - target.z) < 0.01),
+      );
+      if (!already) {
+        this.cb.gainItem('madeira');
+        rootYielded = true;
+      }
     }
     if (this.buriedRevealed.size > 0) this.rebuildBuriedMarkers();
-    this.cb.excavationChanged?.(center.x, center.z);
+    this.cb.excavationChanged?.(target.x, target.z);
     this.cb.save();
     return {
       ok: true,
@@ -1434,30 +1387,39 @@ export class Wildlife {
               ? `${layer.label} quebrada — +1 pedra`
               : target.wall
                 ? 'Parede escavada — passagem abrindo'
-                : cell.level >= TRAP_LEVEL
+                : newDepth >= TRAP_DEPTH
                   ? 'Fosso fundo — bicho pequeno que cair fica preso'
                   : `${layer.label} removida`,
       wear: hit.wear, cooldown: hit.cooldown,
     };
   }
 
-  /** Célula a aterrar: a mais funda ao redor do ponto mirado. */
-  private aimedFillCell(
+  /**
+   * Golpe a aterrar: o que mais contribui para a depressão no
+   * ponto mirado (ou o mais fundo ao redor dos pés).
+   */
+  private aimedFillStroke(
     playerPos: THREE.Vector3,
     camDir: THREE.Vector3,
-  ): HoleCell | null {
+  ): DigStroke | null {
     const target = this.aimedExcavation(playerPos, camDir);
-    const around = target
-      ? holeCellAt(target.hit.x, target.hit.z)
-      : holeCellAt(playerPos.x, playerPos.z);
-    let best: HoleCell | null = null;
-    for (let ix = around.cx - 1; ix <= around.cx + 1; ix++) {
-      for (let iz = around.cz - 1; iz <= around.cz + 1; iz++) {
-        const hole = this.holes.get(holeKey(ix, iz));
-        if (!hole || hole.level <= 0) continue;
-        const c = holeCenter(ix, iz);
-        if (Math.hypot(c.x - playerPos.x, c.z - playerPos.z) > 3.4) continue;
-        if (!best || hole.level > best.level) best = hole;
+    const cx = target ? target.hit.x : playerPos.x;
+    const cz = target ? target.hit.z : playerPos.z;
+    let best: DigStroke | null = null;
+    let bestValue = 0.04;
+    for (let ix = Math.floor((cx - 2.4) / 2); ix <= Math.floor((cx + 2.4) / 2); ix++) {
+      for (let iz = Math.floor((cz - 2.4) / 2); iz <= Math.floor((cz + 2.4) / 2); iz++) {
+        for (const stroke of this.strokeGrid.get(`${ix},${iz}`) ?? []) {
+          if (stroke.depth <= 0.01) continue;
+          if (Math.hypot(stroke.x - playerPos.x, stroke.z - playerPos.z) > 3.6) {
+            continue;
+          }
+          const value = strokeDepression([stroke], cx, cz);
+          if (value > bestValue) {
+            bestValue = value;
+            best = stroke;
+          }
+        }
       }
     }
     return best;
@@ -1465,18 +1427,16 @@ export class Wildlife {
 
   /** Há buraco aterrável mirado? (prompt do E com a pá) */
   canFill(playerPos: THREE.Vector3, camDir: THREE.Vector3): boolean {
-    return this.aimedFillCell(playerPos, camDir) !== null;
+    return this.aimedFillStroke(playerPos, camDir) !== null;
   }
 
   /** Aterrar uma fatia do buraco mirado (E com a pá na mão). */
   fill(playerPos: THREE.Vector3, camDir: THREE.Vector3): boolean {
-    const hole = this.aimedFillCell(playerPos, camDir);
-    if (!hole) return false;
-    hole.level--;
-    hole.hits = 0;
-    const center = holeCenter(hole.cx, hole.cz);
-    if (hole.level <= 0) this.holes.delete(holeKey(hole.cx, hole.cz));
-    this.deform({ x: center.x, z: center.z, radius: 1.7 });
+    const stroke = this.aimedFillStroke(playerPos, camDir);
+    if (!stroke) return false;
+    stroke.depth = Math.max(0, stroke.depth - HOLE_STEP);
+    this.pendingDig = null;
+    this.deform({ x: stroke.x, z: stroke.z, radius: stroke.r + 0.45 });
     // Aterrou por cima do soterrado: ele volta a ficar escondido.
     let changed = false;
     for (const spot of this.buried) {
@@ -1489,7 +1449,7 @@ export class Wildlife {
     if (changed || this.buriedRevealed.size > 0) {
       this.rebuildBuriedMarkers();
     }
-    this.cb.excavationChanged?.(center.x, center.z);
+    this.cb.excavationChanged?.(stroke.x, stroke.z);
     this.cb.save();
     return true;
   }
@@ -2502,8 +2462,8 @@ export class Wildlife {
       const currentGround = this.groundHeightAt(pos.x, pos.z);
       if (candidateGround - currentGround > 0.58) return false;
       if (animal.state !== 'fugir' && animal.state !== 'alerta'
-        && this.depressionAt(x, z) >= TRAP_LEVEL * HOLE_STEP
-        && this.depressionAt(pos.x, pos.z) < TRAP_LEVEL * HOLE_STEP) {
+        && this.depressionAt(x, z) >= TRAP_DEPTH
+        && this.depressionAt(pos.x, pos.z) < TRAP_DEPTH) {
         return false;
       }
       const depth = Math.max(0, -h);
@@ -2783,22 +2743,17 @@ export class Wildlife {
       }
 
       // Fosso: bicho pequeno sobre escavação funda cai e fica
-      // preso — vale poço ou trincheira, pela profundidade real
-      // sob os pés, não pela célula.
-      const holeLevel = this.depressionAt(pos.x, pos.z) / HOLE_STEP;
-      if (spec.trappable && animal.state !== 'preso' && !animal.airborne && holeLevel >= TRAP_LEVEL) {
-        const cell = holeCellAt(pos.x, pos.z);
-        const center = holeCenter(cell.cx, cell.cz);
-        if (Math.hypot(pos.x - center.x, pos.z - center.z) < 0.55) {
-          animal.state = 'preso';
-          pos.x = center.x;
-          pos.z = center.z;
-          this.cb.discover('fosso');
-          this.cb.popup(`${spec.label} preso no fosso!`, animal.species);
-        }
+      // preso onde caiu — vale poço ou trincheira, pela
+      // profundidade real sob os pés.
+      const holeDepth = this.depressionAt(pos.x, pos.z);
+      if (spec.trappable && animal.state !== 'preso' && !animal.airborne
+        && holeDepth >= TRAP_DEPTH) {
+        animal.state = 'preso';
+        this.cb.discover('fosso');
+        this.cb.popup(`${spec.label} preso no fosso!`, animal.species);
       }
       if (animal.state === 'preso') {
-        if (holeLevel < TRAP_LEVEL) {
+        if (holeDepth < TRAP_DEPTH) {
           animal.state = 'fugir';
           animal.identified = true;
           animal.reactionT = null;
@@ -3601,8 +3556,8 @@ export class Wildlife {
         expiresAt: a.expiresAt,
       }));
     return {
-      holes: [...this.holes.values()]
-        .filter((h) => h.level > 0 || (h.hits ?? 0) > 0),
+      // Save enxuto: só os golpes, compactados e arredondados.
+      strokes: compactStrokes(this.strokes),
       excavationVersion: EXCAVATION_VERSION,
       buriedTaken: [...this.buriedTaken],
       carcasses,
@@ -3622,28 +3577,26 @@ export class Wildlife {
       this.populationMigrated = true;
     }
     if (!data) return;
-    if (Array.isArray(data.holes)) {
-      // Save antigo (grade grossa 1,4 m, nível = 0,5 m) migra
-      // para a grade fina preservando centro e profundidade;
-      // save novo entra como está, com tetos de segurança.
-      const incoming = (data.excavationVersion ?? 1) < EXCAVATION_VERSION
-        ? migrateLegacyHoles(data.holes)
-        : data.holes;
-      for (const hole of incoming) {
-        if (this.holes.size >= HOLE_MAX_CELLS) break;
-        const center = holeCenter(hole?.cx ?? 0, hole?.cz ?? 0);
-        if (hole && Number.isInteger(hole.cx) && Number.isInteger(hole.cz)
-          && (hole.level > 0 || (hole.hits ?? 0) > 0)
-          && (!layoutMigrated
-            || (terrainHeight(center.x, center.z) > 0.1
-              && diggableSoil(terrainHeight(center.x, center.z), terrainSlope(center.x, center.z))))) {
-          this.holes.set(holeKey(hole.cx, hole.cz), {
-            cx: hole.cx, cz: hole.cz,
-            level: Math.min(HOLE_MAX_LEVEL, Math.max(0, Math.floor(hole.level))),
-            hits: Math.min(8, Math.max(0, Math.floor(hole.hits ?? 0))),
-          });
-        }
-      }
+    // Escavação: formato 3 entra como golpes; grades antigas
+    // (1 = 1,4 m nível 0,5 m; 2 = 0,7 m nível 0,25 m) migram
+    // para golpes suaves preservando centro e profundidade —
+    // o que ele cavou continua lá, só perde as quinas.
+    let incoming: DigStroke[] = [];
+    if (Array.isArray(data.strokes)) {
+      incoming = compactStrokes(data.strokes);
+    } else if (Array.isArray(data.holes)) {
+      incoming = (data.excavationVersion ?? 1) >= 2
+        ? migrateCellsToStrokes(data.holes, 0.7, HOLE_STEP)
+        : migrateCellsToStrokes(data.holes, 1.4, 0.5);
+    }
+    for (const stroke of incoming) {
+      if (layoutMigrated
+        && !(terrainHeight(stroke.x, stroke.z) > 0.1
+          && diggableSoil(
+            terrainHeight(stroke.x, stroke.z),
+            terrainSlope(stroke.x, stroke.z),
+          ))) continue;
+      this.addStroke(stroke);
     }
     // Layout novo: soterrados mudaram de lugar, então o já pego
     // volta inteiro em vez de apagar um soterrado diferente.
@@ -3712,7 +3665,9 @@ export class Wildlife {
   }
 
   reset(): void {
-    this.holes.clear();
+    this.strokes = [];
+    this.strokeGrid.clear();
+    this.pendingDig = null;
     this.buriedTaken.clear();
     this.buriedRevealed.clear();
     this.redistributePopulation();
@@ -3798,25 +3753,24 @@ export class Wildlife {
     this.animateAnimal(animal, 0, 0);
   }
 
-  /** Cava direto numa célula (bancada/teste visual). */
+  /** Cava direto num ponto (bancada/teste visual). */
   debugDig(x: number, z: number, level: number): void {
-    const cell = holeCellAt(x, z);
-    if (level <= 0) this.holes.delete(holeKey(cell.cx, cell.cz));
-    else {
-      this.holes.set(holeKey(cell.cx, cell.cz), {
-        ...cell, level: Math.min(HOLE_MAX_LEVEL, level),
-      });
+    const depth = Math.min(HOLE_MAX_DEPTH, Math.max(0, level * HOLE_STEP));
+    const near = this.strokes.find(
+      (stroke) => Math.hypot(stroke.x - x, stroke.z - z) < 0.2,
+    );
+    if (near) near.depth = depth;
+    else if (depth > 0) {
+      this.addStroke({ x, z, r: DIG_RADIUS, depth });
     }
-    this.deform({ x, z, radius: 1.7 });
+    this.deform({ x, z, radius: DIG_RADIUS + 0.45 });
   }
 
   /** Perfil do subsolo num ponto (bancada/teste): camadas por fatia. */
   debugSoilProfile(x: number, z: number): SoilLayer[] {
     return Array.from(
       { length: HOLE_MAX_LEVEL },
-      (_, level) => this.layerAtCell(
-        holeCellAt(x, z).cx, holeCellAt(x, z).cz, level,
-      ),
+      (_, level) => this.layerAtPoint(x, z, level * HOLE_STEP),
     );
   }
 

@@ -843,7 +843,7 @@ export function animalWaterState(
   return { state: 'nadar', depth, speedFactor: 0.2 };
 }
 
-// --- Escavação de verdade (v12) -------------------------------------------
+// --- Escavação suave no campo de alturas (v14) ---------------------------
 //
 // O perfil do subsolo é do MUNDO, não do ato de cavar: areia/terra
 // por cima, terra dura e cascalho no meio, pedra e rocha embaixo,
@@ -852,82 +852,156 @@ export function animalWaterState(
 // seed. Cavar só REVELA o que já estava lá — a parede do buraco
 // mostra as camadas porque elas existem antes da pá.
 //
-// A grade é fina (0,7 m) e a fatia é de um palmo (0,25 m): mirar
-// um ponto escolhe a célula daquele ponto, mirar a PAREDE escolhe
-// a célula atrás da parede, na direção mirada — alargar,
-// aprofundar e abrir passagem lateral são o mesmo gesto. Sem
-// teto de túnel: a passagem é trincheira aberta (o mundo é
-// heightfield; declarar o limite em vez de fingir caverna).
+// Reforma do Thiago (buraco quadrado/abrupto e pesado): nada de
+// grade de células com parede/fundo próprios. Cada fatia removida
+// é um GOLPE salvo (posição, raio, profundidade) e a depressão é
+// o máximo dos golpes com curva suave de queda — fundo arredondado,
+// quina viva nenhuma, trincheira contínua ao cavar em linha. A
+// malha do terreno existente desce nos vértices do entorno e a
+// colisão lê a mesma altura; sem geometria nova por célula e sem
+// recalcular o que já foi cavado longe dali. Mirar um ponto cava
+// naquele ponto; mirar a PAREDE cava atrás dela, na direção
+// mirada — alargar, aprofundar e abrir passagem lateral são o
+// mesmo gesto. Sem teto de túnel: a passagem é trincheira aberta
+// (o mundo é heightfield; declarar o limite em vez de fingir caverna).
 
-/** Lado da célula da grade de escavação (m). */
-export const HOLE_CELL = 0.7;
 /** Espessura de cada fatia removida por vez (m). */
 export const HOLE_STEP = 0.25;
-/** Fatias máximas: 3,0 m abaixo da superfície original. */
-export const HOLE_MAX_LEVEL = 12;
-export const HOLE_MAX_DEPTH = HOLE_MAX_LEVEL * HOLE_STEP;
-/** Fatias a partir das quais o buraco é fosso-armadilha (1,0 m). */
-export const TRAP_LEVEL = 4;
-/** Teto de células escavadas salvas (orçamento de save/malha). */
-export const HOLE_MAX_CELLS = 700;
-/** Versão do formato de escavação no save (1 = grade grossa 1,4 m). */
-export const EXCAVATION_VERSION = 2;
+/** Profundidade máxima: 3,0 m abaixo da superfície original. */
+export const HOLE_MAX_DEPTH = 3;
+/** Fatias máximas (compatibilidade de leitura/bancada). */
+export const HOLE_MAX_LEVEL = HOLE_MAX_DEPTH / HOLE_STEP;
+/** Profundidade a partir da qual o buraco é fosso-armadilha (m). */
+export const TRAP_DEPTH = 1;
+export const TRAP_LEVEL = TRAP_DEPTH / HOLE_STEP;
+/** Raio de influência de um golpe: fundo chato no miolo, ombro suave. */
+export const DIG_RADIUS = 1.8;
+/** Teto de golpes salvos (orçamento de save/consulta). */
+export const DIG_MAX_STROKES = 900;
+/** Versão do formato de escavação no save (3 = golpes suaves). */
+export const EXCAVATION_VERSION = 3;
 /** Piso absoluto: abaixo disso é lençol d'água, não se cava. */
 export const HOLE_MIN_FLOOR_Y = -0.35;
 
+/** Um golpe de escavação salvo: onde, com que raio, até que fundo. */
+export interface DigStroke {
+  x: number;
+  z: number;
+  /** Raio de influência (m). */
+  r: number;
+  /** Profundidade no centro do golpe (m abaixo da superfície). */
+  depth: number;
+  /** Golpe que cortou raiz lateral (não rende madeira de novo). */
+  root?: boolean;
+}
+
+/** Célula dos formatos antigos de save (só para migrar). */
 export interface HoleCell {
   cx: number;
   cz: number;
-  /** Fatias já removidas (0..HOLE_MAX_LEVEL). */
   level: number;
-  /** Golpes já dados na fatia atual (dureza leva mais de um). */
   hits?: number;
 }
 
-export function holeKey(cx: number, cz: number): string {
-  return `${cx},${cz}`;
-}
-
-/** Célula da grade fina que contém o ponto. */
-export function holeCellAt(x: number, z: number): { cx: number; cz: number } {
-  return {
-    cx: Math.floor(x / HOLE_CELL),
-    cz: Math.floor(z / HOLE_CELL),
-  };
-}
-
-export function holeCenter(cx: number, cz: number): { x: number; z: number } {
-  return { x: (cx + 0.5) * HOLE_CELL, z: (cz + 0.5) * HOLE_CELL };
+/**
+ * Curva de queda do golpe: 1 no miolo (fundo utilizável do
+ * fosso/trincheira), descendo com derivada zero nas duas pontas
+ * até 0 na borda — ombro arredondado, sem degrau nem quina.
+ */
+export function digKernel(t: number): number {
+  if (t >= 1) return 0;
+  if (t <= 0.3) return 1;
+  const u = (t - 0.3) / 0.7;
+  return 1 - u * u * u * (u * (u * 6 - 15) + 10);
 }
 
 /**
- * Depressão do terreno num ponto, a partir das células vizinhas:
- * platô no miolo da célula e parede íngreme na borda — células
- * vizinhas na mesma profundidade viram fundo plano contínuo
- * (trincheira/passagem), célula sozinha vira poço com parede.
- * Malha, apoio do jogador e dos animais leem a mesma função.
+ * Depressão do terreno num ponto a partir dos golpes: o golpe
+ * mais fundo manda (máximo, não soma — cavar em linha faz
+ * trincheira de fundo contínuo, sem lombada nem aprofundar o
+ * cruzamento). Malha, apoio do jogador e dos animais leem a
+ * mesma função; quem consulta usa índice espacial e só passa
+ * os golpes da vizinhança.
  */
-export function holeDepression(
-  holes: ReadonlyMap<string, HoleCell>,
+export function strokeDepression(
+  strokes: readonly DigStroke[],
   x: number,
   z: number,
 ): number {
-  if (holes.size === 0) return 0;
-  const { cx, cz } = holeCellAt(x, z);
   let depth = 0;
-  for (let ix = cx - 1; ix <= cx + 1; ix++) {
-    for (let iz = cz - 1; iz <= cz + 1; iz++) {
-      const hole = holes.get(holeKey(ix, iz));
-      if (!hole || hole.level <= 0) continue;
-      // Distância ao quadrado da célula (0 dentro): fundo plano
-      // na célula inteira, parede subindo fora dela em ~0,38 m.
-      const dx = Math.max(ix * HOLE_CELL - x, 0, x - (ix + 1) * HOLE_CELL);
-      const dz = Math.max(iz * HOLE_CELL - z, 0, z - (iz + 1) * HOLE_CELL);
-      const fall = 1 - smoothstep(0, 0.38, Math.hypot(dx, dz));
-      depth = Math.max(depth, hole.level * HOLE_STEP * fall);
-    }
+  for (const stroke of strokes) {
+    if (stroke.depth <= depth) continue;
+    const dx = x - stroke.x;
+    if (dx > stroke.r || dx < -stroke.r) continue;
+    const dz = z - stroke.z;
+    if (dz > stroke.r || dz < -stroke.r) continue;
+    const dist = Math.hypot(dx, dz);
+    if (dist >= stroke.r) continue;
+    const value = stroke.depth * digKernel(dist / stroke.r);
+    if (value > depth) depth = value;
   }
-  return depth;
+  return Math.min(depth, HOLE_MAX_DEPTH);
+}
+
+/**
+ * Compacta golpes para o save: funde duplicados no mesmo lugar
+ * (fica o mais fundo), descarta rasos demais e arredonda — o
+ * save guarda golpes, não o buraco inteiro célula a célula.
+ */
+export function compactStrokes(
+  strokes: readonly DigStroke[],
+): DigStroke[] {
+  const out: DigStroke[] = [];
+  for (const stroke of strokes) {
+    if (!Number.isFinite(stroke.x) || !Number.isFinite(stroke.z)
+      || !(stroke.depth > 0.01)) continue;
+    const clean: DigStroke = {
+      x: Math.round(stroke.x * 1000) / 1000,
+      z: Math.round(stroke.z * 1000) / 1000,
+      r: Math.round(clamp(stroke.r || DIG_RADIUS, 0.5, 2.2) * 1000) / 1000,
+      depth: Math.round(
+        Math.min(HOLE_MAX_DEPTH, stroke.depth) * 1000,
+      ) / 1000,
+      ...(stroke.root ? { root: true } : {}),
+    };
+    const near = out.find(
+      (s) => Math.hypot(s.x - clean.x, s.z - clean.z) < 0.18
+        && Math.abs(s.r - clean.r) < 0.2,
+    );
+    if (near) {
+      if (clean.depth > near.depth) Object.assign(near, clean);
+      else if (clean.root) near.root = true;
+    } else {
+      out.push(clean);
+    }
+    if (out.length >= DIG_MAX_STROKES) break;
+  }
+  return out;
+}
+
+/**
+ * Migra buracos dos formatos de grade (1,4 m nível=0,5 m ou
+ * 0,7 m nível=0,25 m) para golpes suaves: cada célula vira um
+ * golpe no centro dela, com a mesma profundidade — o buraco do
+ * jogador continua lá, só perde as quinas.
+ */
+export function migrateCellsToStrokes(
+  cells: readonly HoleCell[],
+  cellSize: number,
+  depthPerLevel: number,
+): DigStroke[] {
+  const strokes: DigStroke[] = [];
+  for (const cell of cells) {
+    if (!cell || !Number.isInteger(cell.cx) || !Number.isInteger(cell.cz)
+      || !(cell.level > 0)) continue;
+    strokes.push({
+      x: (cell.cx + 0.5) * cellSize,
+      z: (cell.cz + 0.5) * cellSize,
+      r: Math.max(DIG_RADIUS, cellSize * 1.15),
+      depth: Math.min(HOLE_MAX_DEPTH, cell.level * depthPerLevel),
+    });
+  }
+  return compactStrokes(strokes);
 }
 
 /**
@@ -1055,33 +1129,28 @@ export function rootZoneRadius(trunkRadius: number): number {
 export const ROOT_ZONE_DEPTH = 0.25;
 
 /**
- * O que a escavação encontra numa célula perto de tronco:
- * 'base' = cone de raiz sob o tronco, solo que não se tira
- * (é o apoio da árvore — cavar é só no entorno, seguindo o
- * cone que abre com a profundidade); 'raiz' = raiz lateral
- * exposta na parede do cone, dura, cortável com machado;
- * null = solo comum. A fatia conta pelo FUNDO dela: tirar a
- * fatia não pode morder o cone na profundidade que ela abre.
- * Abaixo do ombro do cone (raio máximo), a célula encostada
- * no raio máximo continua base — a parede desce vertical ali.
+ * O que a escavação encontra num ponto perto de tronco, na
+ * profundidade atual dele: 'base' = cone de raiz sob o tronco,
+ * solo que não se tira (é o apoio da árvore — cavar é só no
+ * entorno, seguindo o cone que abre com a profundidade);
+ * 'raiz' = raiz lateral exposta na parede do cone, dura,
+ * cortável com machado; null = solo comum. A fatia conta pelo
+ * FUNDO dela: tirar a fatia não pode morder o cone na
+ * profundidade que ela abre. Abaixo do ombro do cone (raio
+ * máximo), o ponto encostado no raio máximo continua base — a
+ * parede desce vertical ali.
  */
-export function rootZoneAtCell(
-  cx: number,
-  cz: number,
-  level: number,
+export function rootZoneAtPoint(
+  x: number,
+  z: number,
+  depth: number,
   roots: readonly RootObstacle[],
 ): 'base' | 'raiz' | null {
-  const minX = cx * HOLE_CELL;
-  const minZ = cz * HOLE_CELL;
-  const maxX = minX + HOLE_CELL;
-  const maxZ = minZ + HOLE_CELL;
-  const depthTop = level * HOLE_STEP;
-  const depthBottom = (level + 1) * HOLE_STEP;
+  const depthTop = Math.max(0, depth);
+  const depthBottom = depthTop + HOLE_STEP;
   let inRootZone = false;
   for (const root of roots) {
-    const nearX = clamp(root.x, minX, maxX);
-    const nearZ = clamp(root.z, minZ, maxZ);
-    const dist = Math.hypot(root.x - nearX, root.z - nearZ);
+    const dist = Math.hypot(x - root.x, z - root.z);
     if (dist <= rootConeRadiusAtDepth(root.trunkRadius, depthBottom)) {
       return 'base';
     }
@@ -1195,36 +1264,6 @@ export function excavationHit(
   };
 }
 
-/**
- * Migra buracos do formato antigo (grade 1,4 m, nível = 0,5 m)
- * para a grade fina: cada célula antiga vira o bloco 2×2 de
- * células finas ao redor do mesmo centro, com a mesma
- * profundidade — o buraco do jogador continua lá, só ganha
- * parede e camadas.
- */
-export function migrateLegacyHoles(
-  legacy: readonly HoleCell[],
-): HoleCell[] {
-  const out = new Map<string, HoleCell>();
-  for (const hole of legacy) {
-    if (!hole || !Number.isInteger(hole.cx) || !Number.isInteger(hole.cz)
-      || !(hole.level > 0)) continue;
-    const level = Math.min(
-      HOLE_MAX_LEVEL, Math.round(hole.level * 0.5 / HOLE_STEP),
-    );
-    for (const dx of [-1, 0]) {
-      for (const dz of [-1, 0]) {
-        const cx = hole.cx * 2 + dx;
-        const cz = hole.cz * 2 + dz;
-        const key = holeKey(cx, cz);
-        const prev = out.get(key);
-        if (!prev || prev.level < level) out.set(key, { cx, cz, level });
-      }
-    }
-  }
-  return [...out.values()];
-}
-
 // --- Soterrados -------------------------------------------------------------
 
 /** O que pode estar enterrado (recurso de quem viveu aqui). */
@@ -1263,14 +1302,10 @@ export function buriedSpots(
     const h = heightAt(x, z);
     if (!diggableSoil(h, slopeAt(x, z)) || h < 0.25) continue;
     if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 14)) continue;
-    // Alinha ao centro da célula fina: escavar até a
-    // profundidade dele revela — um palmo não basta para todos.
-    const cell = holeCellAt(x, z);
-    const center = holeCenter(cell.cx, cell.cz);
     spots.push({
       id: spots.length,
-      x: center.x,
-      z: center.z,
+      x,
+      z,
       loot: BURIED_LOOT[spots.length % BURIED_LOOT.length],
       depth: 0.5 + rng() * 0.75,
     });
