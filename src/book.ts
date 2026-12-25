@@ -435,7 +435,7 @@ const DIAGRAMS: Record<string, { ingredients: SketchItem[]; result: SketchItem }
   caca: {
     ingredients: [
       { icon: 'lanca', label: 'chegar devagar' },
-      { icon: 'fogueira', label: 'fogueira acesa' },
+      { icon: 'fogueira', label: 'couro, carne, ossos' },
     ],
     result: { icon: 'carne', label: 'carne assada' },
   },

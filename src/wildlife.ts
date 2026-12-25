@@ -3,8 +3,9 @@ import {
   ANIMAL_POPULATION_VERSION, HOLE_CELL, HOLE_MAX_LEVEL, SPECIES,
   SPECIES_LIST, TRAP_LEVEL,
   animalBrushFactorAt, animalGroupId, animalPathBlocked,
-  animalWaterState, buriedSpots, diggableSoil, fleeCommitment,
-  groupAlarmDelay, habitatOk, holeCellAt,
+  animalWaterState, buriedSpots, carcassPrompt, carcassStage,
+  diggableSoil, fleeCommitment,
+  groupAlarmDelay, habitatOk, holeCellAt, migrateCarcassParts,
   holeCenter, holeDepression, holeKey, huntDamage, initialAnimalSpots,
   populationHealth, resolveAnimalCollision, rollTemperament, stepPerception,
   type AnimalBrushZone, type AnimalObstacle, type AnimalTemperament,
@@ -197,6 +198,131 @@ const box = (x: number, y: number, z: number) => new THREE.BoxGeometry(x, y, z);
  * próprios (pernas uma a uma, cabeça, asas, cauda); o resto é um
  * corpo mesclado só, sem pesar.
  */
+/**
+ * Estágios visuais da carcaça, na ordem do Thiago: inteira →
+ * sem couro (carne exposta; ave depenada perde as asas) →
+ * esqueleto (ossos legíveis da espécie) → some ao coletar os
+ * ossos. Carne e esqueleto são grupos próprios, escondidos
+ * enquanto o bicho vive; o estágio é aplicado em
+ * applyCarcassStage conforme o que ainda resta coletar.
+ */
+const CARCASS_DIMS: Record<Species, {
+  len: number; wid: number; hgt: number; cy: number; headZ: number;
+}> = {
+  caranguejo: { len: 0.65, wid: 0.85, hgt: 0.3, cy: 0.17, headZ: 0.3 },
+  gaivota: { len: 0.95, wid: 0.55, hgt: 0.5, cy: 0.36, headZ: 0.48 },
+  tartaruga: { len: 1.25, wid: 1.05, hgt: 0.55, cy: 0.3, headZ: 0.72 },
+  porco: { len: 1.5, wid: 0.95, hgt: 0.95, cy: 0.62, headZ: 0.78 },
+  peixe: { len: 0.95, wid: 0.3, hgt: 0.45, cy: 0, headZ: 0.45 },
+  lagarto: { len: 1.1, wid: 0.45, hgt: 0.3, cy: 0.18, headZ: 0.55 },
+  cabra: { len: 1.3, wid: 0.8, hgt: 1, cy: 0.78, headZ: 0.72 },
+  garca: { len: 1, wid: 0.55, hgt: 0.95, cy: 0.8, headZ: 0.55 },
+  borboleta: { len: 0.4, wid: 0.2, hgt: 0.15, cy: 0.05, headZ: 0.22 },
+};
+
+function buildCarcassOverlays(
+  species: Species,
+  mat: THREE.Material,
+): { meat: THREE.Group; skeleton: THREE.Group } {
+  const d = CARCASS_DIMS[species];
+  const bird = species === 'gaivota' || species === 'garca';
+  // Carne exposta: corpo vermelho escuro com manchas claras de
+  // gordura e cabeça menor na mesma carne.
+  const meat = new THREE.Group();
+  meat.add(mergedMesh([
+    [sph(0.5), 0x8e2f26, 0, d.cy, 0, 0, 0, 0, d.wid, d.hgt, d.len],
+    [sph(0.5), 0xa83c2c, 0, d.cy + d.hgt * 0.18, d.len * 0.12, 0, 0, 0,
+      d.wid * 0.82, d.hgt * 0.72, d.len * 0.8],
+    [sph(0.5), 0xd8a08a, -d.wid * 0.3, d.cy + d.hgt * 0.3, -d.len * 0.18,
+      0, 0, 0.3, d.wid * 0.42, d.hgt * 0.3, d.len * 0.4],
+    [sph(0.5), 0xc98a72, d.wid * 0.28, d.cy + d.hgt * 0.26, d.len * 0.2,
+      0, 0, -0.25, d.wid * 0.38, d.hgt * 0.28, d.len * 0.36],
+    [sph(0.5), 0x9c362a, 0, d.cy + d.hgt * 0.08, d.headZ, 0.15, 0, 0,
+      d.wid * 0.55, d.hgt * 0.55, d.len * 0.42],
+  ], mat));
+  meat.visible = false;
+
+  // Esqueleto: coluna, crânio com focinho/bico, costelas em
+  // pares e ossos das pernas/asas — silhueta da espécie em osso.
+  const bone = 0xe8dcc0;
+  const boneDark = 0xd3c096;
+  const specs: PartSpec[] = [
+    // Coluna ao longo do corpo.
+    [cyl(0.05, 0.06, d.len), bone, 0, d.cy + d.hgt * 0.22, 0,
+      Math.PI / 2, 0, 0],
+    // Crânio e focinho/bico.
+    [sph(0.5), bone, 0, d.cy + d.hgt * 0.28, d.headZ, 0, 0, 0,
+      d.wid * 0.5, d.hgt * 0.52, d.len * 0.4],
+    [cone(0.5, d.len * 0.42), boneDark, 0, d.cy + d.hgt * 0.18,
+      d.headZ + d.len * 0.3, Math.PI / 2 + 0.1, 0, 0,
+      d.wid * 0.34, 1, d.hgt * 0.4],
+    // Órbitas escuras.
+    [sph(0.045), 0x4a3d2c, -d.wid * 0.2, d.cy + d.hgt * 0.38, d.headZ + d.len * 0.1],
+    [sph(0.045), 0x4a3d2c, d.wid * 0.2, d.cy + d.hgt * 0.38, d.headZ + d.len * 0.1],
+    // Cauda em ossinhos decrescentes.
+    [cyl(0.03, 0.012, d.len * 0.55), boneDark, 0, d.cy + d.hgt * 0.16,
+      -d.len * 0.72, Math.PI / 2 + 0.25, 0, 0],
+  ];
+  // Costelas: pares descendo da coluna ao redor do tronco.
+  const ribs = species === 'peixe' ? 6 : 5;
+  for (let i = 0; i < ribs; i++) {
+    const t = i / (ribs - 1);
+    const z = d.len * (0.32 - t * 0.68);
+    const reach = d.wid * (0.34 + Math.sin(t * Math.PI) * 0.2);
+    for (const side of [-1, 1]) {
+      specs.push([
+        cyl(0.026, 0.02, d.hgt * 0.72), i % 2 ? boneDark : bone,
+        side * reach * 0.6, d.cy - d.hgt * 0.02, z,
+        0.12, 0, side * 0.72,
+      ]);
+    }
+  }
+  if (bird) {
+    // Ossos das asas abertos e pernas finas com pés.
+    for (const side of [-1, 1]) {
+      specs.push(
+        [cyl(0.028, 0.02, d.len * 0.7), bone, side * d.wid * 0.68,
+          d.cy + d.hgt * 0.3, -d.len * 0.05, 0.15, 0, side * 1.25],
+        [cyl(0.02, 0.015, d.len * 0.48), boneDark, side * d.wid * 1.12,
+          d.cy + d.hgt * 0.05, -d.len * 0.22, 0.5, 0, side * 1.5],
+        [cyl(0.016, 0.013, d.cy + 0.05), boneDark, side * d.wid * 0.22,
+          (d.cy + 0.05) / 2, d.len * 0.05, 0.08, 0, side * 0.08],
+        [box(0.16, 0.025, 0.24), boneDark, side * d.wid * 0.22, 0.02, d.len * 0.12],
+      );
+    }
+  } else if (species !== 'peixe' && species !== 'caranguejo') {
+    // Ossos das quatro pernas com junta no meio.
+    for (const front of [true, false]) {
+      for (const side of [-1, 1]) {
+        const x = side * d.wid * 0.42;
+        const z = (front ? 1 : -1) * d.len * 0.34;
+        specs.push(
+          [cyl(0.032, 0.026, d.cy * 0.62), bone, x, d.cy * 0.72, z,
+            front ? 0.1 : -0.1, 0, side * 0.12],
+          [sph(0.045), boneDark, x + side * 0.03, d.cy * 0.42, z],
+          [cyl(0.024, 0.018, d.cy * 0.5), boneDark, x + side * 0.04,
+            d.cy * 0.2, z + (front ? 0.03 : -0.03), front ? -0.08 : 0.08, 0, side * 0.06],
+          [box(0.1, 0.04, 0.18), boneDark, x + side * 0.05, 0.025, z + 0.05],
+        );
+      }
+    }
+  }
+  if (species === 'peixe') {
+    // Nadadeira caudal em leque de ossinhos.
+    for (const tilt of [-0.5, 0, 0.5]) {
+      specs.push([
+        cyl(0.012, 0.008, d.len * 0.42), boneDark, 0,
+        Math.sin(tilt) * d.hgt * 0.5, -d.len * 0.78,
+        Math.PI / 2 + tilt, 0, 0,
+      ]);
+    }
+  }
+  const skeleton = new THREE.Group();
+  skeleton.add(mergedMesh(specs, mat));
+  skeleton.visible = false;
+  return { meat, skeleton };
+}
+
 function buildAnimalModel(
   species: Species,
   mat: THREE.Material,
@@ -553,6 +679,9 @@ function buildAnimalModel(
       break;
     }
   }
+  const overlays = buildCarcassOverlays(species, mat);
+  add('carcassMeat', overlays.meat);
+  add('carcassSkeleton', overlays.skeleton);
   return { group, parts };
 }
 export class Wildlife {
@@ -1632,6 +1761,7 @@ export class Wildlife {
       animal.hp = SPECIES[animal.species].hp;
       animal.wounded = false;
       animal.carcassParts = [];
+      this.restoreAliveVisual(animal);
       animal.group.visible = true;
       animal.speed = 0;
       animal.bank = 0;
@@ -1690,6 +1820,8 @@ export class Wildlife {
     animal.target = { ...point };
     animal.speed = 0;
     animal.bank = 0;
+    animal.carcassParts = [];
+    this.restoreAliveVisual(animal);
     animal.group.visible = true;
     this.resolveObstacleCollision(animal);
     this.placeOnGround(animal);
@@ -2703,9 +2835,10 @@ export class Wildlife {
       best.alertPose = 0;
       best.reactionT = null;
       best.pendingAlarmT = null;
+      this.applyCarcassStage(best);
       this.placeOnGround(best, 0, true);
       this.animateAnimal(best, 0, 0);
-      this.cb.popup(`${spec.label} abatido — tire as partes`, best.species);
+      this.cb.popup(`${spec.label} abatido — ${carcassPrompt(best.carcassParts[0], best.species).toLowerCase()}`, best.species);
       this.cb.save();
     } else {
       this.cb.popup(`Acertou: ${spec.label.toLowerCase()}`, best.species);
@@ -2769,7 +2902,7 @@ export class Wildlife {
       const pos = animal.group.position;
       const next = animal.carcassParts[0];
       consider(pos.x, pos.y + 0.3, pos.z, {
-        label: `Tirar ${ITEM_META[next].label.toLowerCase()} (${SPECIES[animal.species].label.toLowerCase()})`,
+        label: carcassPrompt(next, animal.species),
         action: () => this.collectCarcass(animal),
       });
     }
@@ -2808,7 +2941,41 @@ export class Wildlife {
     return best?.aimed ?? null;
   }
 
+  /**
+   * Visual do estágio da carcaça: inteira com o modelo do
+   * bicho; sem couro com a carne exposta por cima (ave
+   * depenada perde as asas) e tom avermelhado no resto; só
+   * ossos, o modelo some e fica o esqueleto da espécie.
+   */
+  private applyCarcassStage(animal: Animal): void {
+    const stage = carcassStage(animal.species, animal.carcassParts);
+    for (const [name, part] of Object.entries(animal.parts)) {
+      if (name === 'carcassMeat') part.visible = stage === 'sem_couro';
+      else if (name === 'carcassSkeleton') part.visible = stage === 'esqueleto';
+      else if (stage === 'esqueleto' || stage === 'esgotada') part.visible = false;
+      else if (stage === 'sem_couro'
+        && (name.startsWith('wing') || name === 'tail')) part.visible = false;
+      else part.visible = true;
+    }
+    animal.material.color.setHex(stage === 'sem_couro' ? 0xd9a08e : 0xffffff);
+    if (stage === 'esqueleto') {
+      // Esqueleto persiste no chão até coletar os ossos: sem
+      // prazo de validade nem renascimento por cima dele.
+      animal.expiresAt = Date.now() + 365 * 24 * 3600 * 1000;
+    }
+  }
+
+  /** Devolve o visual do bicho vivo (renascimento/reciclagem). */
+  private restoreAliveVisual(animal: Animal): void {
+    for (const [name, part] of Object.entries(animal.parts)) {
+      part.visible = name !== 'carcassMeat' && name !== 'carcassSkeleton';
+    }
+    animal.material.color.setHex(0xffffff);
+    animal.material.emissive.setHex(0x000000);
+  }
+
   private collectCarcass(animal: Animal): void {
+    const before = carcassStage(animal.species, animal.carcassParts);
     const part = animal.carcassParts.shift();
     if (!part) return;
     this.cb.gainItem(part);
@@ -2817,6 +2984,12 @@ export class Wildlife {
       animal.group.visible = false;
       animal.respawnAt = Date.now() + (240 + animal.rng() * 180) * 1000;
       this.cb.popup('Carcaça esgotada', animal.species);
+    } else {
+      this.applyCarcassStage(animal);
+      const after = carcassStage(animal.species, animal.carcassParts);
+      if (after === 'esqueleto' && before !== 'esqueleto') {
+        this.cb.popup('Restou o esqueleto', animal.species);
+      }
     }
     this.cb.save();
   }
@@ -2885,7 +3058,15 @@ export class Wildlife {
     if (Array.isArray(data.carcasses)) {
       for (const saved of data.carcasses) {
         if (!saved || !SPECIES[saved.species] || !Array.isArray(saved.parts)
-          || saved.parts.length === 0 || saved.expiresAt <= Date.now()) continue;
+          || saved.parts.length === 0) continue;
+        const migratedParts = migrateCarcassParts(
+          saved.species,
+          saved.parts.filter((part) => ITEM_META[part]),
+        );
+        if (migratedParts.length === 0) continue;
+        // Esqueleto persiste até coletar: prazo vencido não apaga.
+        if (saved.expiresAt <= Date.now()
+          && carcassStage(saved.species, migratedParts) !== 'esqueleto') continue;
         if (layoutMigrated) {
           const h = terrainHeight(saved.x, saved.z);
           const valid = saved.species === 'peixe'
@@ -2912,10 +3093,11 @@ export class Wildlife {
         animal.state = 'morto';
         animal.group.position.set(saved.x, 0, saved.z);
         animal.heading = saved.rot ?? 0;
-        animal.carcassParts = saved.parts.filter((p) => ITEM_META[p]);
+        animal.carcassParts = migratedParts;
         animal.expiresAt = saved.expiresAt;
         animal.group.visible = true;
         animal.speed = 0;
+        this.applyCarcassStage(animal);
         this.placeOnGround(animal, 0, true);
         this.animateAnimal(animal, 0, 0);
       }
@@ -2983,6 +3165,30 @@ export class Wildlife {
     animal.group.visible = true;
     animal.speed = 0;
     this.resetPerception(animal);
+    if (dead) this.applyCarcassStage(animal);
+    else this.restoreAliveVisual(animal);
+    this.placeOnGround(animal, 0, true);
+    this.animateAnimal(animal, 0, 0);
+  }
+
+  /** Carcaça num estágio da ordem, para a bancada de closes. */
+  debugCarcass(
+    species: Species, x: number, z: number, heading: number,
+    stage: 'inteira' | 'sem_couro' | 'esqueleto',
+  ): void {
+    this.debugPlace(species, x, z, heading, true);
+    const animal = this.animals.find(
+      (a) => a.species === species && a.state === 'morto'
+        && Math.abs(a.group.position.x - x) < 0.01
+        && Math.abs(a.group.position.z - z) < 0.01,
+    );
+    if (!animal) return;
+    const full = SPECIES[species].yields;
+    animal.carcassParts = stage === 'inteira' ? [...full]
+      : stage === 'esqueleto' ? full.filter((part) => part === 'osso')
+      : full.slice(full.findIndex((part) => part === 'carne_crua'));
+    if (animal.carcassParts.length === 0) animal.carcassParts = [...full];
+    this.applyCarcassStage(animal);
     this.placeOnGround(animal, 0, true);
     this.animateAnimal(animal, 0, 0);
   }

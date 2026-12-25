@@ -100,6 +100,19 @@ tem modelagem, movimento, habitat e percepção/temperamento
 no mesmo sistema. Save existente ganha a população nova uma
 vez (`populationVersion: 5`), preservando o resto.
 
+Na v9, a carcaça se coleta em ordem coerente: primeira coleta
+apenas o couro (nas aves, arrancar as penas), depois a carne,
+restando o esqueleto do bicho no chão, e no final coletar os
+ossos do esqueleto. O visual acompanha cada estágio — carcaça
+inteira, sem couro com a carne exposta (ave depenada perde as
+asas) e esqueleto com ossos legíveis da espécie — e o prompt
+diz o que a próxima coleta tira, só no alcance. Quantidades por
+espécie são as de sempre, só reordenadas; caranguejo (só carne)
+e lagarto (couro + carne) não deixam osso coletável. Esqueleto
+persiste no chão até coletar, sem prazo nem renascimento por
+cima; save antigo com carcaça fora de ordem migra reordenando
+o que resta, no estágio equivalente.
+
 ## Como rodar
 
 ```bash

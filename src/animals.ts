@@ -52,7 +52,7 @@ export interface SpeciesSpec {
   groupRadius: number;
   /** Distância em que o susto de um assusta o grupo (m). */
   alarmRadius: number;
-  /** Partes da carcaça, uma coleta por parte (fonte ≠ rendimento). */
+  /** Partes da carcaça na ordem de coleta: couro/penas, carne, ossos. */
   yields: ItemId[];
   /** Relação com a água (nadar/flutuar/passar dificuldade). */
   swim: SwimKind;
@@ -77,7 +77,7 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     visionHalfAngle: 1.28, hearingRange: 12, distractionChance: 0.2,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
     groupSizes: [2, 2], groupRadius: 4.5, alarmRadius: 20,
-    yields: ['carne_crua', 'pena', 'pena', 'osso'], swim: 'flutua', wadeDepth: 0.35, huntable: true,
+    yields: ['pena', 'pena', 'carne_crua', 'osso'], swim: 'flutua', wadeDepth: 0.35, huntable: true,
   },
   tartaruga: {
     label: 'Tartaruga', plural: 'Tartarugas', count: 2, hp: 6,
@@ -85,7 +85,7 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     visionHalfAngle: 1.18, hearingRange: 5, distractionChance: 0.3,
     bodyRadius: 0.55, bodyHeight: 0.3, trappable: true,
     groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
-    yields: ['carne_crua', 'carne_crua', 'couro', 'osso'], swim: 'bom', wadeDepth: 0.8, huntable: true,
+    yields: ['couro', 'carne_crua', 'carne_crua', 'osso'], swim: 'bom', wadeDepth: 0.8, huntable: true,
   },
   porco: {
     label: 'Porco do mato', plural: 'Porcos do mato', count: 5, hp: 9,
@@ -93,7 +93,7 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     visionHalfAngle: 1.06, hearingRange: 16, distractionChance: 0.42,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
     groupSizes: [3, 2], groupRadius: 5.5, alarmRadius: 18,
-    yields: ['carne_crua', 'carne_crua', 'carne_crua', 'couro', 'couro', 'osso', 'osso'],
+    yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso', 'osso'],
     swim: 'ruim', wadeDepth: 0.32, huntable: true,
   },
   peixe: {
@@ -110,7 +110,7 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     visionHalfAngle: 1.85, hearingRange: 8, distractionChance: 0.38,
     bodyRadius: 0.3, bodyHeight: 0.18, trappable: true,
     groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
-    yields: ['carne_crua', 'couro'], swim: 'nao_nada', wadeDepth: 0.1,
+    yields: ['couro', 'carne_crua'], swim: 'nao_nada', wadeDepth: 0.1,
     huntable: true,
   },
   cabra: {
@@ -119,7 +119,7 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     visionHalfAngle: 1.22, hearingRange: 15, distractionChance: 0.34,
     bodyRadius: 0.52, bodyHeight: 0.62, trappable: false,
     groupSizes: [3], groupRadius: 5, alarmRadius: 19,
-    yields: ['carne_crua', 'carne_crua', 'carne_crua', 'couro', 'couro', 'osso'],
+    yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso'],
     swim: 'ruim', wadeDepth: 0.3, huntable: true,
   },
   garca: {
@@ -128,7 +128,7 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     visionHalfAngle: 1.34, hearingRange: 12, distractionChance: 0.24,
     bodyRadius: 0.34, bodyHeight: 0.72, trappable: false,
     groupSizes: [2], groupRadius: 4.2, alarmRadius: 20,
-    yields: ['carne_crua', 'pena', 'pena', 'osso'],
+    yields: ['pena', 'pena', 'carne_crua', 'osso'],
     swim: 'flutua', wadeDepth: 0.55, huntable: true,
   },
   borboleta: {
@@ -376,6 +376,67 @@ export function huntDamage(kind: ToolKind, integrity = 1): number {
 /** Golpes para abater com a ferramenta íntegra (para o teste). */
 export function hitsToKill(species: Species, kind: ToolKind): number {
   return Math.ceil(SPECIES[species].hp / huntDamage(kind, 1));
+}
+
+// --- Carcaça em ordem coerente ----------------------------------------------
+
+/**
+ * Ordem de coleta da carcaça, desenho do Thiago: primeira
+ * coleta apenas o couro (nas aves, as penas — depenar antes de
+ * abrir), depois a carne, restando o esqueleto no chão, e no
+ * final coletar os ossos do esqueleto. Quantidades por espécie
+ * são as de sempre, só reordenadas; caranguejo (só carne) e
+ * lagarto (couro + carne) não deixam osso coletável.
+ */
+const CARCASS_RANK: Partial<Record<ItemId, number>> = {
+  couro: 0, pena: 0, carne_crua: 1, osso: 2,
+};
+
+export function carcassOrder(parts: readonly ItemId[]): ItemId[] {
+  return [...parts].sort(
+    (a, b) => (CARCASS_RANK[a] ?? 1) - (CARCASS_RANK[b] ?? 1),
+  );
+}
+
+/**
+ * Estágio visual da carcaça pelo que ainda resta nela:
+ * inteira (nada coletado), sem couro (esfolando/depenando ou
+ * carne exposta) e esqueleto (só ossos, persiste no chão até
+ * coletar). Save antigo com partes fora de ordem migra
+ * reordenando o que resta — quantidades preservadas, estágio
+ * equivalente ao que já foi tirado.
+ */
+export type CarcassStage = 'inteira' | 'sem_couro' | 'esqueleto' | 'esgotada';
+
+export function carcassStage(
+  species: Species,
+  remaining: readonly ItemId[],
+): CarcassStage {
+  if (remaining.length === 0) return 'esgotada';
+  if (remaining.every((p) => p === 'osso')) return 'esqueleto';
+  if (remaining.length >= SPECIES[species].yields.length) return 'inteira';
+  return 'sem_couro';
+}
+
+export function migrateCarcassParts(
+  species: Species,
+  saved: readonly ItemId[],
+): ItemId[] {
+  const valid = saved.filter((p) => CARCASS_RANK[p] !== undefined);
+  void species;
+  return carcassOrder(valid);
+}
+
+/** Verbo do prompt conforme a próxima parte a tirar. */
+export function carcassPrompt(part: ItemId, species: Species): string {
+  const label = SPECIES[species].label.toLowerCase();
+  switch (part) {
+    case 'couro': return `Tirar o couro (${label})`;
+    case 'pena': return `Arrancar as penas (${label})`;
+    case 'carne_crua': return `Cortar a carne (${label})`;
+    case 'osso': return `Coletar os ossos do esqueleto (${label})`;
+    default: return `Tirar parte (${label})`;
+  }
 }
 
 // --- Distribuição inicial ---------------------------------------------------
