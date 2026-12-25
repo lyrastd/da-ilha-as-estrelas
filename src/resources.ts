@@ -33,6 +33,13 @@ import {
 import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
+import {
+  addFuel, advanceCampfire, campfirePlacement, campfireRadius, collectAsh,
+  collectableAsh, dismantleReturns, fireIntensity, formatBurnTime, fuelSpec,
+  igniteCampfire, igniteSeconds, initialCampfire, isFuel, makeFuelLoad,
+  normalizeCampfire, smotherCampfire, totalFuelSeconds,
+  type Campfire, type CampfireKind,
+} from './campfire';
 
 /**
  * Camada 2: coleta de recursos + inventário base.
@@ -143,19 +150,19 @@ export type PlacedKind = 'fogueira' | 'fogueira_grande' | 'abrigo' | 'abrigo_ref
 export interface PlacedStructure {
   kind: PlacedKind;
   x: number; y: number; z: number; rot: number;
-  /** Epoch ms em que o fogo apaga (fogueiras novas; legado = sem prazo). */
+  /** Legado: epoch ms em que o fogo apagava (migra para combustível). */
   until?: number;
-  /** Fogo já apagou (não reacende sozinho). */
+  /** Legado: fogo já apagou (migra para cinzas). */
   expired?: boolean;
+  /** Estado da fogueira como sistema (v10): combustível, cinzas, pedras. */
+  fire?: Campfire;
   /** Integridade da estrutura (abrigo reforçado = 2, simples = 1). */
   integrity?: number;
 }
 const PLACED_KINDS: PlacedKind[] = ['fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa'];
-/** Duração do fogo: simples apaga bem antes da grande. */
-const FIRE_DURATION_MS: Partial<Record<PlacedKind, number>> = {
-  fogueira: 12 * 60 * 1000,
-  fogueira_grande: 35 * 60 * 1000,
-};
+function isCampfireKind(kind: PlacedKind): kind is CampfireKind {
+  return kind === 'fogueira' || kind === 'fogueira_grande';
+}
 
 interface SaveData {
   /** Layout do mundo em que o estado por índice/id foi guardado. */
@@ -455,6 +462,23 @@ function instanceColor(type: ResourceType, tint: number): THREE.Color {
   }
 }
 
+/** Peças animáveis de uma fogueira colocada (chama/fumaça/brasas/luz). */
+interface CampfireVisual {
+  group: THREE.Group;
+  flames: THREE.Group;
+  flameTongues: Array<{ mesh: THREE.Mesh; phase: number; baseY: number; baseScale: number }>;
+  smoke: THREE.Points;
+  smokeData: Array<{ phase: number; radius: number; speed: number }>;
+  embers: THREE.Points;
+  emberData: Array<{ phase: number; radius: number; speed: number }>;
+  light: THREE.PointLight;
+  fuelGroup: THREE.Group;
+  ashMesh: THREE.Mesh;
+  phase: number;
+  /** Assinatura do combustível/cinza: reconstrói a pilha só ao mudar. */
+  fuelSignature: string;
+}
+
 export class ResourceSystem {
   readonly group = new THREE.Group();
   /** Colisores dos pontos de exploração (main soma aos da vegetação). */
@@ -472,8 +496,29 @@ export class ResourceSystem {
   private aimedLayer4: AimedLayer4 | null = null;
   /** Nome do bicho vivo mirado (só no alcance do prompt). */
   private aimedAnimalLabel: string | null = null;
+  /** Fogueira mirada em qualquer estado (assar/acender/painel). */
+  private aimedCampfire: PlacedStructure | null = null;
   /** Fogueira acesa mirada com carne crua na mochila (assar). */
   private aimedFire: PlacedStructure | null = null;
+  /** Modo de armar: prévia da região seguindo a mira no chão. */
+  private placement: {
+    kind: CampfireKind;
+    x: number; y: number; z: number;
+    valid: boolean; reason: string;
+  } | null = null;
+  private placementGroup = new THREE.Group();
+  private placementRing: THREE.Mesh | null = null;
+  private placementDisc: THREE.Mesh | null = null;
+  /** Fogueira aberta no painel (combustível/ações). */
+  private panelCampfire: PlacedStructure | null = null;
+  /** Gesto em andamento: acender por fricção ou abafar as brasas. */
+  private panelRefreshT = 0;
+  private fireGesture: {
+    kind: 'acender' | 'abafar';
+    fire: PlacedStructure;
+    t: number;
+    duration: number;
+  } | null = null;
   private wildlife: Wildlife;
   private ring: THREE.Mesh;
   private ringPhase = 0;
@@ -493,7 +538,7 @@ export class ResourceSystem {
   /** Próximo golpe permitido (ferramenta grande é pesada/lenta). */
   private nextSwingAt = 0;
   private placedGroup = new THREE.Group();
-  private fireLights: Array<{ light: THREE.PointLight; flames: THREE.Group; phase: number }> = [];
+  private fireVisuals = new Map<PlacedStructure, CampfireVisual>();
   private treeState = new Map<number, { hits: number; felledUntil: number }>();
   private treeShake = new Map<number, number>();
   /** Pedras do cenário: resto coletável e renascimento por índice. */
@@ -559,6 +604,8 @@ export class ResourceSystem {
     this.colliders = this.exploration.colliders;
     this.group.add(this.exploration.group);
     this.group.add(this.placedGroup);
+    this.group.add(this.placementGroup);
+    this.buildPlacementPreview();
     this.wireExploration();
     this.interactables = this.exploration.interactables();
 
@@ -759,6 +806,10 @@ export class ResourceSystem {
     const out = this.exploration.dynamicColliders();
     for (const pl of this.placed) {
       if (pl.kind === 'mesa') out.push({ x: pl.x, z: pl.z, radius: 0.8, topY: pl.y + 0.8 });
+      // Círculo de pedras é sólido: jogador e bicho contornam.
+      if (isCampfireKind(pl.kind)) {
+        out.push({ x: pl.x, z: pl.z, radius: campfireRadius(pl.kind) * 0.82, topY: pl.y + 0.42 });
+      }
     }
     return out;
   }
@@ -1352,18 +1403,32 @@ export class ResourceSystem {
                 }
               }
             }
-            return {
+            const placed: PlacedStructure = {
               kind: pl.kind,
               x,
               y: sameLayout && Number.isFinite(pl.y) ? pl.y : terrainHeight(x, z),
               z,
               rot: Number.isFinite(pl.rot) ? pl.rot : 0,
-              until: typeof pl.until === 'number' && Number.isFinite(pl.until) ? pl.until : undefined,
-              expired: pl.expired === true,
               integrity: typeof pl.integrity === 'number' && Number.isFinite(pl.integrity)
                 ? pl.integrity
                 : pl.kind === 'abrigo_reforcado' ? 2 : 1,
             };
+            if (isCampfireKind(pl.kind)) {
+              // Save antigo (acesa com prazo / apagada) migra para
+              // combustível equivalente ou cinzas; save novo já
+              // traz o estado e a queima offline é contabilizada.
+              let fire = normalizeCampfire(pl.kind, pl.fire, {
+                until: typeof pl.until === 'number' && Number.isFinite(pl.until) ? pl.until : undefined,
+                expired: pl.expired === true,
+              });
+              if (fire.state === 'acesa' && fire.lastBurnAt !== undefined) {
+                const elapsed = Math.max(0, (Date.now() - fire.lastBurnAt) / 1000);
+                fire = advanceCampfire(fire, elapsed).fire;
+                if (fire.state === 'acesa') fire.lastBurnAt = Date.now();
+              }
+              placed.fire = fire;
+            }
+            return placed;
           });
       }
       if (sameLayout && data.rocks) {
@@ -1555,8 +1620,12 @@ export class ResourceSystem {
         if ((PLACED_KINDS as string[]).includes(id) && this.inventory[id] > 0) {
           const placeBtn = document.createElement('button');
           placeBtn.type = 'button';
-          placeBtn.textContent = 'Colocar aqui';
-          placeBtn.addEventListener('click', () => this.placeStructure(id as PlacedKind));
+          const isFire = id === 'fogueira' || id === 'fogueira_grande';
+          placeBtn.textContent = isFire ? 'Armar no chão…' : 'Colocar aqui';
+          placeBtn.addEventListener('click', () => {
+            if (isFire) this.startCampfirePlacement(id as CampfireKind);
+            else this.placeStructure(id as PlacedKind);
+          });
           actions.appendChild(placeBtn);
         }
         if (id === 'concha_agua' && this.inventory[id] > 0) {
@@ -1825,6 +1894,8 @@ export class ResourceSystem {
     const open = force ?? this.panelEl.classList.contains('hidden');
     this.panelEl.classList.toggle('hidden', !open);
     if (open) {
+      if (this.placement) this.cancelCampfirePlacement();
+      this.closeCampfirePanel();
       this.refreshPanel();
       if (document.pointerLockElement) document.exitPointerLock();
     } else {
@@ -1907,11 +1978,16 @@ export class ResourceSystem {
       }
       if (e.repeat) return;
       if (e.code === 'KeyE') this.interact();
+      if (e.code === 'KeyF' && this.aimedCampfire && !this.placement) {
+        this.openCampfirePanel(this.aimedCampfire);
+      }
       if (e.code === 'KeyM' || e.code === 'Tab') {
         e.preventDefault();
         this.togglePanel();
       }
       if (e.code === 'Escape') {
+        if (this.placement) this.cancelCampfirePlacement();
+        this.closeCampfirePanel();
         this.togglePanel(false);
         this.closeBook();
       }
@@ -1927,6 +2003,11 @@ export class ResourceSystem {
     window.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || this.bookView.isOpen) return;
       if (this.panelEl && !this.panelEl.classList.contains('hidden')) return;
+      if (this.panelCampfire) return;
+      if (this.placement) {
+        if (document.pointerLockElement) this.confirmCampfirePlacement();
+        return;
+      }
       if (document.pointerLockElement && (this.equipped() || this.shellEquipped)) this.useTool();
     });
     if (this.collectBtn) {
@@ -1964,6 +2045,13 @@ export class ResourceSystem {
       });
     }
     document.getElementById('btn-close-backpack')?.addEventListener('click', () => this.togglePanel(false));
+    document.getElementById('btn-close-campfire')?.addEventListener('click', () => this.closeCampfirePanel());
+    window.addEventListener('contextmenu', (e) => {
+      if (this.placement) {
+        e.preventDefault();
+        this.cancelCampfirePlacement();
+      }
+    });
   }
 
   private resetAll(): void {
@@ -2046,10 +2134,276 @@ export class ResourceSystem {
     return { ok, hint: ok ? 'Quebrar matacão' : 'Matacão — precisa de uma picareta' };
   }
 
+  // --- Painel e gestos da fogueira -----------------------------------------
+
+  private openCampfirePanel(pl: PlacedStructure): void {
+    this.panelCampfire = pl;
+    this.togglePanel(false);
+    document.getElementById('campfire-panel')?.classList.remove('hidden');
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.refreshCampfirePanel();
+  }
+
+  private closeCampfirePanel(): void {
+    this.panelCampfire = null;
+    document.getElementById('campfire-panel')?.classList.add('hidden');
+  }
+
+  private refreshCampfirePanel(): void {
+    const pl = this.panelCampfire;
+    const panel = document.getElementById('campfire-panel');
+    if (!pl || !panel || panel.classList.contains('hidden')) return;
+    if (!this.placed.includes(pl)) {
+      this.closeCampfirePanel();
+      return;
+    }
+    const kind = pl.kind as CampfireKind;
+    const fire = pl.fire!;
+    const title = document.getElementById('campfire-title');
+    if (title) title.textContent = kind === 'fogueira_grande' ? 'Fogueira grande' : 'Fogueira';
+    const stateEl = document.getElementById('campfire-state');
+    if (stateEl) {
+      stateEl.textContent = fire.state;
+      stateEl.className = `cf-state ${fire.state}`;
+    }
+    const total = totalFuelSeconds(fire);
+    const status = document.getElementById('campfire-status');
+    if (status) {
+      status.textContent = fire.state === 'acesa'
+        ? `Queimando — combustível para mais ${formatBurnTime(total)}. Mire com carne crua e aperte E para assar.`
+        : fire.state === 'apagada'
+          ? `Armada e apagada, com combustível para ${formatBurnTime(total)}. Acenda por fricção quando quiser.`
+          : 'Só restam cinzas e as pedras da borda. Coloque combustível novo ou desmonte para recuperar as pedras.';
+    }
+    const fuelEl = document.getElementById('campfire-fuel');
+    if (fuelEl) {
+      fuelEl.innerHTML = '';
+      for (const load of fire.fuel) {
+        const chip = document.createElement('span');
+        chip.className = 'cf-chip';
+        chip.innerHTML = `${iconSvg(load.item, 18)}<span>${ITEM_META[load.item].label} · ${formatBurnTime(load.remaining)}</span>`;
+        fuelEl.appendChild(chip);
+      }
+      const ashChip = document.createElement('span');
+      ashChip.className = 'cf-chip';
+      ashChip.innerHTML = `${iconSvg('cinza', 18)}<span>Cinzas · ${Math.floor(fire.ash)}</span>`;
+      fuelEl.appendChild(ashChip);
+      const stoneChip = document.createElement('span');
+      stoneChip.className = 'cf-chip';
+      stoneChip.innerHTML = `${iconSvg('pedra', 18)}<span>Pedras da borda · ${fire.stones}</span>`;
+      fuelEl.appendChild(stoneChip);
+    }
+
+    const actions = document.getElementById('campfire-actions');
+    if (actions) {
+      actions.innerHTML = '';
+      const addAction = (label: string, fn: () => void, disabled = false, danger = false) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = label;
+        btn.disabled = disabled;
+        if (danger) btn.className = 'danger';
+        btn.addEventListener('click', fn);
+        actions.appendChild(btn);
+      };
+      if (fire.state === 'apagada') {
+        addAction(
+          total > 0 ? `Acender por fricção (${formatBurnTime(igniteSeconds(fire))})` : 'Sem combustível para acender',
+          () => this.startFireGesture('acender', pl),
+          total <= 0 || this.fireGesture !== null,
+        );
+      }
+      if (fire.state === 'acesa') {
+        addAction('Abafar as brasas (apagar sem molhar)', () => this.startFireGesture('abafar', pl),
+          this.fireGesture !== null);
+        if (this.inventory.carne_crua > 0) {
+          addAction('Assar 1 carne', () => { this.aimedFire = pl; this.roastMeat(); this.refreshCampfirePanel(); });
+        }
+      }
+      if (collectableAsh(fire) > 0) {
+        addAction(`Coletar cinzas (${collectableAsh(fire)})`, () => this.collectCampfireAsh(pl));
+      }
+      addAction(
+        fire.state === 'acesa' ? 'Desmontar (abafa antes)' : 'Desmontar e recuperar',
+        () => this.dismantleCampfire(pl), false, true,
+      );
+    }
+
+    const addEl = document.getElementById('campfire-add');
+    if (addEl) {
+      addEl.innerHTML = '';
+      let any = false;
+      for (const id of ITEM_IDS) {
+        if (!isFuel(id)) continue;
+        const available = totalAvailable(this.inventory, this.looseParts, id);
+        if (available <= 0) continue;
+        any = true;
+        const spec = fuelSpec(id)!;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.innerHTML = `${iconSvg(id, 24)}<span>Colocar 1 ${ITEM_META[id].label.toLowerCase()} (${available} na mochila)</span>`
+          + `<span class="cf-burn">+${formatBurnTime(spec.seconds)}</span>`;
+        btn.addEventListener('click', () => this.addLooseFuel(pl, id));
+        addEl.appendChild(btn);
+      }
+      // Combustível montado em ferramenta: o cabo/amarras queimam pelo
+      // material; o que não queima (pedra, metal) volta para a mochila.
+      for (const tool of [...this.crafted]) {
+        const fuelParts = tool.parts.filter((part) => isFuel(part.item));
+        if (fuelParts.length === 0) continue;
+        any = true;
+        const burn = fuelParts.reduce(
+          (sum, part) => sum + (fuelSpec(part.item)?.seconds ?? 0) * part.qty * Math.max(0.05, part.condition), 0,
+        );
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.innerHTML = `${iconSvg(tool.kind, 24)}<span>Queimar ${toolDisplayName(tool)} `
+          + `(${Math.round(toolIntegrity(tool) * 100)}%) — partes que não queimam voltam</span>`
+          + `<span class="cf-burn">+${formatBurnTime(burn)}</span>`;
+        btn.addEventListener('click', () => this.addToolAsFuel(pl, tool));
+        addEl.appendChild(btn);
+      }
+      if (!any) {
+        const empty = document.createElement('div');
+        empty.className = 'cf-note';
+        empty.textContent = 'Nada combustível na mochila. Galho, madeira, corda, tecido, fibra — até o cabo de uma ferramenta velha serve.';
+        addEl.appendChild(empty);
+      }
+    }
+    const note = document.getElementById('campfire-note');
+    if (note) {
+      note.textContent = 'Abafar espalha e cobre as brasas sem molhar: apaga preservando o combustível que não queimou, '
+        + 'para reacender depois. O que queima até o fim vira cinza coletável; as pedras da borda sempre voltam ao desmontar.';
+    }
+  }
+
+  private afterCampfireChange(pl: PlacedStructure): void {
+    const visual = this.fireVisuals.get(pl);
+    if (visual) this.refreshCampfireFuel(pl, visual);
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.refreshCampfirePanel();
+    this.save();
+  }
+
+  private addLooseFuel(pl: PlacedStructure, id: ItemId): void {
+    const units = allocateConsumption(this.inventory, this.looseParts, { [id]: 1 });
+    if (units.length === 0) return;
+    const unit = units[0];
+    const load = makeFuelLoad(id, 1, unit.condition, unit.origin);
+    if (load) pl.fire = addFuel(pl.fire!, load);
+    this.showTextPopup(
+      `${ITEM_META[id].label} no fogo (+${formatBurnTime(fuelSpec(id)?.seconds ?? 0)})`, id,
+    );
+    this.afterCampfireChange(pl);
+  }
+
+  private addToolAsFuel(pl: PlacedStructure, tool: CraftedItem): void {
+    const index = this.crafted.indexOf(tool);
+    if (index < 0) return;
+    this.crafted.splice(index, 1);
+    if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
+    const returned: string[] = [];
+    for (const part of tool.parts) {
+      if (isFuel(part.item)) {
+        const load = makeFuelLoad(part.item, part.qty, part.condition, part.origin);
+        if (load) pl.fire = addFuel(pl.fire!, load);
+      } else {
+        returnPart(this.inventory, this.looseParts, part.item, part.qty,
+          part.condition, part.origin, part.trait, part.wearFactor);
+        returned.push(`${part.qty}× ${ITEM_META[part.item].label.toLowerCase()}`);
+      }
+    }
+    this.refreshHand();
+    this.showTextPopup(
+      returned.length > 0
+        ? `${toolDisplayName(tool)} no fogo — voltou: ${returned.join(', ')}`
+        : `${toolDisplayName(tool)} inteiro no fogo`,
+      tool.kind,
+    );
+    this.afterCampfireChange(pl);
+  }
+
+  private collectCampfireAsh(pl: PlacedStructure): void {
+    const result = collectAsh(pl.fire!);
+    if (result.gained <= 0) return;
+    pl.fire = result.fire;
+    this.inventory.cinza += result.gained;
+    this.showTextPopup(`+${result.gained} cinza${result.gained > 1 ? 's' : ''}`, 'cinza');
+    this.afterCampfireChange(pl);
+  }
+
+  private dismantleCampfire(pl: PlacedStructure): void {
+    let fire = pl.fire!;
+    if (fire.state === 'acesa') fire = smotherCampfire(fire);
+    const returns = dismantleReturns(fire);
+    this.inventory.pedra += returns.stones;
+    if (returns.ash > 0) this.inventory.cinza += returns.ash;
+    const recovered: string[] = [`${returns.stones} pedras`];
+    if (returns.ash > 0) recovered.push(`${returns.ash} cinza${returns.ash > 1 ? 's' : ''}`);
+    for (const part of returns.fuel) {
+      returnPart(this.inventory, this.looseParts, part.item, part.qty, part.condition,
+        part.origin ?? ITEM_META[part.item].label.toLowerCase());
+      recovered.push(`${part.qty}× ${ITEM_META[part.item].label.toLowerCase()}`);
+    }
+    this.placed = this.placed.filter((other) => other !== pl);
+    if (this.aimedCampfire === pl) this.aimedCampfire = null;
+    if (this.aimedFire === pl) this.aimedFire = null;
+    this.closeCampfirePanel();
+    this.rebuildPlaced();
+    this.showTextPopup(`Fogueira desmontada — recuperou ${recovered.join(', ')}`, pl.kind);
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  private startFireGesture(kind: 'acender' | 'abafar', pl: PlacedStructure): void {
+    if (this.fireGesture) return;
+    const duration = kind === 'acender' ? igniteSeconds(pl.fire!) : 1.6;
+    if (!Number.isFinite(duration)) return;
+    this.fireGesture = { kind, fire: pl, t: 0, duration };
+    const progress = document.getElementById('campfire-progress');
+    if (progress) progress.style.display = 'block';
+    this.refreshCampfirePanel();
+  }
+
+  private finishFireGesture(): void {
+    const gesture = this.fireGesture;
+    if (!gesture) return;
+    this.fireGesture = null;
+    const progress = document.getElementById('campfire-progress');
+    if (progress) progress.style.display = 'none';
+    const pl = gesture.fire;
+    if (!this.placed.includes(pl)) return;
+    if (gesture.kind === 'acender') {
+      pl.fire = igniteCampfire(pl.fire!);
+      this.showTextPopup('O fogo pegou!', pl.kind);
+      if (this.objectiveEl) {
+        this.objectiveEl.textContent = 'Fogueira acesa — asse carne, alimente o fogo, abafe para guardar';
+      }
+    } else {
+      pl.fire = smotherCampfire(pl.fire!);
+      this.showTextPopup(
+        pl.fire.state === 'cinzas'
+          ? 'Abafou — só restaram cinzas'
+          : 'Abafou as brasas — o resto do combustível ficou guardado',
+        pl.kind,
+      );
+    }
+    this.afterCampfireChange(pl);
+  }
+
   private refreshPrompt(): void {
     const touch = document.body.classList.contains('touch');
     let label: string | null = null;
-    if (this.aimedLayer4) label = this.aimedLayer4.label;
+    if (this.placement) {
+      label = this.placement.valid
+        ? `Armar a fogueira aqui (${this.placement.reason.toLowerCase()})`
+        : this.placement.reason;
+    }
+    else if (this.aimedLayer4) label = this.aimedLayer4.label;
     else if (this.aimed) label = `Coletar ${META[this.aimed.type].label.toLowerCase()}`;
     else if (this.aimedExtra) {
       label = this.aimedExtra.labelFor
@@ -2057,7 +2411,19 @@ export class ResourceSystem {
         : this.aimedExtra.label;
     } else if (this.aimedRock !== null) label = this.rockRequirement(this.aimedRock).hint;
     else if (this.aimedTree !== null) label = 'Cortar árvore';
-    else if (this.aimedFire) label = 'Assar carne na fogueira';
+    else if (this.aimedFire) label = 'Assar carne na fogueira (F — fogueira)';
+    else if (this.aimedCampfire) {
+      const fire = this.aimedCampfire.fire!;
+      label = fire.state === 'apagada'
+        ? totalFuelSeconds(fire) > 0
+          ? `Acender a fogueira por fricção (F — combustível e ações)`
+          : 'Fogueira sem combustível (F — colocar combustível)'
+        : fire.state === 'cinzas'
+          ? collectableAsh(fire) > 0
+            ? `Coletar cinzas (F — fogueira)`
+            : 'Cinzas e pedras (F — fogueira)'
+          : `Fogueira acesa — combustível para ${formatBurnTime(totalFuelSeconds(fire))} (F — ações)`;
+    }
     else if (this.equipped()?.kind === 'pa' && !this.aimedAnimalLabel) {
       label = this.wildlife.digLabel(this.lastPlayerPos, this.lastCamDir);
     }
@@ -2077,7 +2443,9 @@ export class ResourceSystem {
       if (label || animalLabel) {
         const text = animalLabel && !label
           ? animalLabel
-          : touch ? label! : tool ? `Clique ou E — ${label}` : `E — ${label}`;
+          : this.placement && !this.placement.valid
+            ? label!
+            : touch ? label! : tool ? `Clique ou E — ${label}` : `E — ${label}`;
         if (this.promptEl.textContent !== text) this.promptEl.textContent = text;
         this.promptEl.classList.add('visible');
       } else {
@@ -2089,10 +2457,14 @@ export class ResourceSystem {
       const rockCls = this.aimedRock !== null
         ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
         : null;
-      this.collectBtn.textContent = this.aimedLayer4
+      this.collectBtn.textContent = this.placement
+        ? 'ARMAR'
+        : this.aimedLayer4
         ? 'PEGAR'
         : this.aimedFire
           ? 'ASSAR'
+          : this.aimedCampfire
+            ? this.aimedCampfire.fire!.state === 'apagada' ? 'ACENDER' : 'FOGUEIRA'
           : this.equipped()?.kind === 'pa' && !this.aimed && !this.aimedExtra
             ? 'CAVAR'
             : this.aimedTree !== null
@@ -2529,6 +2901,10 @@ export class ResourceSystem {
   // --- Fogueira / abrigo colocáveis ----------------------------------------
 
   private placeStructure(kind: PlacedKind): void {
+    if (isCampfireKind(kind)) {
+      this.startCampfirePlacement(kind);
+      return;
+    }
     if (this.inventory[kind] <= 0) return;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
     const x = this.lastPlayerPos.x + dir.x * 2.3;
@@ -2540,78 +2916,462 @@ export class ResourceSystem {
       return;
     }
     this.inventory[kind]--;
-    const duration = FIRE_DURATION_MS[kind];
     this.placed.push({
       kind, x, y, z, rot: Math.atan2(dir.x, dir.z),
-      until: duration ? Date.now() + duration : undefined,
       integrity: kind === 'abrigo_reforcado' ? 2 : 1,
     });
     this.rebuildPlaced();
     this.togglePanel(false);
     this.showTextPopup(
-      kind === 'fogueira' ? 'Fogueira colocada'
-        : kind === 'fogueira_grande' ? 'Fogueira grande colocada — luz maior, dura bem mais'
-          : kind === 'mesa' ? 'Mesa de trabalho colocada'
-            : kind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
-              : 'Abrigo colocado', kind,
+      kind === 'mesa' ? 'Mesa de trabalho colocada'
+        : kind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
+          : 'Abrigo colocado', kind,
     );
     this.refreshCounts();
     this.refreshPanel();
     this.save();
   }
 
+  // --- Armar fogueira: selecionar a região no chão ------------------------
+
+  /** Prévia da região: disco + anel + pedras/lenha translúcidas. */
+  private buildPlacementPreview(): void {
+    const disc = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 36),
+      new THREE.MeshBasicMaterial({
+        color: 0x7ed957, transparent: true, opacity: 0.28,
+        side: THREE.DoubleSide, depthWrite: false,
+      }),
+    );
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.y = 0.04;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.92, 1.04, 40),
+      new THREE.MeshBasicMaterial({
+        color: 0x7ed957, transparent: true, opacity: 0.95,
+        side: THREE.DoubleSide, depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.06;
+    this.placementDisc = disc;
+    this.placementRing = ring;
+    this.placementGroup.add(disc, ring);
+    const ghostStone = new THREE.MeshStandardMaterial({
+      color: 0xb8b0a0, flatShading: true, transparent: true, opacity: 0.75,
+    });
+    const ghostWood = new THREE.MeshStandardMaterial({
+      color: 0x9a6a3d, flatShading: true, transparent: true, opacity: 0.8,
+    });
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2;
+      const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.17, 0), ghostStone);
+      stone.position.set(Math.cos(a) * 0.82, 0.1, Math.sin(a) * 0.82);
+      this.placementGroup.add(stone);
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + 0.4;
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.85, 6), ghostWood);
+      log.position.set(Math.cos(a) * 0.1, 0.13 + (i % 2) * 0.07, Math.sin(a) * 0.1);
+      log.rotation.order = 'YXZ';
+      log.rotation.y = a;
+      log.rotation.z = Math.PI / 2 - 0.18;
+      this.placementGroup.add(log);
+    }
+    this.placementGroup.visible = false;
+    this.placementGroup.renderOrder = 5;
+  }
+
+  private startCampfirePlacement(kind: CampfireKind): void {
+    if (this.inventory[kind] <= 0) return;
+    this.togglePanel(false);
+    this.closeCampfirePanel();
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    const x = this.lastPlayerPos.x + dir.x * 2.6;
+    const z = this.lastPlayerPos.z + dir.z * 2.6;
+    this.placement = { kind, x, y: this.groundHeightAt(x, z), z, valid: false, reason: '' };
+    this.placementGroup.visible = true;
+    this.updatePlacementPreview();
+    this.showTextPopup('Mire no chão para escolher onde armar — E confirma, Esc cancela', kind);
+    this.refreshPrompt();
+  }
+
+  private cancelCampfirePlacement(): void {
+    if (!this.placement) return;
+    this.placement = null;
+    this.placementGroup.visible = false;
+    this.refreshPrompt();
+  }
+
+  /** Ponto do chão sob a mira (marcha do raio contra o terreno). */
+  private groundAimPoint(): { x: number; y: number; z: number } {
+    const origin = this.lastPlayerPos;
+    const dir = this.lastCamDir;
+    let prevT = 0.3;
+    let prevDiff = (origin.y + dir.y * prevT)
+      - this.groundHeightAt(origin.x + dir.x * prevT, origin.z + dir.z * prevT);
+    for (let t = 0.45; t <= 7.5; t += 0.15) {
+      const x = origin.x + dir.x * t;
+      const z = origin.z + dir.z * t;
+      const diff = (origin.y + dir.y * t) - this.groundHeightAt(x, z);
+      if (diff <= 0 && prevDiff > 0) {
+        const f = prevDiff / (prevDiff - diff);
+        const hitT = prevT + (t - prevT) * f;
+        const hx = origin.x + dir.x * hitT;
+        const hz = origin.z + dir.z * hitT;
+        return { x: hx, y: this.groundHeightAt(hx, hz), z: hz };
+      }
+      prevT = t;
+      prevDiff = diff;
+    }
+    // Mirando o horizonte/céu: região à frente, a distância de armar.
+    const flat = tmpVec.set(dir.x, 0, dir.z);
+    if (flat.lengthSq() < 0.001) flat.set(0, 0, -1);
+    flat.normalize();
+    const x = origin.x + flat.x * 2.6;
+    const z = origin.z + flat.z * 2.6;
+    return { x, y: this.groundHeightAt(x, z), z };
+  }
+
+  private placementVerdictAt(kind: CampfireKind, x: number, z: number) {
+    const radius = campfireRadius(kind);
+    const y = this.groundHeightAt(x, z);
+    let minH = y;
+    let maxH = y;
+    let brush = this.brushSlowFactorAt(x, z, y);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const sx = x + Math.cos(a) * radius;
+      const sz = z + Math.sin(a) * radius;
+      const h = this.groundHeightAt(sx, sz);
+      minH = Math.min(minH, h);
+      maxH = Math.max(maxH, h);
+      brush = Math.min(brush, this.brushSlowFactorAt(sx, sz, h));
+    }
+    let blocked = false;
+    for (const tree of this.vegetation.treeSpots) {
+      if (Math.hypot(tree.x - x, tree.z - z) < radius + 0.34 * tree.scale) { blocked = true; break; }
+    }
+    if (!blocked) {
+      this.vegetation.rockSpots.forEach((rock, index) => {
+        if (blocked || this.rockRemaining(index) <= 0) return;
+        const frac = this.rockRemaining(index) / rockYield(rock.scale);
+        if (Math.hypot(rock.x - x, rock.z - z)
+          < radius + rockVisualScale(rock.scale, frac) * 0.72) blocked = true;
+      });
+    }
+    if (!blocked) {
+      for (const pl of this.placed) {
+        const other = isCampfireKind(pl.kind) ? campfireRadius(pl.kind)
+          : pl.kind === 'mesa' ? 0.95 : 1.45;
+        if (Math.hypot(pl.x - x, pl.z - z) < radius + other) { blocked = true; break; }
+      }
+    }
+    if (!blocked) {
+      for (const c of [...this.colliders, ...this.exploration.dynamicColliders()]) {
+        if (c.centerY !== undefined) continue; // copa alta não bloqueia o chão
+        if (Math.hypot(c.x - x, c.z - z) < radius + c.radius * 0.8) { blocked = true; break; }
+      }
+    }
+    return campfirePlacement({
+      distance: Math.hypot(x - this.lastPlayerPos.x, z - this.lastPlayerPos.z),
+      height: y,
+      slope: terrainSlope(x, z),
+      heightRange: maxH - minH,
+      brushFactor: brush,
+      blocked,
+      inHole: terrainHeight(x, z) - y > 0.12,
+    });
+  }
+
+  private updatePlacementPreview(): void {
+    if (!this.placement) return;
+    const point = this.groundAimPoint();
+    const verdict = this.placementVerdictAt(this.placement.kind, point.x, point.z);
+    this.placement = {
+      kind: this.placement.kind, x: point.x, y: point.y, z: point.z,
+      valid: verdict.valid, reason: verdict.reason,
+    };
+    const radius = campfireRadius(this.placement.kind);
+    // Sobre a água a prévia flutua na superfície: o vermelho precisa
+    // ser visto, não ficar escondido sob o oceano.
+    this.placementGroup.position.set(point.x, Math.max(point.y, 0.07), point.z);
+    this.placementGroup.scale.setScalar(radius);
+    const color = verdict.valid ? 0x7ed957 : 0xff5a4e;
+    (this.placementDisc?.material as THREE.MeshBasicMaterial).color.setHex(color);
+    (this.placementRing?.material as THREE.MeshBasicMaterial).color.setHex(color);
+  }
+
+  private confirmCampfirePlacement(): void {
+    const placement = this.placement;
+    if (!placement) return;
+    if (!placement.valid) {
+      this.showTextPopup(placement.reason, placement.kind);
+      return;
+    }
+    if (this.inventory[placement.kind] <= 0) {
+      this.cancelCampfirePlacement();
+      return;
+    }
+    this.inventory[placement.kind]--;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    this.placed.push({
+      kind: placement.kind,
+      x: placement.x, y: placement.y, z: placement.z,
+      rot: Math.atan2(dir.x, dir.z),
+      // Armada nasce apagada: acender é o próximo gesto.
+      fire: initialCampfire(placement.kind),
+      integrity: 1,
+    });
+    this.placement = null;
+    this.placementGroup.visible = false;
+    this.rebuildPlaced();
+    this.showTextPopup(
+      placement.kind === 'fogueira_grande'
+        ? 'Fogueira grande armada — mire nela e acenda'
+        : 'Fogueira armada — mire nela e acenda',
+      placement.kind,
+    );
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Textura macia de partícula (fumaça/brasas), gerada uma vez. */
+  private static particleTexture: THREE.Texture | null = null;
+  private particleTexture(): THREE.Texture {
+    if (ResourceSystem.particleTexture) return ResourceSystem.particleTexture;
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.55, 'rgba(255,255,255,.45)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    ResourceSystem.particleTexture = new THREE.CanvasTexture(canvas);
+    return ResourceSystem.particleTexture;
+  }
+
+  /**
+   * Visual da fogueira conforme o estado: pedras da borda, pilha de
+   * combustível que encolhe/escurece queimando, monte de cinzas que
+   * cresce, e — acesa — línguas de chama orgânicas, fumaça, brasas
+   * e luz tremulando conforme a intensidade do combustível.
+   */
+  private buildCampfireVisual(pl: PlacedStructure): THREE.Group {
+    const kind = pl.kind as CampfireKind;
+    const grande = kind === 'fogueira_grande';
+    const scale = grande ? 1.42 : 1;
+    if (!pl.fire) pl.fire = initialCampfire(kind);
+    const g = new THREE.Group();
+    g.position.set(pl.x, pl.y, pl.z);
+    g.rotation.y = pl.rot;
+
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 });
+    const stoneCount = grande ? 13 : 9;
+    for (let i = 0; i < stoneCount; i++) {
+      const a = (i / stoneCount) * Math.PI * 2;
+      const stone = new THREE.Mesh(
+        new THREE.DodecahedronGeometry((0.16 + ((i * 37) % 10) * 0.008) * scale, 0), stoneMat,
+      );
+      stone.position.set(Math.cos(a) * 0.64 * scale, 0.09 * scale, Math.sin(a) * 0.64 * scale);
+      stone.rotation.set(i * 1.3, i * 2.1, i * 0.7);
+      stone.castShadow = true;
+      stone.receiveShadow = true;
+      g.add(stone);
+    }
+
+    // Monte de cinzas no centro: cresce com o que já queimou.
+    const ashMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.42 * scale, 10, 6),
+      new THREE.MeshStandardMaterial({ color: 0x989084, flatShading: true, roughness: 1 }),
+    );
+    ashMesh.scale.set(1, 0.22, 1);
+    ashMesh.position.y = 0.03 * scale;
+    ashMesh.receiveShadow = true;
+    g.add(ashMesh);
+
+    const fuelGroup = new THREE.Group();
+    g.add(fuelGroup);
+
+    // Chama em línguas: cones achatados e inclinados, cada um com
+    // fase própria — o conjunto dança em vez de girar como peça.
+    const flames = new THREE.Group();
+    flames.position.y = 0.16 * scale;
+    const flameColors = [0xe64a12, 0xf0641e, 0xf5821f, 0xff9a2e, 0xffb03a, 0xffc95e];
+    const flameTongues: CampfireVisual['flameTongues'] = [];
+    const tongueCount = grande ? 15 : 11;
+    for (let i = 0; i < tongueCount; i++) {
+      const ring = i === 0 ? 0 : 0.1 + ((i * 29) % 10) * 0.018;
+      const angle = (i / tongueCount) * Math.PI * 2 + i * 0.7;
+      const height = (i === 0 ? 1.05 : 0.62 + ((i * 41) % 10) * 0.045) * scale;
+      const geo = new THREE.ConeGeometry(0.15 * scale, height, 6);
+      geo.translate(0, height / 2, 0);
+      const mat = new THREE.MeshBasicMaterial({
+        color: flameColors[i % flameColors.length],
+        transparent: true,
+        opacity: i === 0 ? 0.45 : 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const tongue = new THREE.Mesh(geo, mat);
+      tongue.position.set(Math.cos(angle) * ring * scale, 0, Math.sin(angle) * ring * scale);
+      tongue.scale.set(1, 1, 0.55);
+      tongue.rotation.y = angle;
+      tongue.renderOrder = 8;
+      flames.add(tongue);
+      flameTongues.push({ mesh: tongue, phase: i * 1.73, baseY: 0, baseScale: 1 });
+    }
+    // Núcleo brilhante rente às brasas.
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(0.3 * scale, 10, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0xff9a2e, transparent: true, opacity: 0.3,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      }),
+    );
+    core.scale.set(1, 0.55, 1);
+    core.position.y = 0.08 * scale;
+    core.renderOrder = 8;
+    flames.add(core);
+    g.add(flames);
+
+    const makePoints = (
+      count: number, color: number, size: number, opacity: number, additive: boolean,
+    ): { points: THREE.Points; data: Array<{ phase: number; radius: number; speed: number }> } => {
+      const positions = new Float32Array(count * 3);
+      const data = Array.from({ length: count }, (_, i) => ({
+        phase: (i * 0.618) % 1,
+        radius: 0.06 + ((i * 31) % 10) * 0.022,
+        speed: 0.75 + ((i * 17) % 10) * 0.06,
+      }));
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const mat = new THREE.PointsMaterial({
+        color, size, map: this.particleTexture(), transparent: true, opacity,
+        depthWrite: false,
+        blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        sizeAttenuation: true,
+      });
+      const points = new THREE.Points(geo, mat);
+      points.frustumCulled = false;
+      points.renderOrder = 9;
+      return { points, data };
+    };
+    const smoke = makePoints(grande ? 34 : 24, 0x9aa0a4, grande ? 0.85 : 0.62, 0.34, false);
+    const embers = makePoints(grande ? 30 : 20, 0xffa03c, 0.07, 0.95, true);
+    g.add(smoke.points, embers.points);
+
+    const light = new THREE.PointLight(0xff9a3c, 0, grande ? 21 : 14, 1.8);
+    light.position.y = 1.05 * scale;
+    g.add(light);
+
+    const visual: CampfireVisual = {
+      group: g, flames, flameTongues,
+      smoke: smoke.points, smokeData: smoke.data,
+      embers: embers.points, emberData: embers.data,
+      light, fuelGroup, ashMesh,
+      phase: (pl.x * 1.7 + pl.z * 2.3) % 10,
+      fuelSignature: '',
+    };
+    this.fireVisuals.set(pl, visual);
+    this.refreshCampfireFuel(pl, visual);
+    return g;
+  }
+
+  /** Pilha de combustível/cinzas conforme o estado (só reconstrói ao mudar). */
+  private refreshCampfireFuel(pl: PlacedStructure, visual: CampfireVisual): void {
+    const kind = pl.kind as CampfireKind;
+    const fire = pl.fire!;
+    const signature = [
+      fire.state,
+      fire.fuel.map((l) => `${l.item}:${Math.round(l.remaining / 20)}`).join(','),
+      Math.round(fire.ash * 4),
+    ].join('|');
+    if (signature === visual.fuelSignature) return;
+    visual.fuelSignature = signature;
+    const scale = kind === 'fogueira_grande' ? 1.42 : 1;
+    visual.fuelGroup.clear();
+
+    const total = totalFuelSeconds(fire);
+    const totalOriginal = fire.fuel.reduce((sum, l) => sum + l.total, 0);
+    const burnedFraction = totalOriginal > 0 ? 1 - total / totalOriginal : 1;
+    // Lenha visível conforme a reserva; cinzas sem lenha = tocos carbonizados.
+    const logCount = fire.fuel.length === 0
+      ? (fire.ash > 0.05 ? 3 : 0)
+      : Math.max(2, Math.min(9, Math.round(2 + total / 260)));
+    const charColor = new THREE.Color(0x2e2622);
+    const woodColor = new THREE.Color(0x7a5230);
+    const logColor = woodColor.clone().lerp(charColor, Math.min(0.85, burnedFraction));
+    if (fire.state === 'cinzas') logColor.copy(charColor);
+    const logMat = new THREE.MeshStandardMaterial({ color: logColor, flatShading: true, roughness: 1 });
+    for (let i = 0; i < logCount; i++) {
+      const a = (i / Math.max(1, logCount)) * Math.PI * 2 + 0.4;
+      const log = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055 * scale, 0.075 * scale, 0.92 * scale, 6), logMat,
+      );
+      log.position.set(
+        Math.cos(a) * 0.13 * scale,
+        (0.13 + (i % 3) * 0.055) * scale,
+        Math.sin(a) * 0.13 * scale,
+      );
+      log.rotation.order = 'YXZ';
+      log.rotation.y = a + 0.35;
+      log.rotation.z = Math.PI / 2 - 0.22;
+      log.castShadow = true;
+      visual.fuelGroup.add(log);
+    }
+    // Isca/fibra no meio quando há material leve na pilha.
+    const hasTinder = fire.fuel.some((l) => (fuelSpec(l.item)?.tinder ?? 0) >= 0.7);
+    if (hasTinder) {
+      const nest = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.17 * scale, 0),
+        new THREE.MeshStandardMaterial({ color: 0xc2a878, flatShading: true, roughness: 1 }),
+      );
+      nest.scale.set(1, 0.55, 1);
+      nest.position.y = 0.14 * scale;
+      visual.fuelGroup.add(nest);
+    }
+    // Brasas vivas sob a chama / resto quente ao abafar.
+    if (fire.state === 'acesa') {
+      const embersBed = new THREE.Mesh(
+        new THREE.SphereGeometry(0.3 * scale, 9, 6),
+        new THREE.MeshBasicMaterial({ color: 0xff6a26 }),
+      );
+      embersBed.scale.set(1, 0.3, 1);
+      embersBed.position.y = 0.07 * scale;
+      visual.fuelGroup.add(embersBed);
+    }
+    const ashScale = Math.min(1.65, 0.45 + fire.ash * 0.42);
+    visual.ashMesh.scale.set(ashScale, 0.16 + Math.min(0.3, fire.ash * 0.08), ashScale);
+    visual.ashMesh.visible = fire.ash > 0.03 || fire.state === 'cinzas';
+    visual.flames.visible = fire.state === 'acesa';
+    visual.smoke.visible = fire.state === 'acesa';
+    visual.embers.visible = fire.state === 'acesa';
+    if (fire.state !== 'acesa') visual.light.intensity = 0;
+  }
+
   private rebuildPlaced(): void {
     this.placedGroup.clear();
-    this.fireLights = [];
-    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 });
+    this.fireVisuals.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 });
     for (const pl of this.placed) {
+      if (isCampfireKind(pl.kind)) {
+        this.placedGroup.add(this.buildCampfireVisual(pl));
+        continue;
+      }
       const g = new THREE.Group();
       g.position.set(pl.x, pl.y, pl.z);
       g.rotation.y = pl.rot;
-      if (pl.kind === 'fogueira' || pl.kind === 'fogueira_grande') {
-        const grande = pl.kind === 'fogueira_grande';
-        const scale = grande ? 1.5 : 1;
-        const stoneCount = grande ? 12 : 8;
-        for (let i = 0; i < stoneCount; i++) {
-          const a = (i / stoneCount) * Math.PI * 2;
-          const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.19 * scale, 0), stoneMat);
-          stone.position.set(Math.cos(a) * 0.62 * scale, 0.1 * scale, Math.sin(a) * 0.62 * scale);
-          stone.castShadow = true;
-          g.add(stone);
-        }
-        const logCount = grande ? 7 : 4;
-        for (let i = 0; i < logCount; i++) {
-          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.06 * scale, 0.08 * scale, 0.95 * scale, 6), woodMat);
-          const a = (i / logCount) * Math.PI * 2 + 0.4;
-          log.position.set(Math.cos(a) * 0.18 * scale, 0.16 * scale, Math.sin(a) * 0.18 * scale);
-          log.rotation.set(Math.PI / 2.6, 0, a);
-          log.castShadow = true;
-          g.add(log);
-        }
-        const lit = !pl.expired && (pl.until === undefined || pl.until > Date.now());
-        if (lit) {
-          const flames = new THREE.Group();
-          const flameMats = [
-            new THREE.MeshBasicMaterial({ color: 0xff7a26 }),
-            new THREE.MeshBasicMaterial({ color: 0xffb03a }),
-            new THREE.MeshBasicMaterial({ color: 0xffe08a }),
-          ];
-          flameMats.forEach((mat, i) => {
-            const cone = new THREE.Mesh(
-              new THREE.ConeGeometry((0.34 - i * 0.09) * scale, (0.95 - i * 0.18) * scale, 6), mat,
-            );
-            cone.position.y = (0.55 + i * 0.12) * scale;
-            flames.add(cone);
-          });
-          g.add(flames);
-          // Fogueira grande: luz maior e alcance maior.
-          const light = new THREE.PointLight(0xff9a3c, grande ? 26 : 14, grande ? 20 : 13, 1.8);
-          light.position.y = 1.0 * scale;
-          g.add(light);
-          this.fireLights.push({ light, flames, phase: Math.random() * 10 });
-        }
+      if (false) {
       } else if (pl.kind === 'mesa') {
         // Mesa de trabalho: tampo de tábuas, pernas e travessas.
         const topMat = new THREE.MeshStandardMaterial({ color: 0xa97c4c, flatShading: true, roughness: 1 });
@@ -2688,6 +3448,50 @@ export class ResourceSystem {
     const touch = document.body.classList.contains('touch');
     // Lança longa alcança mais longe (haste tripla).
     const reach = CONFIG.resources.interactRadius + toolReachBonus(this.equipped()?.kind);
+
+    // Armar fogueira: a prévia segue a mira no chão.
+    if (this.placement) this.updatePlacementPreview();
+
+    // Queima por tempo real: cada combustível consome o seu tempo;
+    // acabando tudo, restam cinzas e pedras (sem apagar por prazo).
+    let campfireChanged = false;
+    for (const pl of this.placed) {
+      if (!isCampfireKind(pl.kind) || !pl.fire || pl.fire.state !== 'acesa') continue;
+      const advanced = advanceCampfire(pl.fire, dt);
+      pl.fire = advanced.fire;
+      if (pl.fire.state === 'acesa') pl.fire.lastBurnAt = Date.now();
+      if (advanced.burnedOut) {
+        campfireChanged = true;
+        this.showTextPopup(
+          pl.kind === 'fogueira_grande'
+            ? 'A fogueira grande queimou até as cinzas'
+            : 'A fogueira queimou até as cinzas', pl.kind,
+        );
+      }
+      const visual = this.fireVisuals.get(pl);
+      if (visual) this.refreshCampfireFuel(pl, visual);
+    }
+    if (campfireChanged) {
+      this.refreshPrompt();
+      this.refreshCampfirePanel();
+      this.save();
+    }
+    // Gesto de acender/abafar com progresso visível no painel.
+    if (this.fireGesture) {
+      this.fireGesture.t += dt;
+      const fill = document.getElementById('campfire-progress-fill');
+      if (fill) {
+        fill.style.width = `${Math.min(100, (this.fireGesture.t / this.fireGesture.duration) * 100)}%`;
+      }
+      if (this.fireGesture.t >= this.fireGesture.duration) this.finishFireGesture();
+    }
+    if (this.panelCampfire) {
+      this.panelRefreshT += dt;
+      if (this.panelRefreshT >= 1) {
+        this.panelRefreshT = 0;
+        this.refreshCampfirePanel();
+      }
+    }
 
     // Candidatos: recursos, exploração e árvores (com machado na mão).
     type Candidate =
@@ -2766,19 +3570,21 @@ export class ResourceSystem {
     } else if (layer4) {
       this.aimedLayer4 = layer4;
     }
-    // Fogueira acesa mirada com carne crua: assar.
+    // Fogueira mirada em qualquer estado; assar só acesa + carne crua
+    // (apagada não assa — espeto/tripé é a parte 3).
+    this.aimedCampfire = null;
     this.aimedFire = null;
-    if (this.inventory.carne_crua > 0) {
-      for (const pl of this.placed) {
-        if (pl.kind !== 'fogueira' && pl.kind !== 'fogueira_grande') continue;
-        if (pl.expired || (pl.until !== undefined && Date.now() >= pl.until)) continue;
-        tmpVec.set(pl.x, pl.y + 0.5, pl.z).sub(playerPos);
-        const dist = tmpVec.length();
-        if (dist > reach + 0.4) continue;
-        if (tmpVec.normalize().dot(tmpDir) > 0.82 || dist < 1.2) {
+    for (const pl of this.placed) {
+      if (!isCampfireKind(pl.kind) || !pl.fire) continue;
+      tmpVec.set(pl.x, pl.y + 0.5, pl.z).sub(playerPos);
+      const dist = tmpVec.length();
+      if (dist > reach + 0.4) continue;
+      if (tmpVec.normalize().dot(tmpDir) > 0.82 || dist < 1.2) {
+        this.aimedCampfire = pl;
+        if (pl.fire.state === 'acesa' && this.inventory.carne_crua > 0) {
           this.aimedFire = pl;
-          break;
         }
+        break;
       }
     }
     this.setAimed(chosen?.kind === 'resource' && !this.aimedLayer4 ? chosen.item : null);
@@ -2895,27 +3701,88 @@ export class ResourceSystem {
         - shellSip * this.handTiltZ * 0.7,
     );
 
-    // Fogo tremulando; fogueira com prazo apaga quando ele vence
-    // (a grande dura bem mais que a simples).
     const now = Date.now();
-    let fireExpired = false;
+    // Fogo orgânico: línguas de chama com fase própria, fumaça e
+    // brasas subindo, luz tremulando — tudo conforme a intensidade
+    // do combustível que está queimando (grande lê maior).
     for (const pl of this.placed) {
-      if ((pl.kind === 'fogueira' || pl.kind === 'fogueira_grande')
-        && !pl.expired && pl.until !== undefined && now >= pl.until) {
-        pl.expired = true;
-        fireExpired = true;
-        this.showTextPopup(pl.kind === 'fogueira_grande' ? 'A fogueira grande apagou' : 'A fogueira apagou', pl.kind);
+      if (!isCampfireKind(pl.kind) || !pl.fire) continue;
+      const visual = this.fireVisuals.get(pl);
+      if (!visual) continue;
+      const kind = pl.kind;
+      const grande = kind === 'fogueira_grande';
+      const scale = grande ? 1.42 : 1;
+      const gesturing = this.fireGesture?.fire === pl;
+      const gestureFrac = gesturing
+        ? Math.min(1, this.fireGesture!.t / this.fireGesture!.duration) : 0;
+      let intensity = fireIntensity(kind, pl.fire);
+      if (gesturing && this.fireGesture!.kind === 'acender') {
+        intensity = Math.max(intensity, gestureFrac * 0.45);
       }
-    }
-    if (fireExpired) {
-      this.rebuildPlaced();
-      this.save();
-    }
-    for (const fire of this.fireLights) {
-      const t = now * 0.008 + fire.phase;
-      fire.light.intensity = 13 + Math.sin(t * 2.7) * 2.4 + Math.sin(t * 6.1) * 1.4;
-      fire.flames.scale.set(1 + Math.sin(t * 3.3) * 0.08, 1 + Math.sin(t * 4.7) * 0.16, 1);
-      fire.flames.rotation.y = t * 0.35;
+      if (gesturing && this.fireGesture!.kind === 'abafar') {
+        intensity *= 1 - gestureFrac * 0.85;
+      }
+      const showFire = intensity > 0.02;
+      visual.flames.visible = showFire;
+      visual.smoke.visible = showFire || gesturing;
+      visual.embers.visible = showFire;
+      if (!showFire && !gesturing) {
+        visual.light.intensity = 0;
+        continue;
+      }
+      const t = now * 0.001 + visual.phase;
+      const flicker = 0.82
+        + Math.sin(t * 11.3) * 0.08
+        + Math.sin(t * 23.7 + 1.7) * 0.06
+        + Math.sin(t * 5.1 + 0.4) * 0.04;
+      visual.flames.scale.set(
+        (0.55 + intensity * 0.55) * (1 + Math.sin(t * 7.9) * 0.05),
+        (0.35 + intensity * 0.85) * flicker,
+        (0.55 + intensity * 0.55) * (1 + Math.cos(t * 6.7) * 0.05),
+      );
+      // Vento leve inclinando a chama, sem virar peça girando.
+      visual.flames.rotation.z = Math.sin(t * 2.3) * 0.07 + 0.04;
+      visual.flames.rotation.x = Math.cos(t * 1.9) * 0.05;
+      for (const tongue of visual.flameTongues) {
+        const wave = Math.sin(t * 9.5 + tongue.phase)
+          + Math.sin(t * 17.3 + tongue.phase * 2.1) * 0.55;
+        tongue.mesh.scale.y = 0.82 + wave * 0.16;
+        tongue.mesh.scale.x = 1 - wave * 0.07;
+        tongue.mesh.rotation.z = Math.sin(t * 6.1 + tongue.phase) * 0.14;
+      }
+      visual.light.intensity = (grande ? 19 : 11) * intensity * flicker;
+      visual.light.position.x = Math.sin(t * 8.7) * 0.08 * scale;
+      visual.light.position.z = Math.cos(t * 7.3) * 0.08 * scale;
+      // Fumaça: sobe, abre e deriva com o vento; abafando/acendendo
+      // fumega mais do que queimando limpo.
+      const smokeBoost = gesturing ? 1.8 : 1;
+      const smokePos = visual.smoke.geometry.getAttribute('position') as THREE.BufferAttribute;
+      visual.smokeData.forEach((particle, i) => {
+        const life = (t * 0.14 * particle.speed * smokeBoost + particle.phase) % 1;
+        const drift = life * life * 0.9 * scale;
+        smokePos.setXYZ(
+          i,
+          Math.cos(particle.phase * 40 + t * 0.7) * particle.radius * scale * (0.4 + life) + drift,
+          (0.75 + life * (grande ? 3.4 : 2.6)) * scale * (0.5 + intensity * 0.6),
+          Math.sin(particle.phase * 40 + t * 0.6) * particle.radius * scale * (0.4 + life),
+        );
+      });
+      smokePos.needsUpdate = true;
+      (visual.smoke.material as THREE.PointsMaterial).opacity =
+        (gesturing ? 0.5 : 0.3) * Math.min(1, intensity + 0.25);
+      const emberPos = visual.embers.geometry.getAttribute('position') as THREE.BufferAttribute;
+      visual.emberData.forEach((particle, i) => {
+        const life = (t * 0.55 * particle.speed + particle.phase) % 1;
+        emberPos.setXYZ(
+          i,
+          Math.cos(particle.phase * 60 + life * 5) * particle.radius * scale
+            + life * life * 0.35 * scale,
+          (0.35 + life * (grande ? 2.0 : 1.5)) * scale * (0.5 + intensity * 0.7),
+          Math.sin(particle.phase * 60 + life * 4) * particle.radius * scale,
+        );
+      });
+      emberPos.needsUpdate = true;
+      (visual.embers.material as THREE.PointsMaterial).opacity = 0.95 * Math.min(1, intensity + 0.2);
     }
 
     // Arbusto/tufo balança quando o jogador atravessa (resistência

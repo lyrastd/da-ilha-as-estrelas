@@ -84,7 +84,8 @@ export type ItemId =
   | 'carne_assada'
   | 'couro'
   | 'osso'
-  | 'pena';
+  | 'pena'
+  | 'cinza';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -92,7 +93,7 @@ export const ITEM_IDS: ItemId[] = [
   'madeira', 'tabua', 'metal', 'corda', 'corda_grossa',
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado',
   'tecido', 'mesa', 'concha_agua',
-  'carne_crua', 'carne_assada', 'couro', 'osso', 'pena',
+  'carne_crua', 'carne_assada', 'couro', 'osso', 'pena', 'cinza',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -122,6 +123,7 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   couro: { label: 'Couro', plural: 'Couros' },
   osso: { label: 'Osso', plural: 'Ossos' },
   pena: { label: 'Pena', plural: 'Penas' },
+  cinza: { label: 'Cinza', plural: 'Cinzas' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -135,30 +137,31 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   concha: ['fio'],
   fruta_dourada: ['comida'],
   // Erva: amarra leve/fraca (tier 0, como a fibra) — uso medicinal é futuro.
-  erva: ['amarra'],
+  erva: ['amarra', 'combustivel'],
   // Bambu: cabo leve e resistente; também estrutura e lenha.
   bambu: ['cabo', 'estrutura', 'combustivel'],
   // Flor coletável: comida leve por ora, sem receita (não ambígua).
-  flor: ['comida'],
+  flor: ['comida', 'combustivel'],
   madeira: ['cabo', 'combustivel', 'estrutura'],
   tabua: ['estrutura', 'combustivel'],
   metal: ['fio', 'impacto', 'estrutura'],
-  corda: ['amarra'],
-  corda_grossa: ['amarra'],
+  corda: ['amarra', 'combustivel'],
+  corda_grossa: ['amarra', 'combustivel'],
   fogueira: [],
   fogueira_grande: [],
   abrigo: [],
   abrigo_reforcado: [],
-  tecido: ['amarra', 'estrutura'],
+  tecido: ['amarra', 'estrutura', 'combustivel'],
   mesa: [],
   concha_agua: [],
   carne_crua: ['comida'],
   carne_assada: ['comida'],
-  couro: ['estrutura'],
+  couro: ['estrutura', 'combustivel'],
   // Osso guardado como recurso (ponta/amuleto é camada futura,
   // sem receita inventada agora).
   osso: ['fio', 'impacto'],
-  pena: [],
+  pena: ['combustivel'],
+  cinza: [],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -283,7 +286,7 @@ export function emptyInventory(): Inventory {
     madeira: 0, tabua: 0, metal: 0, corda: 0, corda_grossa: 0,
     fogueira: 0, fogueira_grande: 0, abrigo: 0, abrigo_reforcado: 0,
     tecido: 0, mesa: 0, concha_agua: 0,
-    carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0,
+    carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0, cinza: 0,
   };
 }
 
@@ -467,7 +470,7 @@ export const RECIPES: RecipeDef[] = [
       { role: 'reforco', materials: ['pedra'], qty: 3, origin: 'círculo de pedras' },
       { role: 'cabo', materials: ESTRUTURA, qty: 3, origin: 'lenha' },
     ],
-    message: 'Você construiu uma fogueira! Coloque no chão pela mochila.',
+    message: 'Você montou o kit da fogueira! Arme no chão pela mochila, em local nivelado — ela nasce apagada.',
   },
   {
     key: 'fogueira_grande', item: 'fogueira_grande', allowSurplus: false,
@@ -476,7 +479,7 @@ export const RECIPES: RecipeDef[] = [
       { role: 'reforco', materials: ['pedra'], qty: 5, origin: 'círculo de pedras' },
       { role: 'cabo', materials: ESTRUTURA, qty: 5, origin: 'lenha' },
     ],
-    message: 'Você construiu uma fogueira grande! Coloque no chão pela mochila.',
+    message: 'Você montou o kit da fogueira grande! Arme no chão pela mochila, em local nivelado — ela nasce apagada.',
   },
   // --- Mesa e abrigos (colocável: quantidade exata) ---
   {
@@ -1399,7 +1402,7 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   fogueira: {
     title: 'Fogueira',
-    body: 'Círculo de 3 pedras segurando 3 galhos. A pedra guarda o fogo, a lenha alimenta. Longe da mata seca, pelo amor.',
+    body: 'Círculo de 3 pedras segurando 3 galhos. Arme em chão nivelado, fora da água e do arbusto — ela nasce apagada; acenda por fricção, com fibra ou tecido de isca pega mais rápido. Qualquer combustível alimenta: madeira, corda, tecido, até o cabo de uma ferramenta velha. Abafar apaga sem molhar e guarda o que não queimou; o que queima até o fim vira cinza, e as pedras sempre voltam ao desmontar.',
   },
   adaga: {
     title: 'Adaga de pedra',
@@ -1443,7 +1446,7 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   fogueira_grande: {
     title: 'Fogueira grande',
-    body: 'Círculo de 5 pedras e 5 lenhas. Luz maior, calor de verdade e dura a noite quase toda. A simples, com 3 e 3, apaga bem antes.',
+    body: 'Círculo de 5 pedras e 5 lenhas. Arme em chão nivelado e acenda depois de armar, como a simples — mas a chama é maior, a luz alcança mais longe e a reserva de combustível sustenta bem mais tempo. Vá colocando lenha conforme queima; abafar preserva o resto para reacender.',
   },
   martelo_pedra: {
     title: 'Martelo de pedra maciça',

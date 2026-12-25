@@ -64,6 +64,8 @@ const PATHS: Record<string, string> = {
     '<path d="M20 44 L44 20" stroke="#f2e4c8" stroke-width="9"/><circle cx="17" cy="41" r="7" fill="#f2e4c8"/><circle cx="23" cy="50" r="7" fill="#efe0c0"/><circle cx="41" cy="14" r="7" fill="#f2e4c8"/><circle cx="50" cy="21" r="7" fill="#efe0c0"/>',
   pena:
     '<path d="M46 6 C30 12 18 28 16 50 L12 58 L20 54 C40 50 52 30 46 6 Z" fill="#eef2f4"/><path d="M44 10 C34 24 24 40 16 54" stroke="#aab8c0" stroke-width="3" fill="none"/><path d="M36 22 l10 -2 M29 34 l11 -1 M23 45 l10 0" stroke="#c8d4da" stroke-width="2.6"/>',
+  cinza:
+    '<path d="M10 52 C16 38 26 32 34 34 C44 32 52 40 55 52 Z" fill="#b9b3aa"/><path d="M18 48 C24 40 34 38 42 42" stroke="#8f887e" stroke-width="3" fill="none"/><circle cx="27" cy="30" r="3" fill="#cfc9c0"/><circle cx="39" cy="24" r="2.4" fill="#cfc9c0"/><path d="M32 18 C29 13 33 10 31 5" stroke="#a9a29a" stroke-width="3" fill="none"/>',
   caranguejo:
     '<ellipse cx="32" cy="36" rx="15" ry="10" fill="#d95f3d"/><circle cx="26" cy="26" r="3" fill="#8a3420"/><circle cx="38" cy="26" r="3" fill="#8a3420"/><circle cx="12" cy="24" r="8" fill="#e87a4e"/><circle cx="52" cy="24" r="8" fill="#e87a4e"/><path d="M18 44 L8 52 M22 47 L14 57 M46 44 L56 52 M42 47 L50 57" stroke="#c24e30" stroke-width="4"/>',
   gaivota:
