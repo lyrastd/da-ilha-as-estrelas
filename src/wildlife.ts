@@ -7,10 +7,13 @@ import {
   type BuriedSpot, type HoleCell, type Species,
 } from './animals';
 import { CONFIG } from './config';
+import { coastMetrics } from './density';
 import { mergeGeometries } from './geometry';
-import { deformTerrain, terrainHeight, terrainSlope } from './island';
+import {
+  deformTerrain, groundAlignQuaternion, terrainHeight, terrainSlope,
+} from './island';
 import { ITEM_META, type ItemId, type ToolKind } from './items';
-import { clamp, lerp, makeRng } from './noise';
+import { clamp, lerp, makeRng, smoothstep } from './noise';
 
 /**
  * Camada 4 — animais e pá no mundo.
@@ -83,6 +86,12 @@ interface Animal {
   expiresAt: number;
   flyHeight: number;
   wounded: boolean;
+  /** Velocidade real suavizada (m/s), para passada sem deslizar. */
+  speed: number;
+  /** Inclinação lateral em voo/curva, suavizada. */
+  bank: number;
+  /** Lado do corpo voltado para o rumo (caranguejo anda de lado). */
+  side: number;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -130,8 +139,12 @@ const box = (x: number, y: number, z: number) => new THREE.BoxGeometry(x, y, z);
 
 /**
  * Modelo low poly de cada espécie, cabeça para +Z, origem no chão
- * (peixe: origem no centro do corpo). Poucos meshes por bicho:
- * corpo mesclado + partes que animam (pernas, asas, cauda).
+ * (peixe: origem no centro do corpo). Silhueta e detalhe que leem
+ * à distância de jogo: pinças/olhos do caranguejo, bico/asa da
+ * gaivota, casco/cabeça da tartaruga, focinho/orelhas/presas do
+ * porco, cauda/barbatana do peixe. Partes que animam são pivôs
+ * próprios (pernas uma a uma, cabeça, asas, cauda); o resto é um
+ * corpo mesclado só, sem pesar.
  */
 function buildAnimalModel(
   species: Species,
@@ -145,121 +158,214 @@ function buildAnimalModel(
     parts[name] = mesh;
     return mesh;
   };
+  const noShadow = (mesh: THREE.Mesh) => {
+    mesh.castShadow = false;
+    return mesh;
+  };
   switch (species) {
     case 'caranguejo': {
       add('body', mergedMesh([
-        [sph(0.3), 0xd95f3d, 0, 0.2, 0, 0, 0, 0, 1.25, 0.55, 0.95],
-        [sph(0.2), 0xe87a4e, 0, 0.28, 0.05, 0, 0, 0, 1.15, 0.5, 0.85],
-        [cyl(0.02, 0.02, 0.16), 0xb34a2e, -0.09, 0.38, 0.2, 0.3],
-        [cyl(0.02, 0.02, 0.16), 0xb34a2e, 0.09, 0.38, 0.2, 0.3],
-        [sph(0.045), 0x2e1a12, -0.1, 0.47, 0.24],
-        [sph(0.045), 0x2e1a12, 0.1, 0.47, 0.24],
-        // Garras grandes na frente.
-        [sph(0.16), 0xe87a4e, -0.33, 0.2, 0.28, 0, 0.4, 0, 0.8, 0.9, 1.25],
-        [sph(0.16), 0xe87a4e, 0.33, 0.2, 0.28, 0, -0.4, 0, 0.8, 0.9, 1.25],
-        [cone(0.09, 0.24), 0xf09a6a, -0.38, 0.22, 0.46, 1.2, 0, 0.4],
-        [cone(0.09, 0.24), 0xf09a6a, 0.38, 0.22, 0.46, 1.2, 0, -0.4],
+        // Carapaça larga e achatada com borda e placas.
+        [sph(0.32), 0xc9502f, 0, 0.17, 0, 0, 0, 0, 1.35, 0.48, 0.95],
+        [sph(0.27), 0xe06a3e, 0, 0.24, 0.02, 0, 0, 0, 1.3, 0.48, 0.9],
+        [box(0.34, 0.05, 0.3), 0xf08a55, 0, 0.32, 0.02, 0.08],
+        [box(0.2, 0.04, 0.2), 0xd95f3d, -0.24, 0.29, -0.05, 0.05, 0.3, 0.08],
+        [box(0.2, 0.04, 0.2), 0xd95f3d, 0.24, 0.29, -0.05, 0.05, -0.3, -0.08],
+        // Olhos em pedúnculo, bem visíveis de frente.
+        [cyl(0.018, 0.024, 0.2), 0xa63e24, -0.1, 0.4, 0.24, 0.35, 0, 0.12],
+        [cyl(0.018, 0.024, 0.2), 0xa63e24, 0.1, 0.4, 0.24, 0.35, 0, -0.12],
+        [sph(0.052), 0x241209, -0.13, 0.52, 0.3],
+        [sph(0.052), 0x241209, 0.13, 0.52, 0.3],
+        [sph(0.018), 0xfff2dd, -0.15, 0.56, 0.34],
+        [sph(0.018), 0xfff2dd, 0.11, 0.56, 0.34],
       ], mat));
+      // Pinças separadas: palma + dedo fixo + dedo móvel curvado.
       for (const side of [-1, 1]) {
-        const legs: PartSpec[] = [];
+        const claw = mergedMesh([
+          [cyl(0.045, 0.06, 0.24), 0xc9502f, side * 0.08, 0.02, 0.08, 1.1, 0, side * -0.5],
+          [sph(0.17), 0xe87a4e, side * 0.13, 0.06, 0.24, 0, side * -0.25, 0, 0.82, 0.95, 1.3],
+          [cone(0.085, 0.3), 0xf2a06e, side * 0.1, 0.1, 0.5, 1.35, 0, side * 0.28, 0.75, 1, 1],
+          [cone(0.065, 0.26), 0xf7b98a, side * 0.2, 0.02, 0.47, 1.5, 0, side * -0.18, 0.7, 1, 1],
+        ], mat);
+        add(side < 0 ? 'clawL' : 'clawR', claw, side * 0.28, 0.14, 0.18);
+      }
+      // Três patas articuladas por lado, pivô no corpo.
+      for (const side of [-1, 1]) {
         for (let i = 0; i < 3; i++) {
-          legs.push([
-            cyl(0.028, 0.016, 0.34), 0xc24e30,
-            side * 0.38, 0.1, 0.12 - i * 0.16, 0, 0, side * 1.15,
-          ]);
+          const z = 0.14 - i * 0.17;
+          const leg = noShadow(mergedMesh([
+            [cyl(0.032, 0.024, 0.34), 0xc24e30, side * 0.16, 0.1, 0, 0, 0, side * 1.05],
+            [cyl(0.022, 0.01, 0.34), 0xa63e24, side * 0.34, -0.06, -0.02, 0.15, 0, side * 0.45],
+            [cone(0.025, 0.14), 0x8a341f, side * 0.44, -0.2, -0.04, 0.4, 0, side * 0.25],
+          ], mat));
+          add(`${side < 0 ? 'legL' : 'legR'}${i}`, leg, side * 0.3, 0.2, z);
         }
-        add(side < 0 ? 'legL' : 'legR', mergedMesh(legs, mat), side * 0.1, 0.05, 0);
       }
       break;
     }
     case 'gaivota': {
       add('body', mergedMesh([
-        [sph(0.24), 0xdfe8ec, 0, 0.3, 0, 0, 0, 0, 0.85, 0.8, 1.5],
-        [sph(0.22), 0x8fa8b8, 0, 0.4, -0.08, 0, 0, 0, 0.8, 0.55, 1.35],
-        [sph(0.14), 0xf7fafc, 0, 0.46, 0.34],
-        [cone(0.05, 0.26), 0xe8a33d, 0, 0.44, 0.55, Math.PI / 2],
-        [sph(0.028), 0x22303a, -0.09, 0.52, 0.42],
-        [sph(0.028), 0x22303a, 0.09, 0.52, 0.42],
-        [box(0.24, 0.04, 0.3), 0x8fa8b8, 0, 0.34, -0.42, -0.25],
-        [cyl(0.018, 0.018, 0.24), 0xe8a33d, -0.09, 0.12, 0.02],
-        [cyl(0.018, 0.018, 0.24), 0xe8a33d, 0.09, 0.12, 0.02],
-        [box(0.12, 0.03, 0.18), 0xe8a33d, -0.09, 0.02, 0.06],
-        [box(0.12, 0.03, 0.18), 0xe8a33d, 0.09, 0.02, 0.06],
+        // Corpo alongado, peito branco e manto cinza-azulado.
+        [sph(0.25), 0xf2f6f8, 0, 0.34, 0.02, -0.18, 0, 0, 0.82, 0.82, 1.55],
+        [sph(0.23), 0x8fa8b8, 0, 0.45, -0.1, -0.12, 0, 0, 0.78, 0.55, 1.4],
+        [box(0.3, 0.035, 0.34), 0x74909f, 0, 0.42, -0.48, -0.18],
+        [box(0.2, 0.03, 0.18), 0xdfe8ec, 0, 0.4, -0.58, -0.3],
       ], mat));
+      const head = mergedMesh([
+        [sph(0.15), 0xf7fafc, 0, 0.06, 0.05, 0, 0, 0, 0.9, 0.95, 1.05],
+        [cone(0.045, 0.34), 0xe8a33d, 0, 0.02, 0.3, Math.PI / 2 + 0.12, 0, 0, 0.75, 1, 1],
+        [sph(0.022), 0xc23b2a, 0, -0.03, 0.38],
+        [sph(0.03), 0x22303a, -0.1, 0.11, 0.13],
+        [sph(0.03), 0x22303a, 0.1, 0.11, 0.13],
+      ], mat);
+      add('head', head, 0, 0.52, 0.34);
       for (const side of [-1, 1]) {
-        const wing = mergedMesh([
-          [box(0.85, 0.035, 0.34), 0xa9bfcc, side * 0.45, 0, -0.02, 0, side * -0.12, 0],
-          [box(0.5, 0.03, 0.26), 0x74909f, side * 0.95, 0, -0.1, 0, side * -0.3, 0],
+        const leg = noShadow(mergedMesh([
+          [cyl(0.016, 0.016, 0.3), 0xe8a33d, 0, -0.15, 0],
+          [box(0.13, 0.025, 0.2), 0xe8a33d, 0, -0.3, 0.05],
+          [cone(0.035, 0.12), 0xd98f2e, -0.045, -0.3, 0.14, Math.PI / 2, 0.35, 0, 0.5, 1, 1],
+          [cone(0.035, 0.12), 0xd98f2e, 0.045, -0.3, 0.14, Math.PI / 2, -0.35, 0, 0.5, 1, 1],
+        ], mat));
+        add(side < 0 ? 'legL' : 'legR', leg, side * 0.09, 0.31, 0.03);
+      }
+      // Asa em dois trechos afunilados, ponta preta; pivô no ombro
+      // e ponta com atraso próprio na batida.
+      for (const side of [-1, 1]) {
+        const wingGroup = new THREE.Group();
+        const inner = mergedMesh([
+          [box(0.62, 0.035, 0.36), 0xa9bfcc, side * 0.31, 0, -0.03, 0, side * -0.08, 0],
+          [box(0.5, 0.03, 0.24), 0x8fa8b8, side * 0.34, -0.012, -0.14, 0, side * -0.18, 0],
         ], mat);
-        const wingMesh = add(side < 0 ? 'wingL' : 'wingR', wing, side * 0.16, 0.42, 0.02);
-        wingMesh.rotation.z = side * -0.95;
+        wingGroup.add(inner);
+        const tip = mergedMesh([
+          [box(0.58, 0.028, 0.27), 0x74909f, side * 0.29, 0, -0.05, 0, side * -0.16, 0],
+          [box(0.34, 0.026, 0.18), 0x33424e, side * 0.62, 0, -0.12, 0, side * -0.3, 0],
+        ], mat);
+        tip.position.set(side * 0.6, 0, -0.04);
+        wingGroup.add(tip);
+        parts[side < 0 ? 'wingTipL' : 'wingTipR'] = tip;
+        add(side < 0 ? 'wingL' : 'wingR', wingGroup, side * 0.15, 0.47, 0.05);
       }
       break;
     }
     case 'tartaruga': {
       add('body', mergedMesh([
-        [sph(0.52), 0x5d8a4a, 0, 0.3, 0, 0, 0, 0, 1, 0.58, 1.18],
-        [sph(0.4), 0x7fae5e, 0, 0.42, 0, 0, 0, 0, 0.95, 0.5, 1.1],
-        [sph(0.2), 0x4c7a3c, 0, 0.52, 0.12, 0, 0, 0, 1, 0.45, 1],
-        [sph(0.15), 0x6a9a52, -0.24, 0.47, -0.28, 0, 0, 0, 1, 0.45, 1],
-        [sph(0.15), 0x6a9a52, 0.24, 0.47, -0.28, 0, 0, 0, 1, 0.45, 1],
-        [sph(0.15), 0x8ab86a, 0, 0.28, 0.68, 0, 0, 0, 0.85, 0.8, 1],
-        [sph(0.03), 0x22301a, -0.09, 0.34, 0.78],
-        [sph(0.03), 0x22301a, 0.09, 0.34, 0.78],
+        // Casco em cúpula com borda/plastrão e placas em relevo.
+        [sph(0.54), 0x4c7a3c, 0, 0.24, 0, 0, 0, 0, 1, 0.62, 1.2],
+        [sph(0.5), 0x5d8a4a, 0, 0.34, 0, 0, 0, 0, 0.96, 0.62, 1.16],
+        [cyl(0.52, 0.56, 0.12), 0x8a9a5e, 0, 0.16, 0, 0, 0, 0, 1, 1, 1.18],
+        [sph(0.21), 0x7fae5e, 0, 0.58, 0.18, 0, 0, 0, 1, 0.42, 1],
+        [sph(0.19), 0x6a9a52, 0, 0.56, -0.24, 0, 0, 0, 1, 0.42, 1],
+        [sph(0.16), 0x86b464, -0.27, 0.5, 0.02, 0, 0, 0.25, 1, 0.42, 1],
+        [sph(0.16), 0x86b464, 0.27, 0.5, 0.02, 0, 0, -0.25, 1, 0.42, 1],
+        [cone(0.07, 0.2), 0x6a9a52, 0, 0.2, -0.68, -1.2],
       ], mat));
+      const head = mergedMesh([
+        [cyl(0.075, 0.095, 0.28), 0x7fae5e, 0, 0, 0.08, Math.PI / 2.4],
+        [sph(0.145), 0x8ab86a, 0, 0.05, 0.28, 0, 0, 0, 0.88, 0.82, 1.05],
+        [cone(0.07, 0.16), 0x74975a, 0, 0.01, 0.44, Math.PI / 2, 0, 0, 0.8, 0.65, 1],
+        [sph(0.032), 0x22301a, -0.1, 0.1, 0.36],
+        [sph(0.032), 0x22301a, 0.1, 0.1, 0.36],
+      ], mat);
+      add('head', head, 0, 0.27, 0.55);
+      // Quatro nadadeiras/pernas presas sob a borda do casco.
       for (const side of [-1, 1]) {
-        const flipper = mergedMesh([
-          [sph(0.2), 0x7fae5e, side * 0.18, 0, 0.3, 0, side * 0.5, 0, 1.25, 0.32, 0.8],
-          [sph(0.17), 0x7fae5e, side * 0.16, 0, -0.42, 0, side * -0.5, 0, 1.2, 0.32, 0.75],
-        ], mat);
-        add(side < 0 ? 'legL' : 'legR', flipper, side * 0.3, 0.14, 0);
+        for (const front of [true, false]) {
+          const flipper = noShadow(mergedMesh([
+            [sph(0.2), 0x7fae5e, side * 0.16, -0.03, front ? 0.04 : -0.04,
+              0, side * (front ? 0.45 : -0.45), side * -0.12, 1.3, 0.3, 0.82],
+            [cone(0.045, 0.13), 0xe8e0c8, side * 0.34, -0.06, front ? 0.16 : -0.16,
+              Math.PI / 2, side * (front ? -0.5 : 0.5), 0, 0.6, 1, 1],
+          ], mat));
+          add(
+            `${front ? 'legF' : 'legB'}${side < 0 ? 'L' : 'R'}`,
+            flipper, side * 0.42, 0.17, front ? 0.36 : -0.42,
+          );
+        }
       }
       break;
     }
     case 'porco': {
       add('body', mergedMesh([
-        [sph(0.52), 0x7a5a44, 0, 0.62, 0, 0, 0, 0, 0.92, 0.88, 1.3],
-        [sph(0.4), 0x8a6a50, 0, 0.78, -0.1, 0, 0, 0, 0.95, 0.75, 1.2],
-        [sph(0.34), 0x8a6a50, 0, 0.66, 0.68, 0, 0, 0, 0.9, 0.9, 1],
-        [cyl(0.15, 0.19, 0.3), 0xc49a8a, 0, 0.58, 1.02, Math.PI / 2],
-        [cone(0.11, 0.26), 0x6e4c36, -0.2, 0.98, 0.58, -0.3, 0, 0.35],
-        [cone(0.11, 0.26), 0x6e4c36, 0.2, 0.98, 0.58, -0.3, 0, -0.35],
-        [cone(0.035, 0.2), 0xf2e4c8, -0.17, 0.52, 1.05, 0.7, 0, 0.5],
-        [cone(0.035, 0.2), 0xf2e4c8, 0.17, 0.52, 1.05, 0.7, 0, -0.5],
-        [sph(0.04), 0x2e2018, -0.2, 0.76, 0.88],
-        [sph(0.04), 0x2e2018, 0.2, 0.76, 0.88],
-        [cyl(0.03, 0.015, 0.4), 0x6e4c36, 0, 0.78, -0.72, 0.9],
+        // Corpo barriludo, ombro alto e crina de cerdas.
+        [sph(0.54), 0x74523e, 0, 0.66, -0.04, 0, 0, 0, 0.92, 0.9, 1.32],
+        [sph(0.44), 0x86644c, 0, 0.82, 0.18, 0, 0, 0, 0.92, 0.78, 1.05],
+        [sph(0.42), 0x7d5c44, 0, 0.72, -0.48, 0, 0, 0, 0.9, 0.84, 0.95],
+        [cone(0.09, 0.3), 0x4c3423, 0, 1.16, 0.34, -0.45, 0, 0, 0.45, 1, 1],
+        [cone(0.09, 0.34), 0x4c3423, 0, 1.18, 0.08, -0.55, 0, 0, 0.45, 1, 1],
+        [cone(0.08, 0.3), 0x543a28, 0, 1.14, -0.2, -0.65, 0, 0, 0.45, 1, 1],
+        [cone(0.07, 0.24), 0x543a28, 0, 1.06, -0.46, -0.75, 0, 0, 0.45, 1, 1],
       ], mat));
-      for (const [name, z] of [['legF', 0.42], ['legB', -0.45]] as const) {
-        add(name, mergedMesh([
-          [cyl(0.09, 0.07, 0.52), 0x6e4c36, -0.28, -0.26, 0],
-          [cyl(0.09, 0.07, 0.52), 0x6e4c36, 0.28, -0.26, 0],
-          [box(0.15, 0.09, 0.2), 0x4c3423, -0.28, -0.52, 0.03],
-          [box(0.15, 0.09, 0.2), 0x4c3423, 0.28, -0.52, 0.03],
-        ], mat), 0, 0.56, z);
+      const head = mergedMesh([
+        [sph(0.34), 0x86644c, 0, 0, 0.08, 0.12, 0, 0, 0.9, 0.92, 1.05],
+        [cone(0.24, 0.42), 0x7d5c44, 0, -0.08, 0.38, Math.PI / 2 + 0.18, 0, 0, 0.88, 1, 1],
+        [cyl(0.13, 0.16, 0.16), 0xc49a8a, 0, -0.14, 0.58, Math.PI / 2 + 0.18],
+        [sph(0.032), 0x6e4c42, -0.055, -0.13, 0.67],
+        [sph(0.032), 0x6e4c42, 0.055, -0.13, 0.67],
+        [cone(0.12, 0.3), 0x6e4c36, -0.22, 0.32, -0.02, -0.25, 0, 0.42, 0.72, 1, 1],
+        [cone(0.12, 0.3), 0x6e4c36, 0.22, 0.32, -0.02, -0.25, 0, -0.42, 0.72, 1, 1],
+        [cone(0.07, 0.18), 0xa87a68, -0.23, 0.3, 0.02, -0.2, 0, 0.42, 0.55, 1, 1],
+        [cone(0.07, 0.18), 0xa87a68, 0.23, 0.3, 0.02, -0.2, 0, -0.42, 0.55, 1, 1],
+        [cone(0.035, 0.24), 0xf2e4c8, -0.17, -0.16, 0.5, 0.55, 0, 0.55],
+        [cone(0.035, 0.24), 0xf2e4c8, 0.17, -0.16, 0.5, 0.55, 0, -0.55],
+        [sph(0.042), 0x2e2018, -0.21, 0.12, 0.3],
+        [sph(0.042), 0x2e2018, 0.21, 0.12, 0.3],
+      ], mat);
+      add('head', head, 0, 0.72, 0.62);
+      const tail = noShadow(mergedMesh([
+        [cyl(0.028, 0.018, 0.34), 0x6e4c36, 0, -0.1, -0.12, 0.8],
+        [sph(0.07), 0x4c3423, 0, -0.28, -0.24, 0, 0, 0, 0.8, 1.25, 0.8],
+      ], mat));
+      add('tail', tail, 0, 0.86, -0.78);
+      // Quatro pernas com coxa, canela e casco, pivô no quadril.
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          const leg = noShadow(mergedMesh([
+            [sph(0.16), 0x74523e, 0, -0.12, 0, 0, 0, 0, 0.78, 1.25, 0.95],
+            [cyl(0.075, 0.055, 0.42), 0x6e4c36, 0, -0.38, 0.01],
+            [box(0.14, 0.09, 0.2), 0x3e2a1c, 0, -0.62, 0.05],
+            [box(0.055, 0.07, 0.1), 0x2e2018, -0.04, -0.64, 0.15],
+            [box(0.055, 0.07, 0.1), 0x2e2018, 0.04, -0.64, 0.15],
+          ], mat));
+          add(
+            `${front ? 'legF' : 'legB'}${side < 0 ? 'L' : 'R'}`,
+            leg, side * 0.29, 0.68, front ? 0.42 : -0.5,
+          );
+        }
       }
       break;
     }
     case 'peixe': {
       add('body', mergedMesh([
-        [sph(0.3), 0x2f9ec4, 0, 0, 0, 0, 0, 0, 0.55, 0.85, 1.6],
-        [sph(0.22), 0x8fc6de, 0, -0.06, 0.12, 0, 0, 0, 0.5, 0.7, 1.3],
-        [cone(0.14, 0.3), 0xe87a3d, 0, 0.24, -0.05, -0.5, 0, 0, 0.25, 1, 1],
-        [sph(0.04), 0x17384a, -0.13, 0.07, 0.34],
-        [sph(0.04), 0x17384a, 0.13, 0.07, 0.34],
-        [cone(0.11, 0.26), 0xe87a3d, -0.18, -0.08, 0.05, 0, 0, 1.1, 0.3, 1, 1],
-        [cone(0.11, 0.26), 0xe87a3d, 0.18, -0.08, 0.05, 0, 0, -1.1, 0.3, 1, 1],
+        // Corpo fusiforme estreito, barriga clara e faixa lateral.
+        [sph(0.3), 0x2f9ec4, 0, 0, 0, 0, 0, 0, 0.5, 0.82, 1.65],
+        [sph(0.24), 0x8fc6de, 0, -0.08, 0.1, 0, 0, 0, 0.46, 0.66, 1.35],
+        [box(0.025, 0.07, 0.72), 0xe87a3d, -0.145, 0.01, -0.02],
+        [box(0.025, 0.07, 0.72), 0xe87a3d, 0.145, 0.01, -0.02],
+        [cone(0.16, 0.4), 0xe87a3d, 0, 0.3, -0.08, -0.42, 0, 0, 0.18, 1, 1],
+        [cone(0.1, 0.24), 0x2f9ec4, 0, -0.24, -0.22, 0.5, 0, 0, 0.18, 1, 1],
+        [sph(0.042), 0x17384a, -0.12, 0.08, 0.36],
+        [sph(0.042), 0x17384a, 0.12, 0.08, 0.36],
+        [cone(0.09, 0.18), 0x2786ab, 0, -0.03, 0.5, Math.PI / 2, 0, 0, 0.72, 0.72, 1],
       ], mat));
+      for (const side of [-1, 1]) {
+        const fin = noShadow(mergedMesh([
+          [cone(0.12, 0.3), 0xe87a3d, side * 0.1, -0.05, -0.04, 0.25, 0, side * 1.15, 0.22, 1, 1],
+        ], mat));
+        add(side < 0 ? 'finL' : 'finR', fin, side * 0.13, -0.06, 0.16);
+      }
+      // Cauda bifurcada em pivô próprio, ondulando atrás do corpo.
       const tail = mergedMesh([
-        [cone(0.26, 0.42), 0xe87a3d, 0, 0, -0.2, -Math.PI / 2, 0, 0, 0.18, 1, 1],
+        [cyl(0.055, 0.085, 0.24), 0x2f9ec4, 0, 0, -0.1, Math.PI / 2],
+        [cone(0.19, 0.42), 0xe87a3d, 0, 0.13, -0.34, -Math.PI / 2 - 0.38, 0, 0, 0.16, 1, 1],
+        [cone(0.19, 0.42), 0xe87a3d, 0, -0.13, -0.34, -Math.PI / 2 + 0.38, 0, 0, 0.16, 1, 1],
       ], mat);
-      add('tail', tail, 0, 0, -0.42);
+      add('tail', tail, 0, 0, -0.44);
       break;
     }
   }
   return { group, parts };
 }
-
 export class Wildlife {
   readonly group = new THREE.Group();
   private animals: Animal[] = [];
@@ -285,10 +391,7 @@ export class Wildlife {
       // visível perto da praia do spawn (a exclusão antiga de
       // 30 m deixava o bicho mais perto a 31 m e a mediana a
       // mais de 100 m — ilha vazia andando).
-      const spots = initialAnimalSpots(
-        species, SPECIES[species].count, CONFIG.seed,
-        CONFIG.player.spawn, terrainHeight, terrainSlope,
-      );
+      const spots = this.initialSpots(species);
       for (let i = 0; i < SPECIES[species].count; i++) {
         this.animals.push(this.spawnAnimal(species, i, spots[i]));
       }
@@ -486,7 +589,28 @@ export class Wildlife {
   // --- Animais ---------------------------------------------------------------
 
   private habitatOk(species: Species, x: number, z: number): boolean {
-    return habitatOk(species, terrainHeight(x, z), terrainSlope(x, z));
+    if (!habitatOk(species, terrainHeight(x, z), terrainSlope(x, z))) return false;
+    const coast = coastMetrics(x, z);
+    switch (species) {
+      case 'caranguejo':
+        return coast.sandiness > 0.35 && coast.inland > -2 && coast.inland < 11;
+      case 'gaivota':
+        return coast.sandiness > 0.3 && coast.inland > -1 && coast.inland < 17;
+      case 'tartaruga':
+        return coast.sandiness > 0.45 && coast.inland > -1 && coast.inland < 13;
+      case 'porco':
+        return coast.inland > 8;
+      case 'peixe':
+        return true;
+    }
+  }
+
+  private initialSpots(species: Species): { x: number; z: number }[] {
+    return initialAnimalSpots(
+      species, SPECIES[species].count, CONFIG.seed,
+      CONFIG.player.spawn, terrainHeight, terrainSlope,
+      (x, z) => this.habitatOk(species, x, z),
+    );
   }
 
   /** Ponto de habitat longe do jogador e fora da vista dele. */
@@ -514,7 +638,7 @@ export class Wildlife {
     }
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
-      const radius = species === 'porco' ? rng() * 62 : 42 + rng() * 58;
+      const radius = species === 'porco' ? rng() * 68 : 42 + rng() * 64;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;
@@ -547,7 +671,7 @@ export class Wildlife {
     // Tamanho legível à distância de jogo, por espécie.
     const scaleBase: Record<Species, [number, number]> = {
       caranguejo: [1.15, 0.3], gaivota: [1.1, 0.2], tartaruga: [1.05, 0.25],
-      porco: [1.15, 0.25], peixe: [1.2, 0.35],
+      porco: [1.15, 0.25], peixe: [0.74, 0.16],
     };
     const [base, spread] = scaleBase[species];
     const scale = base + rng() * spread;
@@ -575,23 +699,50 @@ export class Wildlife {
       scale, rng,
       flashT: 0, respawnAt: 0,
       carcassParts: [], expiresAt: 0,
-      flyHeight: flying ? 6 : 0, wounded: false,
+      flyHeight: flying ? 6 : 0, wounded: false, speed: 0, bank: 0, side: 1,
     };
-    this.placeOnGround(animal);
+    this.placeOnGround(animal, 0, true);
+    this.animateAnimal(animal, 0, flying ? SPECIES[species].fleeSpeed : 0);
     return animal;
   }
 
-  private placeOnGround(animal: Animal): void {
+  private placeOnGround(animal: Animal, dt = 0, snap = false): void {
     const { x, z } = animal.group.position;
+    let targetQ: THREE.Quaternion;
     if (animal.species === 'peixe') {
-      // Rente à superfície: barbatana dorsal rompendo a água —
-      // fundo demais sumia sob o oceano quase opaco.
-      animal.group.position.y = -0.16;
+      // Menor e mais no fundo do raso: acompanha o fundo, com a
+      // barbatana abaixo da superfície e o corpo ainda legível
+      // pelo movimento/cor através da água.
+      const bottom = terrainHeight(x, z);
+      animal.group.position.y = clamp(bottom + 0.48, -1.2, -0.55);
+      targetQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+        Math.sin(animal.phase) * 0.05,
+        animal.heading,
+        Math.sin(animal.phase) * 0.1,
+        'YXZ',
+      ));
     } else if (animal.state === 'voar') {
       animal.group.position.y = this.groundHeightAt(x, z) + animal.flyHeight;
+      const pitch = clamp((animal.flyHeight - 4) * -0.012, -0.12, 0.18);
+      targetQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+        pitch, animal.heading, animal.bank, 'YXZ',
+      ));
     } else {
       animal.group.position.y = this.groundHeightAt(x, z);
+      const alignAmount = animal.state === 'morto' ? 0.9
+        : animal.species === 'porco' ? 0.82
+        : animal.species === 'gaivota' ? 0.8
+        : 0.95;
+      targetQ = groundAlignQuaternion(x, z, alignAmount, animal.heading);
+      if (animal.state === 'morto') {
+        targetQ.multiply(new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(0, 0, 1.25),
+        ));
+        animal.group.position.y += 0.1;
+      }
     }
+    if (snap || dt <= 0) animal.group.quaternion.copy(targetQ);
+    else animal.group.quaternion.slerp(targetQ, 1 - Math.exp(-dt * 7));
   }
 
   private ensurePopulation(
@@ -641,10 +792,7 @@ export class Wildlife {
     const counters = new Map<Species, number>();
     const spotsBySpecies = new Map<Species, { x: number; z: number }[]>();
     for (const species of SPECIES_LIST) {
-      spotsBySpecies.set(species, initialAnimalSpots(
-        species, SPECIES[species].count, CONFIG.seed,
-        CONFIG.player.spawn, terrainHeight, terrainSlope,
-      ));
+      spotsBySpecies.set(species, this.initialSpots(species));
     }
     for (const animal of this.animals) {
       const index = counters.get(animal.species) ?? 0;
@@ -657,7 +805,8 @@ export class Wildlife {
       animal.wounded = false;
       animal.carcassParts = [];
       animal.group.visible = true;
-      animal.group.rotation.z = 0;
+      animal.speed = 0;
+      animal.bank = 0;
       const point = spotsBySpecies.get(animal.species)?.[index];
       if (point) animal.group.position.set(point.x, 0, point.z);
       if (flying) {
@@ -683,7 +832,8 @@ export class Wildlife {
     animal.state = 'pastar';
     animal.timer = 2 + animal.rng() * 5;
     animal.target = { ...point };
-    animal.group.rotation.set(0, animal.heading, 0);
+    animal.speed = 0;
+    animal.bank = 0;
     animal.group.visible = true;
     this.placeOnGround(animal);
   }
@@ -696,25 +846,24 @@ export class Wildlife {
     const len = Math.hypot(dx, dz) || 1;
     dx /= len;
     dz /= len;
-    if (animal.species === 'caranguejo' || animal.species === 'tartaruga') {
-      // Para a água: desce a altura do terreno (gradiente).
-      const e = 2;
-      const gx = terrainHeight(pos.x + e, pos.z) - terrainHeight(pos.x - e, pos.z);
-      const gz = terrainHeight(pos.x, pos.z + e) - terrainHeight(pos.x, pos.z - e);
-      const gl = Math.hypot(gx, gz);
-      if (gl > 0.01) {
-        dx = dx * 0.45 + (-gx / gl) * 0.85;
-        dz = dz * 0.45 + (-gz / gl) * 0.85;
-        const l2 = Math.hypot(dx, dz) || 1;
-        dx /= l2;
-        dz /= l2;
+    const e = 2;
+    const gx = terrainHeight(pos.x + e, pos.z) - terrainHeight(pos.x - e, pos.z);
+    const gz = terrainHeight(pos.x, pos.z + e) - terrainHeight(pos.x, pos.z - e);
+    const gl = Math.hypot(gx, gz);
+    if (gl > 0.01) {
+      if (animal.species === 'caranguejo' || animal.species === 'tartaruga'
+        || animal.species === 'peixe') {
+        // Para a água / para o fundo: desce a altura do terreno.
+        // No peixe isso é o que impede nadar para dentro da ilha
+        // quando o jogador está do lado do mar.
+        const weight = animal.species === 'peixe' ? 1.15 : 0.85;
+        dx = dx * 0.45 + (-gx / gl) * weight;
+        dz = dz * 0.45 + (-gz / gl) * weight;
+      } else if (animal.species === 'porco') {
+        // Para a mata: sobe para o interior, longe da praia.
+        dx = dx * 0.8 + (gx / gl) * 0.5;
+        dz = dz * 0.8 + (gz / gl) * 0.5;
       }
-    }
-    if (animal.species === 'porco') {
-      // Para a mata: foge para o interior, longe da praia.
-      const dist = Math.hypot(pos.x, pos.z) || 1;
-      dx = dx * 0.8 + (-pos.x / dist) * 0.45;
-      dz = dz * 0.8 + (-pos.z / dist) * 0.45;
       const l2 = Math.hypot(dx, dz) || 1;
       dx /= l2;
       dz /= l2;
@@ -722,32 +871,137 @@ export class Wildlife {
     return { x: dx, z: dz };
   }
 
+  /**
+   * Movimento com rumo, habitat e passada coerentes: escolhe um
+   * rumo válido olhando à frente (peixe vira antes da margem,
+   * terrestre não atravessa encosta íngreme), gira o corpo com
+   * taxa da espécie — caranguejo de lado, com a frente
+   * perpendicular ao deslocamento — e avança a fase da passada
+   * pela distância real percorrida, sem deslizar como peça rígida.
+   */
   private moveAnimal(
     animal: Animal,
     dir: { x: number; z: number },
     speed: number,
     dt: number,
   ): void {
+    if (dt <= 0) return;
     const pos = animal.group.position;
     const desired = Math.atan2(dir.x, dir.z);
-    let turn = desired - animal.heading;
+    const flying = animal.state === 'voar';
+    const maxSlope = animal.species === 'porco' ? 0.62
+      : animal.species === 'tartaruga' ? 0.48
+      : 0.55;
+    const validAt = (x: number, z: number): boolean => {
+      if (flying) return true;
+      if (animal.species === 'peixe') {
+        // Profundidade mínima dura, fugindo ou não: nunca sobre
+        // areia/terra, nunca atravessando a costa.
+        const bottom = terrainHeight(x, z);
+        return bottom < -0.85 && bottom > -3.0;
+      }
+      if (this.habitatOk(animal.species, x, z)) return true;
+      if (animal.state !== 'fugir') return false;
+      const h = terrainHeight(x, z);
+      const slope = terrainSlope(x, z);
+      if (slope > maxSlope) return false;
+      if (animal.species === 'caranguejo') {
+        return h > -0.45 && h < 1.2 && coastMetrics(x, z).sandiness > 0.25;
+      }
+      if (animal.species === 'tartaruga') {
+        return h > -0.35 && h < 2 && coastMetrics(x, z).sandiness > 0.3;
+      }
+      if (animal.species === 'porco') return h > 1.1 && h < 13.8;
+      return h > 0 && h < 3.2;
+    };
+
+    const lookahead = clamp(speed * 0.5, 0.9, 2.6);
+    let bestHeading: number | null = null;
+    let bestScore = -Infinity;
+    for (const offset of [0, 0.3, -0.3, 0.6, -0.6, 0.95, -0.95, 1.35, -1.35, 1.8, -1.8]) {
+      const heading = desired + offset;
+      const sx = Math.sin(heading);
+      const sz = Math.cos(heading);
+      const nearX = pos.x + sx * Math.min(lookahead, 1.1);
+      const nearZ = pos.z + sz * Math.min(lookahead, 1.1);
+      const farX = pos.x + sx * lookahead;
+      const farZ = pos.z + sz * lookahead;
+      if (!validAt(nearX, nearZ) || !validAt(farX, farZ)) continue;
+      let score = Math.cos(offset) * 2 - Math.abs(offset) * 0.12;
+      if (animal.species === 'peixe') {
+        // Prefere água mais funda à frente: vira ao longo da
+        // margem antes de encostar nela.
+        score += clamp(-terrainHeight(farX, farZ), 0, 2.4) * 0.45;
+      } else if (!flying) {
+        score -= terrainSlope(farX, farZ) * 0.8;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestHeading = heading;
+      }
+    }
+    if (bestHeading === null) {
+      // Sem rumo válido: freia e gira ao longo da curva de nível
+      // em vez de atravessar margem/encosta deslizando.
+      animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 8));
+      animal.heading += dt * (animal.side >= 0 ? 1.6 : -1.6);
+      return;
+    }
+
+    let targetFacing = bestHeading;
+    if (animal.species === 'caranguejo') {
+      const options = [bestHeading + Math.PI / 2, bestHeading - Math.PI / 2];
+      const angleDiff = (a: number, b: number) => {
+        let d = a - b;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        return Math.abs(d);
+      };
+      targetFacing = angleDiff(options[0], animal.heading)
+        <= angleDiff(options[1], animal.heading) ? options[0] : options[1];
+      animal.side = targetFacing > bestHeading ? 1 : -1;
+    }
+    let turn = targetFacing - animal.heading;
     while (turn > Math.PI) turn -= Math.PI * 2;
     while (turn < -Math.PI) turn += Math.PI * 2;
-    const turnRate = animal.species === 'tartaruga' ? 1.1 : 3.2;
-    animal.heading += clamp(turn, -turnRate * dt, turnRate * dt);
-    const nx = pos.x + Math.sin(animal.heading) * speed * dt;
-    const nz = pos.z + Math.cos(animal.heading) * speed * dt;
-    // Não sai do habitat: bate na borda e vira ao longo dela.
-    const flying = animal.state === 'voar';
-    if (flying || this.habitatOk(animal.species, nx, nz)
-      || animal.state === 'fugir') {
-      pos.x = nx;
-      pos.z = nz;
-    } else {
-      animal.heading += dt * 2.4;
-      animal.timer = Math.min(animal.timer, 0.4);
+    const turnRate = animal.species === 'tartaruga' ? 1.15
+      : animal.species === 'porco' ? 2.5
+      : animal.species === 'peixe' ? 3.4
+      : 3.1;
+    const appliedTurn = clamp(turn, -turnRate * dt, turnRate * dt);
+    animal.heading += appliedTurn;
+    animal.bank = lerp(
+      animal.bank,
+      flying ? clamp(-appliedTurn / Math.max(dt, 0.001) * 0.22, -0.55, 0.55) : 0,
+      Math.min(1, dt * 4),
+    );
+
+    const velocityHeading = animal.species === 'caranguejo'
+      ? animal.heading - animal.side * Math.PI / 2
+      : animal.heading;
+    const alignment = Math.cos(velocityHeading - bestHeading);
+    const targetSpeed = speed * clamp(alignment, 0.2, 1);
+    animal.speed = lerp(animal.speed, targetSpeed, Math.min(1, dt * 5));
+    const distance = animal.speed * dt;
+    const nx = pos.x + Math.sin(velocityHeading) * distance;
+    const nz = pos.z + Math.cos(velocityHeading) * distance;
+    if (!validAt(nx, nz)) {
+      animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 8));
+      return;
     }
-    animal.phase += dt * speed * (animal.species === 'peixe' ? 5 : 3.4);
+    pos.x = nx;
+    pos.z = nz;
+    const fleeBlend = smoothstep(
+      SPECIES[animal.species].walkSpeed,
+      SPECIES[animal.species].fleeSpeed,
+      animal.speed,
+    );
+    const stride = animal.species === 'porco' ? lerp(0.68, 1.08, fleeBlend)
+      : animal.species === 'tartaruga' ? 0.42
+      : animal.species === 'caranguejo' ? 0.3
+      : animal.species === 'gaivota' ? (flying ? 2.5 : 0.34)
+      : 0.58;
+    animal.phase += (distance / (stride * animal.scale)) * Math.PI * 2;
   }
 
   update(
@@ -815,13 +1069,31 @@ export class Wildlife {
           // Tenta sair pulando, sem conseguir; olha para o jogador.
           animal.phase += dt * 6;
           animal.heading = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
-          this.placeOnGround(animal);
+          this.placeOnGround(animal, dt);
           pos.y += Math.abs(Math.sin(animal.phase)) * 0.22;
           this.animateAnimal(animal, dt, 0);
           continue;
         }
       }
 
+      // Detalhe de perna/pinça/barbatana só de perto: longe fica
+      // a silhueta do corpo/asa/cauda, sem pesar em draw calls.
+      const detailVisible = distPlayer < 55;
+      for (const [name, part] of Object.entries(animal.parts)) {
+        if (name.startsWith('leg') || name.startsWith('claw') || name.startsWith('fin')) {
+          part.visible = detailVisible;
+        }
+      }
+      // Rede de segurança do peixe: se algo o colocou raso demais
+      // (save antigo, empurrão), volta para água funda perto.
+      if (animal.species === 'peixe' && terrainHeight(pos.x, pos.z) > -0.85) {
+        const point = this.habitatPoint('peixe', playerPos, camDir, animal.rng);
+        if (point) {
+          pos.x = point.x;
+          pos.z = point.z;
+          this.placeOnGround(animal, 0, true);
+        }
+      }
       const sense = fleeRadius(animal.species, playerSpeed)
         * (animal.wounded ? 1.5 : 1);
       const scared = distPlayer < sense
@@ -875,8 +1147,8 @@ export class Wildlife {
               continue;
             }
           }
-          this.placeOnGround(animal);
-          this.animateAnimal(animal, dt, spec.fleeSpeed);
+          this.placeOnGround(animal, dt);
+          this.animateAnimal(animal, dt, animal.speed);
           continue;
         }
       }
@@ -886,7 +1158,7 @@ export class Wildlife {
         const dir = this.fleeDirection(animal, playerPos);
         const speed = spec.fleeSpeed * (animal.wounded ? 1.12 : 1);
         this.moveAnimal(animal, dir, speed, dt);
-        this.placeOnGround(animal);
+        this.placeOnGround(animal, dt);
         this.animateAnimal(animal, dt, speed);
         continue;
       }
@@ -916,55 +1188,167 @@ export class Wildlife {
           const len = Math.hypot(dx, dz);
           this.moveAnimal(animal, { x: dx / len, z: dz / len }, spec.walkSpeed, dt);
         }
-        this.placeOnGround(animal);
+        this.placeOnGround(animal, dt);
         this.animateAnimal(animal, dt, spec.walkSpeed);
       } else {
         animal.phase += dt * 1.6;
-        this.placeOnGround(animal);
+        this.placeOnGround(animal, dt);
         this.animateAnimal(animal, dt, 0);
       }
     }
   }
 
-  /** Animação procedural por espécie: pernas, asas, cauda, pastar. */
+  /**
+   * Animação procedural por espécie, presa à passada real:
+   * pernas alternando em ciclo coerente com a velocidade, corpo
+   * balançando e cabeça acompanhando. Porco anda em sequência
+   * lateral pastando e trota em pares diagonais fugindo;
+   * caranguejo anda de lado com as patas em sequência; tartaruga
+   * tem passada lenta e pesada; gaivota bate asa e plana; peixe
+   * ondula corpo e cauda.
+   */
   private animateAnimal(animal: Animal, dt: number, speed: number): void {
     const p = animal.parts;
-    const moving = speed > 0.05;
-    const swing = moving ? Math.sin(animal.phase * 2.2) * 0.55 : 0;
-    animal.group.rotation.y = animal.heading;
-    animal.group.rotation.z = animal.state === 'morto' ? 1.35 : 0;
-    if (p.legF) p.legF.rotation.x = swing;
-    if (p.legB) p.legB.rotation.x = -swing;
-    if (p.legL) p.legL.rotation.x = animal.species === 'caranguejo'
-      ? Math.sin(animal.phase * 3.2) * (moving ? 0.3 : 0.06)
-      : swing * 0.8;
-    if (p.legR) p.legR.rotation.x = animal.species === 'caranguejo'
-      ? -Math.sin(animal.phase * 3.2) * (moving ? 0.3 : 0.06)
-      : -swing * 0.8;
-    if (p.wingL && p.wingR) {
-      if (animal.state === 'voar') {
-        const flap = Math.sin(animal.phase * 3.4) * 0.85;
-        p.wingL.rotation.z = flap;
-        p.wingR.rotation.z = -flap;
-      } else {
-        // Asas dobradas sobre o corpo em terra.
-        p.wingL.rotation.z = lerp(p.wingL.rotation.z, 0.95, Math.min(1, dt * 6));
-        p.wingR.rotation.z = lerp(p.wingR.rotation.z, -0.95, Math.min(1, dt * 6));
+    if (dt <= 0) animal.speed = speed;
+    else if (speed <= 0.05) animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 6));
+    const moving = animal.speed > 0.05 && animal.state !== 'morto';
+    const phase = animal.phase;
+    const fleeBlend = smoothstep(
+      SPECIES[animal.species].walkSpeed,
+      SPECIES[animal.species].fleeSpeed,
+      animal.speed,
+    );
+    const legSwing = (name: string, offset: number, amplitude: number) => {
+      const leg = p[name];
+      if (!leg) return;
+      leg.rotation.x = moving ? Math.sin(phase + offset) * amplitude : 0;
+      leg.position.y = (leg.userData.baseY as number | undefined) ?? leg.position.y;
+      if (leg.userData.baseY === undefined) leg.userData.baseY = leg.position.y;
+      leg.position.y = (leg.userData.baseY as number)
+        + (moving ? Math.max(0, Math.cos(phase + offset)) * amplitude * 0.045 : 0);
+    };
+
+    if (animal.species === 'porco') {
+      const amp = lerp(0.48, 0.72, fleeBlend);
+      // Andar: sequência lateral. Trote: pares diagonais.
+      const walkOffsets = { legFL: 0, legBR: Math.PI / 2, legFR: Math.PI, legBL: Math.PI * 1.5 };
+      const trotOffsets = { legFL: 0, legBR: 0, legFR: Math.PI, legBL: Math.PI };
+      for (const name of Object.keys(walkOffsets) as Array<keyof typeof walkOffsets>) {
+        legSwing(name, lerp(walkOffsets[name], trotOffsets[name], fleeBlend), amp);
       }
-    }
-    if (p.tail) p.tail.rotation.y = Math.sin(animal.phase * 2.6) * (moving ? 0.6 : 0.25);
-    if (p.body) {
-      // Pastar: corpo inclina a cabeça para o chão em ciclos;
-      // andando, balanço leve do passo.
-      const graze = animal.state === 'pastar'
-        && (animal.species === 'porco' || animal.species === 'gaivota'
-          || animal.species === 'tartaruga')
-        ? Math.max(0, Math.sin(animal.phase * 0.9)) * 0.22
-        : 0;
-      p.body.rotation.x = graze + (moving ? Math.sin(animal.phase * 4.4) * 0.03 : 0);
-      p.body.position.y = moving
-        ? Math.abs(Math.sin(animal.phase * 2.2)) * 0.045
-        : Math.sin(animal.phase * 1.4) * 0.012;
+      if (p.body) {
+        p.body.position.y = moving
+          ? Math.abs(Math.sin(phase + fleeBlend * Math.PI / 2)) * lerp(0.025, 0.06, fleeBlend)
+          : Math.sin(this.elapsed * 1.5 + phase) * 0.008;
+        p.body.rotation.z = moving ? Math.sin(phase) * lerp(0.045, 0.015, fleeBlend) : 0;
+        p.body.rotation.x = moving ? Math.sin(phase * 2) * 0.025 * fleeBlend : 0;
+      }
+      if (p.head) {
+        const graze = animal.state === 'pastar'
+          ? Math.max(0, Math.sin(this.elapsed * 0.85 + phase)) * 0.42
+          : 0;
+        p.head.rotation.x = graze + (moving ? Math.sin(phase + 0.7) * lerp(0.07, 0.13, fleeBlend) : 0);
+        p.head.position.y = 0.72 - graze * 0.22
+          + (moving ? Math.sin(phase * 2 + 0.5) * 0.018 : 0);
+        p.head.position.z = 0.62 + graze * 0.12;
+      }
+      if (p.tail) p.tail.rotation.y = Math.sin(this.elapsed * 3.2 + phase) * (moving ? 0.45 : 0.25);
+    } else if (animal.species === 'tartaruga') {
+      const amp = lerp(0.34, 0.48, fleeBlend);
+      legSwing('legFL', 0, amp);
+      legSwing('legBR', 0.25, amp);
+      legSwing('legFR', Math.PI, amp);
+      legSwing('legBL', Math.PI + 0.25, amp);
+      if (p.body) {
+        p.body.position.y = moving ? Math.abs(Math.sin(phase)) * 0.018 : 0;
+        p.body.rotation.z = moving ? Math.sin(phase) * 0.055 : 0;
+        p.body.rotation.x = moving ? Math.sin(phase * 2) * 0.018 : 0;
+      }
+      if (p.head) {
+        const graze = animal.state === 'pastar'
+          ? Math.max(0, Math.sin(this.elapsed * 0.7 + phase)) * 0.3
+          : 0;
+        p.head.rotation.x = graze + (moving ? Math.sin(phase + 0.5) * 0.08 : 0);
+        p.head.position.z = 0.55 + (moving ? Math.sin(phase) * 0.035 : graze * 0.08);
+        p.head.position.y = 0.27 - graze * 0.1;
+      }
+    } else if (animal.species === 'caranguejo') {
+      for (const sideName of ['legL', 'legR'] as const) {
+        for (let i = 0; i < 3; i++) {
+          const leg = p[`${sideName}${i}`];
+          if (!leg) continue;
+          const offset = i * (Math.PI * 2 / 3) + (sideName === 'legR' ? Math.PI / 3 : 0);
+          leg.rotation.y = moving ? Math.sin(phase + offset) * 0.22 : 0;
+          leg.rotation.z = moving ? Math.max(0, Math.cos(phase + offset)) * 0.12 : 0;
+        }
+      }
+      const raised = animal.state === 'fugir' ? 0.55 : animal.state === 'pastar' ? 0.12 : 0.28;
+      for (const [name, side] of [['clawL', -1], ['clawR', 1]] as const) {
+        const claw = p[name];
+        if (!claw) continue;
+        claw.rotation.x = -raised + Math.sin(this.elapsed * 2.4 + phase + side) * 0.07;
+        claw.rotation.y = side * (0.12 + raised * 0.25);
+      }
+      if (p.body) {
+        p.body.position.y = moving ? Math.abs(Math.sin(phase * 1.5)) * 0.025 : Math.sin(this.elapsed * 1.8 + phase) * 0.006;
+        p.body.rotation.z = moving ? Math.sin(phase) * 0.05 : 0;
+        p.body.rotation.y = moving ? Math.sin(phase * 0.5) * 0.04 : 0;
+      }
+    } else if (animal.species === 'gaivota') {
+      legSwing('legL', 0, 0.62);
+      legSwing('legR', Math.PI, 0.62);
+      if (p.body) {
+        p.body.position.y = moving && animal.state !== 'voar'
+          ? Math.abs(Math.sin(phase)) * 0.03
+          : Math.sin(this.elapsed * 1.7 + phase) * 0.008;
+        p.body.rotation.z = moving && animal.state !== 'voar' ? Math.sin(phase) * 0.09 : 0;
+        p.body.rotation.x = animal.state === 'pastar'
+          ? Math.max(0, Math.sin(this.elapsed * 1.1 + phase)) * 0.18
+          : 0;
+      }
+      if (p.head) {
+        const peck = animal.state === 'pastar'
+          ? Math.max(0, Math.sin(this.elapsed * 1.6 + phase)) * 0.55
+          : 0;
+        p.head.rotation.x = peck + (moving && animal.state !== 'voar' ? Math.sin(phase) * 0.1 : 0);
+        p.head.position.z = 0.34 + (moving && animal.state !== 'voar' ? Math.sin(phase) * 0.045 : peck * 0.05);
+        p.head.position.y = 0.52 - peck * 0.12;
+      }
+      if (p.wingL && p.wingR) {
+        if (animal.state === 'voar') {
+          // Batida com pausa de planeio: envelope lento liga e
+          // desliga a amplitude; planando, asa em diedro.
+          const glide = smoothstep(0.15, 0.75, Math.sin(this.elapsed * 0.55 + phase * 0.12));
+          const flapAmp = lerp(0.88, 0.1, glide);
+          const flap = Math.sin(phase) * flapAmp + glide * 0.18;
+          p.wingL.rotation.z = flap;
+          p.wingR.rotation.z = -flap;
+          p.wingL.rotation.y = 0.08;
+          p.wingR.rotation.y = -0.08;
+          if (p.wingTipL) p.wingTipL.rotation.z = Math.sin(phase - 0.65) * flapAmp * 0.55;
+          if (p.wingTipR) p.wingTipR.rotation.z = -Math.sin(phase - 0.65) * flapAmp * 0.55;
+        } else {
+          const fold = dt <= 0 ? 1 : Math.min(1, dt * 5);
+          p.wingL.rotation.z = lerp(p.wingL.rotation.z, 0.58, fold);
+          p.wingR.rotation.z = lerp(p.wingR.rotation.z, -0.58, fold);
+          p.wingL.rotation.y = lerp(p.wingL.rotation.y, -1.02, fold);
+          p.wingR.rotation.y = lerp(p.wingR.rotation.y, 1.02, fold);
+          if (p.wingTipL) p.wingTipL.rotation.z = lerp(p.wingTipL.rotation.z, 0.35, fold);
+          if (p.wingTipR) p.wingTipR.rotation.z = lerp(p.wingTipR.rotation.z, -0.35, fold);
+        }
+      }
+    } else if (animal.species === 'peixe') {
+      if (p.body) {
+        p.body.rotation.y = moving ? Math.sin(phase) * 0.16 : Math.sin(this.elapsed * 1.4 + phase) * 0.05;
+        p.body.rotation.z = moving ? Math.sin(phase + 0.4) * 0.06 : 0;
+      }
+      if (p.tail) {
+        p.tail.rotation.y = moving
+          ? Math.sin(phase - 0.85) * 0.62
+          : Math.sin(this.elapsed * 1.8 + phase) * 0.22;
+      }
+      if (p.finL) p.finL.rotation.z = Math.sin(phase * 1.5) * (moving ? 0.45 : 0.18);
+      if (p.finR) p.finR.rotation.z = -Math.sin(phase * 1.5) * (moving ? 0.45 : 0.18);
     }
   }
 
@@ -1012,8 +1396,8 @@ export class Wildlife {
       best.carcassParts = [...spec.yields];
       best.expiresAt = Date.now() + 10 * 60 * 1000;
       best.flyHeight = 0;
-      this.placeOnGround(best);
-      best.group.position.y += 0.12;
+      best.speed = 0;
+      this.placeOnGround(best, 0, true);
       this.animateAnimal(best, 0, 0);
       this.cb.popup(`${spec.label} abatido — tire as partes`, best.species);
       this.cb.save();
@@ -1128,21 +1512,26 @@ export class Wildlife {
     };
   }
 
-  loadSave(data: Layer4Save | undefined): void {
+  loadSave(data: Layer4Save | undefined, layoutMigrated = false): void {
     // Save de antes da redistribuição (Camada 3 sem layer4, ou
     // Camada 4 v1/v2 sem populationVersion): a população viva
     // nunca foi salva, então redistribuir pelos habitats uma
     // vez não apaga nada do jogador — buracos, soterrados e
     // carcaças do save entram logo abaixo, por cima.
-    if (!data || data.populationVersion !== ANIMAL_POPULATION_VERSION) {
+    if (!data || layoutMigrated
+      || data.populationVersion !== ANIMAL_POPULATION_VERSION) {
       this.redistributePopulation();
       this.populationMigrated = true;
     }
     if (!data) return;
     if (Array.isArray(data.holes)) {
       for (const hole of data.holes) {
+        const center = holeCenter(hole?.cx ?? 0, hole?.cz ?? 0);
         if (hole && Number.isInteger(hole.cx) && Number.isInteger(hole.cz)
-          && hole.level > 0) {
+          && hole.level > 0
+          && (!layoutMigrated
+            || (terrainHeight(center.x, center.z) > 0.1
+              && diggableSoil(terrainHeight(center.x, center.z), terrainSlope(center.x, center.z))))) {
           this.holes.set(holeKey(hole.cx, hole.cz), {
             cx: hole.cx, cz: hole.cz,
             level: Math.min(HOLE_MAX_LEVEL, Math.floor(hole.level)),
@@ -1150,7 +1539,9 @@ export class Wildlife {
         }
       }
     }
-    if (Array.isArray(data.buriedTaken)) {
+    // Layout novo: soterrados mudaram de lugar, então o já pego
+    // volta inteiro em vez de apagar um soterrado diferente.
+    if (!layoutMigrated && Array.isArray(data.buriedTaken)) {
       for (const id of data.buriedTaken) {
         if (Number.isInteger(id)) this.buriedTaken.add(id);
       }
@@ -1165,6 +1556,13 @@ export class Wildlife {
       for (const saved of data.carcasses) {
         if (!saved || !SPECIES[saved.species] || !Array.isArray(saved.parts)
           || saved.parts.length === 0 || saved.expiresAt <= Date.now()) continue;
+        if (layoutMigrated) {
+          const h = terrainHeight(saved.x, saved.z);
+          const valid = saved.species === 'peixe'
+            ? h < -0.5
+            : h > -0.3 && terrainSlope(saved.x, saved.z) < 0.65;
+          if (!valid) continue;
+        }
         // Carcaça toma o animal mais longe do spawn: as âncoras
         // perto da praia continuam vivas e visíveis ao carregar.
         const animal = this.animals
@@ -1187,8 +1585,8 @@ export class Wildlife {
         animal.carcassParts = saved.parts.filter((p) => ITEM_META[p]);
         animal.expiresAt = saved.expiresAt;
         animal.group.visible = true;
-        this.placeOnGround(animal);
-        animal.group.position.y += 0.12;
+        animal.speed = 0;
+        this.placeOnGround(animal, 0, true);
         this.animateAnimal(animal, 0, 0);
       }
     }
@@ -1235,8 +1633,8 @@ export class Wildlife {
       animal.expiresAt = Date.now() + 600_000;
     }
     animal.group.visible = true;
-    this.placeOnGround(animal);
-    if (dead) animal.group.position.y += 0.12;
+    animal.speed = 0;
+    this.placeOnGround(animal, 0, true);
     this.animateAnimal(animal, 0, 0);
   }
 

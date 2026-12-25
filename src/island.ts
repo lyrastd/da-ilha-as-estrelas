@@ -1,32 +1,83 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
-import { brushDensity, treeDensity, type Clearing } from './density';
+import {
+  brushDensity, clearingFactor, coastMetrics, coastRadiusAtAngle,
+  coastSandinessAtAngle, treeDensity, type Clearing,
+} from './density';
 import { mergeGeometries } from './geometry';
 import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
 
 /**
- * A ilha da Camada 1: altura analítica determinística, malha facetada
- * colorida por altura/inclinação e vegetação instanciada.
- * `terrainHeight` é a fonte única da verdade: malha, vegetação e
- * colisão do jogador leem a mesma função.
+ * A ilha: altura analítica determinística sobre a costa assimétrica
+ * de density.ts, malha facetada colorida por areia/rocha/altura/
+ * inclinação e vegetação instanciada. `terrainHeight` é a fonte
+ * única da verdade: malha, vegetação, recursos, animais e colisão
+ * do jogador leem a mesma função.
+ *
+ * Relevo mais suave que o cone antigo (pedido do Thiago): a altura
+ * nasce da distância real da linha d'água — praia larga sobe
+ * devagar, costa rochosa sobe rápido — e mistura com um interior
+ * de platôs, colinas deslocadas e ruído em duas escalas. Variação
+ * natural de inclinação sem rampa uniforme: encosta suave na maior
+ * parte, trechos pontuais mais inclinados nas colinas/escarpas.
  */
+function gaussianHill(
+  x: number, z: number, cx: number, cz: number, amplitude: number, sigma: number,
+): number {
+  const dx = x - cx;
+  const dz = z - cz;
+  return amplitude * Math.exp(-(dx * dx + dz * dz) / (2 * sigma * sigma));
+}
+
 export function terrainHeight(x: number, z: number): number {
-  const { radius } = CONFIG.island;
-  const dist = Math.hypot(x, z);
-  const r = dist / radius;
+  const coast = coastMetrics(x, z);
+  const inland = coast.inland;
+  const sandiness = coast.sandiness;
 
-  // Queda radial: 1 no centro, 0 no mar aberto.
-  const falloff = 1 - smoothstep(0.45, 1.05, r);
-  // Colina central deslocada, para a ilha não ser um cone perfeito.
-  const hillDist = Math.hypot(x + 14, z + 10);
-  const hill = 15 * Math.exp(-(hillDist * hillDist) / (2 * 42 * 42));
-  // Relevo orgânico.
-  const detail = (fbm(x * 0.016 + 7.3, z * 0.016 - 2.1, CONFIG.seed) - 0.5) * 11;
-  const fine = (fbm(x * 0.07, z * 0.07, CONFIG.seed + 77, 3) - 0.5) * 1.6;
+  if (inland < 0) {
+    // Fundo do raso: areia desce devagar (peixe no fundo ainda
+    // legível), rocha desce rápido; longe da costa aprofunda
+    // para o fundo do mar sem degrau na borda da malha.
+    const offshore = -inland;
+    const shallow = (0.16 + 0.26 * (1 - sandiness)) * Math.pow(offshore, 0.82);
+    const deepening = smoothstep(24, 62, offshore) * 2.6;
+    return -Math.min(5, shallow + deepening);
+  }
 
-  const land = 7.5 + hill + detail + fine;
-  // Fundo do mar em -5, praia cruzando o zero perto da borda.
-  return lerp(-5, land, Math.pow(falloff, 1.25));
+  // Perfil da costa pela distância da água: o que decide a faixa
+  // de areia é a arenosidade do trecho, não só a altura.
+  const sandyProfile = 0.12
+    + 1.55 * (1 - Math.exp(-inland / 13))
+    + Math.max(0, inland - 13) * 0.055;
+  const rockyProfile = 0.25
+    + 2.6 * (1 - Math.exp(-inland / 7))
+    + Math.max(0, inland - 8) * 0.09;
+  const coastProfile = lerp(rockyProfile, sandyProfile, sandiness);
+
+  // Interior: base larga e baixa + colinas deslocadas assimétricas
+  // (noroeste mais alto, nordeste com escarpa pontual, sul macio).
+  let interior = 1.05 + 7 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.72);
+  interior += gaussianHill(x, z, -28, -24, 4.6, 30);
+  interior += gaussianHill(x, z, 28, -12, 3.2, 24);
+  interior += gaussianHill(x, z, -6, 20, 2, 28);
+  interior += gaussianHill(x, z, 34, -34, 2.8, 15);
+  interior += gaussianHill(x, z, -42, 28, 2.2, 18);
+  interior += (fbm(x * 0.014 + 7.3, z * 0.014 - 2.1, CONFIG.seed) - 0.5) * 4.4;
+  interior += (fbm(x * 0.055, z * 0.055, CONFIG.seed + 77, 3) - 0.5) * 0.7;
+  // Bancadas suaves: platôs naturais sem virar degrau de escada.
+  const bench = Math.round(interior / 2.4) * 2.4;
+  interior = lerp(interior, bench, 0.16);
+
+  const blend = smoothstep(7, 34, inland);
+  let height = lerp(coastProfile, Math.max(coastProfile, interior), blend);
+
+  // Nascimento jogável: praia do spawn assentada e quase plana,
+  // sem apagar a subida suave para a mata à frente.
+  const spawn = CONFIG.player.spawn;
+  const spawnDist = Math.hypot(x - spawn.x, z - spawn.z);
+  const spawnBlend = (1 - smoothstep(4, 11, spawnDist)) * 0.72;
+  height = lerp(height, 0.78, spawnBlend);
+  return height;
 }
 
 /** Inclinação aproximada (0 = plano, cresce com a rampa). */
@@ -60,39 +111,74 @@ export function groundAlignQuaternion(
   amount: number,
   yaw = 0,
 ): THREE.Quaternion {
-  const align = new THREE.Quaternion().setFromUnitVectors(UP, terrainNormal(x, z));
-  const blended = new THREE.Quaternion().slerp(align, clamp(amount, 0, 1));
-  const yawQ = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
-  return blended.multiply(yawQ);
+  // Base ortonormal de verdade: Y na normal misturada, Z (frente)
+  // no rumo projetado no plano do solo. Compor inclinação × giro
+  // nessa ordem torcia o rumo em encosta diagonal.
+  const up = UP.clone().lerp(terrainNormal(x, z), clamp(amount, 0, 1)).normalize();
+  const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+  const right = new THREE.Vector3().crossVectors(up, forward).normalize();
+  const tangentForward = new THREE.Vector3().crossVectors(right, up).normalize();
+  const matrix = new THREE.Matrix4().makeBasis(right, up, tangentForward);
+  return new THREE.Quaternion().setFromRotationMatrix(matrix);
 }
 
 const PALETTE = {
   deepSand: new THREE.Color(0xc9b083),
+  wetSand: new THREE.Color(0xd8bd88),
   sand: new THREE.Color(0xe8d29a),
   grassLow: new THREE.Color(0x6fae4e),
   grassHigh: new THREE.Color(0x4c8a3d),
   dryGrass: new THREE.Color(0x9aa854),
   rock: new THREE.Color(0x8d8578),
+  wetRock: new THREE.Color(0x655e55),
   peak: new THREE.Color(0xa79c8c),
 };
 
-function terrainColor(h: number, slope: number, variation: number): THREE.Color {
+function terrainColor(
+  x: number, z: number, h: number, slope: number, variation: number,
+): THREE.Color {
+  const coast = coastMetrics(x, z);
   const c = new THREE.Color();
-  if (h < 0.35) {
-    c.copy(PALETTE.deepSand).lerp(PALETTE.sand, smoothstep(-2.5, 0.35, h));
-  } else if (h < 1.4) {
-    c.copy(PALETTE.sand).lerp(PALETTE.grassLow, smoothstep(0.35, 1.4, h));
-  } else if (h < 15) {
-    c.copy(PALETTE.grassLow).lerp(PALETTE.grassHigh, smoothstep(1.4, 9, h));
-    c.lerp(PALETTE.dryGrass, variation * 0.35);
+
+  // Base por altura no relevo novo (topo ~13,5 m, não mais 22 m).
+  if (h < 1.2) {
+    c.copy(PALETTE.deepSand).lerp(PALETTE.sand, smoothstep(-2.5, 0.8, h));
+  } else if (h < 10) {
+    c.copy(PALETTE.grassLow).lerp(PALETTE.grassHigh, smoothstep(1.2, 6.5, h));
+    c.lerp(PALETTE.dryGrass, variation * 0.32);
   } else {
-    // Platô do meio é mata, não pico pelado: verde até perto do
-    // topo, bege só nas partes mais altas.
-    c.copy(PALETTE.grassHigh).lerp(PALETTE.dryGrass, smoothstep(15, 20, h) * 0.55);
-    c.lerp(PALETTE.peak, smoothstep(20, 23, h) * 0.6);
+    c.copy(PALETTE.grassHigh).lerp(PALETTE.dryGrass, smoothstep(10, 12.5, h) * 0.55);
+    c.lerp(PALETTE.peak, smoothstep(12.5, 13.8, h) * 0.55);
   }
-  // Rampas fortes viram pedra, independente da altura.
-  c.lerp(PALETTE.rock, smoothstep(0.55, 1.05, slope) * 0.85);
+
+  // Faixa de areia de verdade: só onde a costa é arenosa, pela
+  // largura do trecho (até ~16 m), com borda irregular pelo ruído
+  // da face. Praia larga continua areia mesmo já subindo.
+  const sandEdge = coast.sandWidth + (variation - 0.5) * 3;
+  const sandAmount = coast.sandiness > 0.18
+    ? (1 - smoothstep(sandEdge - 2.5, sandEdge + 2.5, coast.inland))
+      * smoothstep(-3.2, -0.4, h)
+    : 0;
+  if (sandAmount > 0) {
+    const sandColor = PALETTE.wetSand.clone()
+      .lerp(PALETTE.sand, smoothstep(0.05, 0.85, h));
+    c.lerp(sandColor, clamp(sandAmount, 0, 1));
+  }
+
+  // Costa rochosa sem areia: pedra molhada na linha d'água e
+  // pedra seca subindo, até a mata tomar o interior.
+  const rockyAmount = (1 - coast.sandiness)
+    * (1 - smoothstep(7, 15, coast.inland))
+    * smoothstep(-3.4, -0.5, h);
+  if (rockyAmount > 0) {
+    const rockColor = PALETTE.wetRock.clone()
+      .lerp(PALETTE.rock, smoothstep(0.1, 2.2, h));
+    c.lerp(rockColor, clamp(rockyAmount, 0, 1) * 0.92);
+  }
+
+  // Rampas fortes viram pedra, independente da altura — no relevo
+  // suave isso é trecho pontual, não a ilha inteira.
+  c.lerp(PALETTE.rock, smoothstep(0.42, 0.78, slope) * 0.82);
   // Variação sutil por face para o facetado respirar.
   const shade = 0.94 + variation * 0.12;
   c.multiplyScalar(shade);
@@ -120,7 +206,7 @@ export function buildTerrain(): THREE.Mesh {
     const cx = (fpos.getX(f) + fpos.getX(f + 1) + fpos.getX(f + 2)) / 3;
     const cz = (fpos.getZ(f) + fpos.getZ(f + 1) + fpos.getZ(f + 2)) / 3;
     const cy = (fpos.getY(f) + fpos.getY(f + 1) + fpos.getY(f + 2)) / 3;
-    const color = terrainColor(cy, terrainSlope(cx, cz), rng());
+    const color = terrainColor(cx, cz, cy, terrainSlope(cx, cz), rng());
     for (let v = 0; v < 3; v++) {
       colors[(f + v) * 3] = color.r;
       colors[(f + v) * 3 + 1] = color.g;
@@ -527,11 +613,10 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
 
   // --- Árvores: tronco + copa em dois InstancedMesh com as mesmas posições.
   // Clareira no nascimento: filtra o sorteio (mesma seed, sem res-sortear).
-  // Teto de altura alto: o meio da ilha é platô de 19–22 m e o
-  // teto antigo (15 m) zerava o interior, deixando árvore só num
-  // anel no perímetro (observação do Thiago).
+  // Relevo novo tem topo ~13,5 m: mata cobre platôs e colinas,
+  // rarefazendo só no alto (density.ts) e na praia aberta.
   const treeSpots = scatter(
-    trees, rng, (h, s) => h > 1.1 && h < 23.5 && s < 0.78, [0.8, 1.7],
+    trees, rng, (h, s) => h > 1.1 && h < 14.5 && s < 0.68, [0.8, 1.7],
     (x, z, h) => treeDensity(x, z, h, clearings),
   ).filter(farFromSpawn);
   for (const p of treeSpots) {
@@ -671,9 +756,42 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // grande só com picareta). Média e grande colidem conforme o
   // tamanho (pequena não); o colisor de cada uma é guardado para
   // acompanhar o encolhimento ao coletar.
-  const rockSpots = scatter(rocks, rng, (h, s) => h > -0.4 && s < 1.1, [0.35, 1.9]).filter(
-    (p) => p.scale < SPAWN_ROCK_SCALE || farFromSpawn(p),
-  );
+  // Parte das pedras vira matacão costeiro onde a costa não tem
+  // areia: mesmo total de instâncias, mas a costa rochosa ganha
+  // pedra grande na água/na borda, coletável pela mesma regra de
+  // tamanho/ferramenta, com colisor e plataforma das demais.
+  const COASTAL_ROCKS = 44;
+  const inlandRocks = scatter(
+    rocks - COASTAL_ROCKS, rng, (h, s) => h > -0.4 && s < 0.85, [0.35, 1.9],
+  ).filter((p) => p.scale < SPAWN_ROCK_SCALE || farFromSpawn(p));
+  const coastalRocks: Placement[] = [];
+  for (let attempt = 0; attempt < 6000 && coastalRocks.length < COASTAL_ROCKS; attempt++) {
+    const angle = rng() * Math.PI * 2;
+    const sandiness = coastSandinessAtAngle(angle);
+    if (sandiness > 0.45) continue;
+    const inland = lerp(-2.5, 5, Math.pow(rng(), 0.8));
+    const radius = coastRadiusAtAngle(angle) - inland;
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    const h = terrainHeight(x, z);
+    if (h < -0.85 || h > 3.2 || terrainSlope(x, z) > 0.85) continue;
+    if (Math.hypot(x - CONFIG.player.spawn.x, z - CONFIG.player.spawn.z) < 18) continue;
+    if (clearingFactor(x, z, clearings) < 0.3) continue;
+    if (coastalRocks.some((p) => Math.hypot(p.x - x, p.z - z) < 3.4)) continue;
+    if (treeSpots.some((p) => Math.hypot(p.x - x, p.z - z) < 2.2)) continue;
+    const roll = rng();
+    const scale = roll < 0.68
+      ? lerp(1.35, 1.9, rng())
+      : roll < 0.94
+        ? lerp(0.85, 1.3, rng())
+        : lerp(0.45, 0.78, rng());
+    coastalRocks.push({
+      x, y: h, z, scale,
+      rotation: rng() * Math.PI * 2,
+      tint: rng(),
+    });
+  }
+  const rockSpots = [...inlandRocks, ...coastalRocks];
   const rockColliders: Array<CircleCollider | null> = rockSpots.map((p) => {
     const radius = rockColliderRadius(p.scale);
     if (radius <= 0) return null;
@@ -734,7 +852,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // Mato não atravessa pedra: tufo que cairia dentro de uma pedra é
   // empurrado para a borda dela (sem consumir RNG; resto igual).
   const grassSpots = scatter(
-    grassTufts, rng, (h, s) => h > 0.8 && h < 24 && s < 0.85, [0.7, 1.5],
+    grassTufts, rng, (h, s) => h > 0.8 && h < 14.5 && s < 0.72, [0.7, 1.5],
     (x, z, h) => brushDensity(x, z, h, clearings),
   )
     .map((p) => {
@@ -837,7 +955,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const coverSpots = scatter(
     CONFIG.island.groundCover,
     coverRng,
-    (h, s) => h > 0.7 && h < 24 && s < 0.85,
+    (h, s) => h > 0.7 && h < 14.5 && s < 0.72,
     [0.85, 1.1],
     (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {
@@ -886,7 +1004,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const flowerSpots = scatter(
     CONFIG.island.decorativeFlowers,
     flowerRng,
-    (h, s) => h > 0.9 && h < 22 && s < 0.75,
+    (h, s) => h > 0.9 && h < 13.5 && s < 0.65,
     [0.8, 1.25],
     (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {

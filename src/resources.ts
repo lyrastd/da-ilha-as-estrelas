@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
 import { BookView, buildBookPages, buildLoosePage } from './book';
-import { clearOfTrees, sourceDensity, type Clearing } from './density';
+import {
+  clearOfTrees, coastMetrics, coastRadiusAtAngle, sourceDensity, type Clearing,
+} from './density';
 import { iconSvg } from './icons';
 import { ArmView } from './armview';
 import { buildHandViewModels } from './handview';
@@ -81,14 +83,16 @@ const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
  * Versão do layout do mundo (posições de árvores/pedras/fontes).
  * 2 = regiões de densidade (orla limpa, mata densa, clareiras).
  * 3 = vegetação no meio da ilha (tetos de altura corrigidos) e
- * arbusto fora de tronco: as posições mudaram de novo, então o
+ * arbusto fora de tronco.
+ * 4 = ilha assimétrica, relevo mais suave, areia larga x costa
+ * rochosa com matacões: as posições mudaram de novo, então o
  * estado de esgotamento guardado por índice/id do layout antigo é
  * descartado na migração — fonte, árvore e pedra voltam inteiras
  * no lugar novo, em vez de o estado cair numa fonte diferente da
  * que o jogador colheu. Inventário, itens construídos, livro,
  * naufrágio, cabana e estruturas colocadas são preservados.
  */
-const WORLD_LAYOUT_VERSION = 3;
+const WORLD_LAYOUT_VERSION = 4;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -766,7 +770,6 @@ export class ResourceSystem {
     rockSpots: readonly RockSpot[],
   ): void {
     const rng = makeRng(CONFIG.seed ^ 0xca2a);
-    const { radius } = CONFIG.island;
     const { spawn } = CONFIG.player;
     const counts = CONFIG.resources.counts;
 
@@ -786,24 +789,34 @@ export class ResourceSystem {
       const s = terrainSlope(x, z);
       switch (type) {
         case 'galho':
-          return h > 1.0 && h < 23 && s < 0.75;
+          return h > 1.0 && h < 14 && s < 0.62;
         case 'pedra':
-          return (h > 0.2 && s > 0.32 && s < 1.15) || (h > -0.1 && h < 1.3 && s < 0.6);
+          return (h > 0.2 && s > 0.3 && s < 0.85) || (h > -0.1 && h < 1.3 && s < 0.5);
         case 'fibra':
-          return h > 0.8 && h < 21 && s < 0.65;
+          return h > 0.8 && h < 13.5 && s < 0.55;
         case 'fruta':
-          return h > 1.2 && h < 21 && s < 0.65;
-        case 'concha':
-          return h > 0.03 && h < 0.8 && s < 0.45;
+          return h > 1.2 && h < 13.5 && s < 0.55;
+        case 'concha': {
+          // Concha só em praia de areia de verdade, assentada na
+          // inclinação do solo (nunca em costa rochosa).
+          const coast = coastMetrics(x, z);
+          return coast.sandiness > 0.5 && coast.inland > -0.5
+            && coast.inland < Math.max(3, coast.sandWidth)
+            && h > 0.03 && h < 0.95 && s < 0.38;
+        }
         case 'fruta_dourada':
-          return h > 1.5 && h < 19 && s < 0.6;
+          return h > 1.5 && h < 12.5 && s < 0.52;
         case 'erva':
-          return h > 0.8 && h < 22 && s < 0.65;
-        case 'bambu':
-          // Moita em terreno baixo e úmido, perto da costa.
-          return h > 0.7 && h < 6 && s < 0.45;
+          return h > 0.8 && h < 13.5 && s < 0.55;
+        case 'bambu': {
+          // Moita em terreno baixo e úmido atrás da praia arenosa,
+          // não na escarpa rochosa.
+          const coast = coastMetrics(x, z);
+          return coast.sandiness > 0.35 && coast.inland > 2 && coast.inland < 20
+            && h > 0.7 && h < 4.2 && s < 0.4;
+        }
         case 'flor':
-          return h > 0.9 && h < 21 && s < 0.65;
+          return h > 0.9 && h < 13.5 && s < 0.55;
       }
     };
 
@@ -819,31 +832,21 @@ export class ResourceSystem {
         return { x: tree.x + Math.cos(angle) * dist, z: tree.z + Math.sin(angle) * dist };
       }
       if (type === 'concha') {
-        // Concha segue a linha da costa: varre o raio até a altura da
-        // faixa de praia em vez de sortear no disco (banda estreita).
+        // Concha segue a costa assimétrica real: ângulo + distância
+        // da linha d'água dentro da faixa de areia daquele trecho.
         const baseAngle = Math.atan2(spawn.z, spawn.x);
         const angle = nearSpawn ? baseAngle + (rng() - 0.5) * 1.1 : rng() * Math.PI * 2;
-        let dist = radius * 1.05;
-        for (let r = radius * 0.4; r < radius * 1.15; r += 1.5) {
-          if (terrainHeight(Math.cos(angle) * r, Math.sin(angle) * r) < 0.45) {
-            dist = r + (rng() - 0.5) * 4;
-            break;
-          }
-        }
+        const inland = lerp(0.4, 6.5, Math.pow(rng(), 1.4));
+        const dist = coastRadiusAtAngle(angle) - inland;
         return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
       }
       if (type === 'bambu') {
-        // Moita segue a faixa baixa da costa (como a concha): varre
-        // o raio até a altura úmida em vez de sortear no disco.
+        // Moita atrás da praia: distância real da linha d'água na
+        // costa assimétrica, em trecho arenoso/úmido.
         const baseAngle = Math.atan2(spawn.z, spawn.x);
         const angle = nearSpawn ? baseAngle + (rng() - 0.5) * 1.4 : rng() * Math.PI * 2;
-        let dist = radius * 0.9;
-        for (let r = radius * 0.35; r < radius * 1.1; r += 1.5) {
-          if (terrainHeight(Math.cos(angle) * r, Math.sin(angle) * r) < 3.2) {
-            dist = r + (rng() - 0.5) * 10;
-            break;
-          }
-        }
+        const inland = lerp(5, 17, rng());
+        const dist = coastRadiusAtAngle(angle) - inland;
         return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
       }
       if (nearSpawn) {
@@ -852,7 +855,7 @@ export class ResourceSystem {
         return { x: spawn.x + Math.cos(angle) * dist, z: spawn.z + Math.sin(angle) * dist };
       }
       const angle = rng() * Math.PI * 2;
-      const dist = Math.sqrt(rng()) * radius * 1.02;
+      const dist = Math.sqrt(rng()) * 96;
       return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
     };
 
@@ -1085,14 +1088,18 @@ export class ResourceSystem {
     const s = visible ? item.scale * (highlight ? 1.13 : 1) : 0.0001;
     // Arbusto/fonte assentado na encosta: eixo Y na normal do solo
     // (pedido do Thiago), bambu um pouco mais em pé que o arbusto.
-    // Item solto (galho/pedra/concha) fica deitado como estava.
-    const alignAmount = item.type === 'bambu' ? 0.55 : isSource(item.type) ? 0.85 : 0;
+    // Concha coletável também respeita a orientação do solo, sem
+    // flutuar nem enterrar um lado; galho/pedra soltos ficam como
+    // estavam.
+    const alignAmount = item.type === 'concha' ? 0.95
+      : item.type === 'bambu' ? 0.55
+      : isSource(item.type) ? 0.85 : 0;
     const baseQ = groundAlignQuaternion(item.x, item.z, alignAmount, item.rotation);
     const swayQ = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(sway * 0.6, 0, sway),
     );
     const itemQ = baseQ.clone().multiply(swayQ);
-    dummy.position.set(item.x + sway * 0.35, item.y - 0.03, item.z);
+    dummy.position.set(item.x + sway * 0.35, item.y - (item.type === 'concha' ? 0.01 : 0.03), item.z);
     dummy.quaternion.copy(itemQ);
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
@@ -1237,18 +1244,53 @@ export class ResourceSystem {
         this.placed = data.placed
           .filter((pl) => pl && PLACED_KINDS.includes(pl.kind)
             && Number.isFinite(pl.x) && Number.isFinite(pl.z))
-          .map((pl) => ({
-            kind: pl.kind,
-            x: pl.x,
-            y: Number.isFinite(pl.y) ? pl.y : terrainHeight(pl.x, pl.z),
-            z: pl.z,
-            rot: Number.isFinite(pl.rot) ? pl.rot : 0,
-            until: typeof pl.until === 'number' && Number.isFinite(pl.until) ? pl.until : undefined,
-            expired: pl.expired === true,
-            integrity: typeof pl.integrity === 'number' && Number.isFinite(pl.integrity)
-              ? pl.integrity
-              : pl.kind === 'abrigo_reforcado' ? 2 : 1,
-          }));
+          .map((pl, index) => {
+            // Layout novo: colocável é preservado, mas reassentado
+            // na altura nova; se o ponto antigo caiu na água ou em
+            // encosta inadequada, reloca para o ponto válido mais
+            // próximo em espiral determinística.
+            let x = pl.x;
+            let z = pl.z;
+            if (!sameLayout) {
+              const valid = (vx: number, vz: number): boolean => {
+                const coast = coastMetrics(vx, vz);
+                return coast.inland > 1 && terrainHeight(vx, vz) > 0.25
+                  && terrainSlope(vx, vz) < 0.45;
+              };
+              if (!valid(x, z)) {
+                let found = false;
+                for (let ring = 2; ring <= 20 && !found; ring += 2) {
+                  for (let step = 0; step < 16; step++) {
+                    const angle = (step / 16) * Math.PI * 2 + index * 0.7;
+                    const vx = pl.x + Math.cos(angle) * ring;
+                    const vz = pl.z + Math.sin(angle) * ring;
+                    if (valid(vx, vz)) {
+                      x = vx;
+                      z = vz;
+                      found = true;
+                      break;
+                    }
+                  }
+                }
+                if (!found) {
+                  x = CONFIG.player.spawn.x + 3 + index * 2;
+                  z = CONFIG.player.spawn.z - 4;
+                }
+              }
+            }
+            return {
+              kind: pl.kind,
+              x,
+              y: sameLayout && Number.isFinite(pl.y) ? pl.y : terrainHeight(x, z),
+              z,
+              rot: Number.isFinite(pl.rot) ? pl.rot : 0,
+              until: typeof pl.until === 'number' && Number.isFinite(pl.until) ? pl.until : undefined,
+              expired: pl.expired === true,
+              integrity: typeof pl.integrity === 'number' && Number.isFinite(pl.integrity)
+                ? pl.integrity
+                : pl.kind === 'abrigo_reforcado' ? 2 : 1,
+            };
+          });
       }
       if (sameLayout && data.rocks) {
         for (const [key, value] of Object.entries(data.rocks)) {
@@ -1262,7 +1304,7 @@ export class ResourceSystem {
           }
         }
       }
-      this.wildlife.loadSave(data.layer4);
+      this.wildlife.loadSave(data.layer4, !sameLayout);
       if (sameLayout && data.trees) {
         for (const [key, value] of Object.entries(data.trees)) {
           const index = Number(key);

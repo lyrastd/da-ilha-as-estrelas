@@ -13,6 +13,24 @@ soterrados, abrir fosso-armadilha que prende bicho pequeno e aterrar de
 volta. Fome/sede, aparato de construções grandes, barco navegável e
 espaço entram nas próximas camadas, uma de cada vez, após validação.
 
+Na v4 da Camada 4, a ilha ganhou formato assimétrico (enseadas e
+pontas, raio da costa de ~62 a ~90 m), relevo mais suave com platôs
+e encostas variadas (inclinação média ~0,22 contra ~0,41 do cone
+antigo; topo ~13,6 m), faixa de areia larga em alguns trechos (até
+~16 m) e costa rochosa sem areia em outros, com matacões costeiros
+coletáveis pela regra de tamanho/ferramenta. Conchas coletáveis e
+animais terrestres assentam na orientação do solo; animais têm
+modelagem e movimento por espécie (pernas em ciclo de passada preso
+à distância percorrida, porco trotando ao fugir, caranguejo de lado,
+tartaruga lenta e pesada, gaivota batendo asa e planando, peixe
+ondulando) e o peixe ficou menor, nadando mais no fundo do raso e
+só em água com profundidade mínima — nunca sobre areia/terra. Save
+antigo migra de layout (versão 4) preservando inventário,
+construídos, livro, naufrágio/cabana e colocáveis reassentados;
+estado por índice/id de fontes, árvores e pedras volta inteiro,
+soterrados voltam inteiros e buracos/carcaças só ficam onde o
+terreno novo continua válido.
+
 ## Como rodar
 
 ```bash
@@ -304,15 +322,14 @@ cisalhamento/rajadas.
   clareiras (ruído de baixa frequência + altura/costa, determinístico).
   Fontes coletáveis acompanham com piso (clareira tem recurso, só
   espaçado); spawn/naufrágio/cabana/caverna com clareira legível.
-  O meio da ilha é platô de 19–22 m: tetos de altura antigos
-  zeravam o interior e a vegetação nascia num anel no perímetro
-  (observação do Thiago) — tetos corrigidos e fator de interior
-  puxando a distribuição para dentro, orla limpa como antes.
+  Também é dono da forma da costa assimétrica: raio e arenosidade
+  por ângulo (praia larga x costa rochosa sem areia), usados por
+  terreno, cor, densidade, recursos, exploração e habitats.
   Arbusto/fonte/mato não sobrepõe tronco (afastamento mínimo,
   folga acompanha o tamanho da árvore) e assenta na normal do
-  solo na encosta. Layout do mundo versão 3: save antigo descarta
+  solo na encosta. Layout do mundo versão 4: save antigo descarta
   só o estado de esgotamento por índice/id (posições mudaram) e
-  preserva o resto.
+  preserva o resto, reassentando colocáveis no relevo novo.
 - `src/icons.ts` — ícones desenhados da interface (SVG inline por
   item/ferramenta/símbolo). Nenhum emoji na interface: emoji novo
   (galho/pedra) nem glifo tinha em aparelho antigo.

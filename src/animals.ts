@@ -67,7 +67,7 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
   peixe: {
     label: 'Peixe', plural: 'Peixes', count: 16, hp: 1.5,
     walkSpeed: 1.2, fleeSpeed: 4.2, senseRadius: 4.5,
-    bodyRadius: 0.3, bodyHeight: 0, trappable: false,
+    bodyRadius: 0.22, bodyHeight: 0, trappable: false,
     yields: ['carne_crua', 'osso'],
   },
 };
@@ -127,11 +127,14 @@ export function habitatOk(
   slope: number,
 ): boolean {
   switch (species) {
-    case 'caranguejo': return height > -0.2 && height < 1.0;
-    case 'gaivota': return height > 0.15 && height < 2.8;
-    case 'tartaruga': return height > 0.1 && height < 1.8;
-    case 'porco': return height > 1.7 && height < 21 && slope < 0.75;
-    case 'peixe': return height < -0.55 && height > -2.6;
+    case 'caranguejo': return height > -0.2 && height < 1.0 && slope < 0.5;
+    case 'gaivota': return height > 0.15 && height < 2.8 && slope < 0.5;
+    case 'tartaruga': return height > 0.1 && height < 1.8 && slope < 0.45;
+    case 'porco': return height > 1.7 && height < 13.5 && slope < 0.58;
+    // Peixe só em água com profundidade mínima de verdade: fundo
+    // a pelo menos 0,85 m abaixo da superfície, nunca sobre
+    // areia/terra nem na lâmina da margem.
+    case 'peixe': return height < -0.85 && height > -3.0;
   }
 }
 
@@ -161,7 +164,7 @@ const SPAWN_ANCHORS: Record<Species, { dx: number; dz: number }[]> = {
  * habitats uma vez ao carregar — sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 2;
+export const ANIMAL_POPULATION_VERSION = 3;
 
 /**
  * Saúde da população: viva o bastante e com bicho por perto.
@@ -197,9 +200,11 @@ export function initialAnimalSpots(
   spawn: { x: number; z: number },
   heightAt: (x: number, z: number) => number,
   slopeAt: (x: number, z: number) => number,
+  extraOk?: (x: number, z: number) => boolean,
 ): { x: number; z: number }[] {
   const rng = makeRng(seed ^ (0x51ab + species.length * 31337));
-  const ok = (x: number, z: number) => habitatOk(species, heightAt(x, z), slopeAt(x, z));
+  const ok = (x: number, z: number) => habitatOk(species, heightAt(x, z), slopeAt(x, z))
+    && (extraOk ? extraOk(x, z) : true);
   const spots: { x: number; z: number }[] = [];
   const separated = (x: number, z: number, min: number) =>
     spots.every((s) => Math.hypot(s.x - x, s.z - z) >= min);
@@ -240,22 +245,22 @@ export function initialAnimalSpots(
       const widen = i > 140 ? 1.6 : 1;
       const angle = center + (rng() - 0.5) * (Math.PI * 2 / sectorCount) * widen;
       const radius = species === 'porco'
-        ? 14 + rng() * 48
-        : 46 + rng() * 56;
+        ? 14 + rng() * 52
+        : 46 + rng() * 60;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!ok(x, z)) continue;
       if (Math.hypot(x - spawn.x, z - spawn.z) < 12) continue;
       if (!separated(x, z, species === 'porco' ? 5 : 8)) continue;
       // Porco prefere mata baixa/média, não o topo do platô.
-      if (species === 'porco' && heightAt(x, z) > 14 && rng() < 0.75) continue;
+      if (species === 'porco' && heightAt(x, z) > 10.5 && rng() < 0.75) continue;
       placed = { x, z };
     }
     if (!placed) {
       // Último recurso: qualquer habitat da ilha.
       for (let i = 0; i < 400 && !placed; i++) {
         const angle = rng() * Math.PI * 2;
-        const radius = species === 'porco' ? rng() * 62 : 42 + rng() * 58;
+        const radius = species === 'porco' ? rng() * 68 : 42 + rng() * 64;
         const x = Math.cos(angle) * radius;
         const z = Math.sin(angle) * radius;
         if (ok(x, z) && separated(x, z, 4)) placed = { x, z };
@@ -333,7 +338,7 @@ export function holeDepression(
  */
 export function diggableSoil(height: number, slope: number): boolean {
   if (height < -0.25) return false; // debaixo d'água não cava
-  if (slope > 0.62) return false; // encosta de pedra
+  if (slope > 0.5) return false; // encosta de pedra
   return true;
 }
 
@@ -367,7 +372,7 @@ export function buriedSpots(
   let guard = 0;
   while (spots.length < count && guard++ < 4000) {
     const angle = rng() * Math.PI * 2;
-    const radius = 18 + rng() * 58;
+    const radius = 18 + rng() * 70;
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const h = heightAt(x, z);
