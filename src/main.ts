@@ -35,7 +35,8 @@ scene.fog = new THREE.Fog(0xcfe0ea, CONFIG.render.fogNear, CONFIG.render.fogFar)
 
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 1400);
 
-scene.add(buildTerrain());
+const terrain = buildTerrain();
+scene.add(terrain);
 // Clareiras legíveis: spawn e os três pontos de exploração nascem
 // livres de mata fechada, com a borda voltando suave (density.ts).
 const spots = explorationSpots();
@@ -50,6 +51,7 @@ const sky = buildSky();
 scene.add(sky.group);
 
 const resources = new ResourceSystem(vegetation, camera);
+resources.attachTerrain(terrain);
 scene.add(camera); // ferramenta na mão presa à câmera
 scene.add(resources.group);
 
@@ -60,6 +62,7 @@ const player = new Player(
   (x, z, feetY) => resources.platformHeightAt(x, z, feetY),
   () => resources.dynamicColliders(),
   (x, z, feetY) => resources.brushSlowFactorAt(x, z, feetY),
+  (x, z) => resources.groundHeightAt(x, z),
 );
 
 // A dica de controles some depois da primeira interação (ou sozinha).

@@ -78,7 +78,13 @@ export type ItemId =
   | 'abrigo_reforcado'
   | 'tecido'
   | 'mesa'
-  | 'concha_agua';
+  | 'concha_agua'
+  // Camada 4: caça (recurso de comida antes da fome).
+  | 'carne_crua'
+  | 'carne_assada'
+  | 'couro'
+  | 'osso'
+  | 'pena';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -86,6 +92,7 @@ export const ITEM_IDS: ItemId[] = [
   'madeira', 'tabua', 'metal', 'corda', 'corda_grossa',
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado',
   'tecido', 'mesa', 'concha_agua',
+  'carne_crua', 'carne_assada', 'couro', 'osso', 'pena',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -110,6 +117,11 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   tecido: { label: 'Tecido', plural: 'Tecidos' },
   mesa: { label: 'Mesa de trabalho', plural: 'Mesas de trabalho' },
   concha_agua: { label: 'Concha com água', plural: 'Conchas com água' },
+  carne_crua: { label: 'Carne crua', plural: 'Carnes cruas' },
+  carne_assada: { label: 'Carne assada', plural: 'Carnes assadas' },
+  couro: { label: 'Couro', plural: 'Couros' },
+  osso: { label: 'Osso', plural: 'Ossos' },
+  pena: { label: 'Pena', plural: 'Penas' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -140,6 +152,13 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   tecido: ['amarra', 'estrutura'],
   mesa: [],
   concha_agua: [],
+  carne_crua: ['comida'],
+  carne_assada: ['comida'],
+  couro: ['estrutura'],
+  // Osso guardado como recurso (ponta/amuleto é camada futura,
+  // sem receita inventada agora).
+  osso: ['fio', 'impacto'],
+  pena: [],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -158,6 +177,8 @@ const MATERIAL_QUALITY: Partial<Record<ItemId, number>> = {
   corda_grossa: 2,
   tabua: 1,
   tecido: 1,
+  osso: 1,
+  couro: 1,
 };
 
 export type ToolKind =
@@ -165,7 +186,8 @@ export type ToolKind =
   | 'adaga' | 'faca' | 'faca_pedra' | 'espada'
   | 'lanca' | 'lanca_longa'
   | 'picareta' | 'picareta_reforcada'
-  | 'martelo' | 'martelo_pedra';
+  | 'martelo' | 'martelo_pedra'
+  | 'pa';
 
 export const TOOL_META: Record<ToolKind, { label: string }> = {
   machado: { label: 'Machado de pedra' },
@@ -180,6 +202,7 @@ export const TOOL_META: Record<ToolKind, { label: string }> = {
   picareta_reforcada: { label: 'Picareta reforçada' },
   martelo: { label: 'Martelo' },
   martelo_pedra: { label: 'Martelo de pedra maciça' },
+  pa: { label: 'Pá' },
 };
 
 /** Teto de unidades por tipo no painel de construção. */
@@ -260,6 +283,7 @@ export function emptyInventory(): Inventory {
     madeira: 0, tabua: 0, metal: 0, corda: 0, corda_grossa: 0,
     fogueira: 0, fogueira_grande: 0, abrigo: 0, abrigo_reforcado: 0,
     tecido: 0, mesa: 0, concha_agua: 0,
+    carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0,
   };
 }
 
@@ -596,6 +620,17 @@ export const RECIPES: RecipeDef[] = [
       { role: 'amarra', materials: AMARRA, qty: 2, origin: 'amarra', minTier: 1 },
     ],
   },
+  // --- Pá (Camada 4): lâmina larga + cabo longo + amarra ---
+  {
+    key: 'pa', tool: 'pa', allowSurplus: true, aid: 'corte',
+    recipe: '1× pedra/madeira/tábua larga + 2× galho + 2× fibra',
+    slots: [
+      { role: 'cabeca', materials: ['pedra', 'madeira', 'tabua', 'metal'], qty: 1, origin: 'lâmina larga' },
+      { role: 'cabo', materials: CABO, qty: 2, origin: 'cabo longo' },
+      // Amarra dupla: lâmina larga solta na terra arrebenta fibra simples.
+      { role: 'amarra', materials: AMARRA, qty: 2, origin: 'amarra dupla' },
+    ],
+  },
 ];
 
 /** Receita legível de uma construção (livro/diário), com quantidades. */
@@ -921,6 +956,7 @@ const TOOL_BASE_POWER: Record<ToolKind, number> = {
   lanca: 1.1, lanca_longa: 1.35,
   picareta: 1.4, picareta_reforcada: 2.1,
   martelo: 1.3, martelo_pedra: 2.0,
+  pa: 0.9,
 };
 
 /** Peso de cada componente no bônus de eficiência do reforço. */
@@ -960,7 +996,7 @@ export function toolSwingFactor(kind: ToolKind): number {
     case 'martelo_pedra': return 0.68;
     case 'picareta_reforcada': return 0.82;
     case 'lanca_longa': return 0.8;
-    case 'machado': case 'martelo': case 'picareta': return 0.92;
+    case 'machado': case 'martelo': case 'picareta': case 'pa': return 0.92;
     default: return 1;
   }
 }
@@ -972,6 +1008,7 @@ export function toolSwingCooldown(kind: ToolKind): number {
     case 'martelo_pedra': return 0.62;
     case 'lanca_longa': return 0.52;
     case 'picareta_reforcada': return 0.45;
+    case 'pa': return 0.3;
     default: return 0;
   }
 }
@@ -981,6 +1018,7 @@ export function toolReachBonus(kind: ToolKind | null | undefined): number {
   if (kind === 'lanca_longa') return 1.4;
   if (kind === 'lanca') return 0.5;
   if (kind === 'espada') return 0.3;
+  if (kind === 'pa') return 0.2;
   return 0;
 }
 
@@ -1336,6 +1374,8 @@ export const BOOK_RECIPES = [
   'corda', 'machado', 'fogueira',
   // Variações básicas ganham página no livro.
   'faca_pedra', 'corda_grossa', 'fogueira_grande',
+  // Camada 4: caça e pá ganham página própria.
+  'caca', 'pa',
 ] as const;
 /**
  * Cada página solta traz a construção dela E uma variação. As
@@ -1420,6 +1460,14 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   lanca_longa: {
     title: 'Lança longa',
     body: 'Descoberta por experimento: haste de quatro galhos emendados com ponta amarrada. Alcança bem mais longe que a lança comum, de três.',
+  },
+  caca: {
+    title: 'Caça',
+    body: 'A ilha tem bicho: caranguejo na costa, gaivota e tartaruga na praia, porco do mato na mata e peixe no raso. Chegue devagar — correndo, espanta de longe. Lança e espada caçam melhor; adaga serve; machado é lento e desajeitado para isso. Morto o bicho, tire as partes uma a uma: carne, couro, osso e pena. Carne crua na fogueira acesa vira carne assada. Fosso fundo aberto com a pá segura bicho pequeno que cair dentro.',
+  },
+  pa: {
+    title: 'Pá',
+    body: 'Uma pedra larga, madeira ou tábua de lâmina, dois galhos de cabo longo e duas fibras amarrando — amarra simples arrebenta na terra. Talhe com faca, adaga ou machado, ou numa mesa. Cave areia e terra macia, um palmo de cada vez, até o fosso ficar fundo; o mesmo gesto aterra de volta. Quem viveu aqui enterrou coisas — nem tudo está à vista.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',

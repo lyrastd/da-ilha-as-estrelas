@@ -1,13 +1,17 @@
-# Da Ilha às Estrelas — Camada 3
+# Da Ilha às Estrelas — Camada 4
 
 Ilha procedural determinística (seed fixa) em primeira pessoa, com oceano,
 céu de fim de tarde, vegetação instanciada, nado, coleta de recursos e —
 na Camada 3 — construção de itens compatíveis por experimento livre,
 ferramentas com componentes reaproveitáveis, fogueira/abrigo/mesa de
 trabalho colocáveis e pontos de exploração com livro de receitas
-escondido. O naufrágio é escalável e desmontável por componente. Fome, animais,
-combate, construção livre, barco navegável e espaço entram nas próximas
-camadas, uma de cada vez, após validação.
+escondido. O naufrágio é escalável e desmontável por componente. Na
+Camada 4 entram animais caçáveis (caranguejo, gaivota, tartaruga, porco
+do mato e peixe), carcaça coletável por partes, carne que assa na
+fogueira e a pá: cavar areia/terra macia em grade, desenterrar itens
+soterrados, abrir fosso-armadilha que prende bicho pequeno e aterrar de
+volta. Fome/sede, aparato de construções grandes, barco navegável e
+espaço entram nas próximas camadas, uma de cada vez, após validação.
 
 ## Como rodar
 

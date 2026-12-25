@@ -161,6 +161,15 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
       [-30, 10, 5], [-74, 40, -2, 39],
     ),
   },
+  // Pá (Camada 4): pose completada no padrão do martelo dele —
+  // cavar é golpe para baixo com o cotovelo esticando.
+  pa: {
+    inicial: inicialPadrao(),
+    final: encaixe(
+      [-0.018, 0.09, 0.03], [81.5, -68.5, 4], 1.65,
+      [-8, 34, 14], [-62, 13, 16, 29],
+    ),
+  },
 };
 /**
  * Concha segurada: valores EXATOS ajustados pelo Thiago no

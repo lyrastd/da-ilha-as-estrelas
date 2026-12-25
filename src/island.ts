@@ -137,6 +137,40 @@ export function buildTerrain(): THREE.Mesh {
   return mesh;
 }
 
+/**
+ * Deforma a malha do terreno pelos buracos cavados (Camada 4):
+ * cada vértice desce a depressão da grade de escavação e a cor
+ * escurece para terra mexida. Só roda ao cavar/aterrar/carregar —
+ * a altura analítica continua a fonte, a depressão entra por cima
+ * e o apoio do jogador/animais lê a mesma função.
+ */
+export function deformTerrain(
+  mesh: THREE.Mesh,
+  depressionAt: (x: number, z: number) => number,
+): void {
+  const geo = mesh.geometry as THREE.BufferGeometry;
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = geo.attributes.color as THREE.BufferAttribute;
+  const base = (mesh.userData.baseColors as Float32Array | undefined)
+    ?? (colors.array as Float32Array).slice();
+  mesh.userData.baseColors = base;
+  const soil = new THREE.Color(0x6e5233);
+  const tmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const depth = depressionAt(x, z);
+    pos.setY(i, terrainHeight(x, z) - depth);
+    tmp.setRGB(base[i * 3], base[i * 3 + 1], base[i * 3 + 2]);
+    if (depth > 0.015) tmp.lerp(soil, Math.min(0.94, 0.55 + depth * 0.55));
+    colors.setXYZ(i, tmp.r, tmp.g, tmp.b);
+  }
+  pos.needsUpdate = true;
+  colors.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+}
+
 /** Colisor circular no plano XZ (troncos e pedras grandes). */
 export interface CircleCollider {
   x: number;
@@ -929,6 +963,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
 }
 
 /** Altura do chão para colisão, já limitada ao fundo do mar. */
-export function groundHeight(x: number, z: number): number {
-  return clamp(terrainHeight(x, z), -5, 60);
+export function groundHeight(
+  x: number,
+  z: number,
+  depressionAt?: (x: number, z: number) => number,
+): number {
+  const depth = depressionAt ? depressionAt(x, z) : 0;
+  return clamp(terrainHeight(x, z) - depth, -5, 60);
 }

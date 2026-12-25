@@ -29,6 +29,7 @@ import {
   type ItemId, type LoosePart, type ToolKind,
 } from './items';
 import { lerp, makeRng } from './noise';
+import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
 
 /**
  * Camada 2: coleta de recursos + inventário base.
@@ -174,6 +175,8 @@ interface SaveData {
   trees?: Record<string, { hits: number; felledUntil: number }>;
   /** Pedras do cenário já coletadas: resto e renascimento por índice. */
   rocks?: Record<string, { remaining: number; respawnAt: number }>;
+  /** Camada 4: buracos, soterrados pegos e carcaças. */
+  layer4?: Layer4Save;
 }
 
 const dummy = new THREE.Object3D();
@@ -454,6 +457,11 @@ export class ResourceSystem {
   private aimedExtra: Interactable | null = null;
   private aimedTree: number | null = null;
   private aimedRock: number | null = null;
+  /** Alvo da Camada 4: carcaça, soterrado revelado ou aterrar. */
+  private aimedLayer4: AimedLayer4 | null = null;
+  /** Fogueira acesa mirada com carne crua na mochila (assar). */
+  private aimedFire: PlacedStructure | null = null;
+  private wildlife: Wildlife;
   private ring: THREE.Mesh;
   private ringPhase = 0;
 
@@ -562,6 +570,20 @@ export class ResourceSystem {
         factor: brushSpec[i.type]!.factor,
       }));
     this.buildMeshes();
+    // Camada 4: animais, carcaças, buracos e soterrados. Os
+    // callbacks ligam o sistema ao inventário/HUD/save daqui.
+    this.wildlife = new Wildlife({
+      gainItem: (id) => this.gainItem(id, 1),
+      popup: (text, icon) => this.showTextPopup(text, icon),
+      discover: (key) => {
+        if (!this.discoveries.has(key)) {
+          this.discoveries.add(key);
+          this.updateObjective();
+        }
+      },
+      save: () => this.save(),
+    });
+    this.group.add(this.wildlife.group);
     this.loadSave();
     for (const item of this.items) this.refreshInstance(item);
     this.exploration.refresh();
@@ -659,6 +681,16 @@ export class ResourceSystem {
       this.openBook(spot);
       this.save();
     };
+  }
+
+  /** Liga a malha do terreno (buracos deformam a malha). */
+  attachTerrain(mesh: THREE.Mesh): void {
+    this.wildlife.attachTerrain(mesh);
+  }
+
+  /** Chão com buracos: apoio do jogador lê a mesma depressão. */
+  groundHeightAt(x: number, z: number): number {
+    return this.wildlife.groundHeightAt(x, z);
   }
 
   /** Plataformas: naufrágio, cabana (piso/degraus/mesa/telhado), mesas e pedras. */
@@ -1226,6 +1258,7 @@ export class ResourceSystem {
           }
         }
       }
+      this.wildlife.loadSave(data.layer4);
       if (sameLayout && data.trees) {
         for (const [key, value] of Object.entries(data.trees)) {
           const index = Number(key);
@@ -1285,6 +1318,7 @@ export class ResourceSystem {
         placed: [...this.placed],
         trees,
         rocks,
+        layer4: this.wildlife.saveData(),
       };
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
     } catch {
@@ -1660,7 +1694,8 @@ export class ResourceSystem {
       el.className = 'diary-entry';
       const discovered = this.discoveries.has(key);
       el.innerHTML = `${iconSvg(key, 26)}<span></span>`;
-      el.lastElementChild!.textContent = `${RECIPE_TEXT[key].title} — ${recipeLine(key)}${discovered ? ' · descoberto por você' : ' · lido no livro/página'}`;
+      const line = recipeLine(key);
+      el.lastElementChild!.textContent = `${RECIPE_TEXT[key].title}${line ? ` — ${line}` : ''}${discovered ? ' · descoberto por você' : ' · lido no livro/página'}`;
       list.appendChild(el);
     }
   }
@@ -1690,8 +1725,14 @@ export class ResourceSystem {
       text = 'Explore a ilha: há sinais de alguém que veio antes';
     } else if (!this.exploration.state.bookTaken) {
       text = 'Alguém viveu aqui… procure o livro dessa pessoa';
+    } else if (!this.discoveries.has('caca')) {
+      text = 'A ilha tem bicho: chegue devagar e cace (lança e espada servem melhor)';
+    } else if (!this.discoveries.has('pa')) {
+      text = 'Experimente construir uma pá e cavar areia e terra macia';
+    } else if (this.inventory.carne_crua > 0) {
+      text = 'Asse a carne crua numa fogueira acesa';
     } else {
-      text = 'Você tem o livro. Continue explorando e construindo';
+      text = 'Cace, cave e continue explorando a ilha';
     }
     this.objectiveEl.textContent = text;
   }
@@ -1844,6 +1885,7 @@ export class ResourceSystem {
     } catch {
       // ignore
     }
+    this.wildlife.reset();
     this.setAimed(null);
     this.setAimedExtra(null);
     this.refreshCounts();
@@ -1887,13 +1929,18 @@ export class ResourceSystem {
   private refreshPrompt(): void {
     const touch = document.body.classList.contains('touch');
     let label: string | null = null;
-    if (this.aimed) label = `Coletar ${META[this.aimed.type].label.toLowerCase()}`;
+    if (this.aimedLayer4) label = this.aimedLayer4.label;
+    else if (this.aimed) label = `Coletar ${META[this.aimed.type].label.toLowerCase()}`;
     else if (this.aimedExtra) {
       label = this.aimedExtra.labelFor
         ? this.aimedExtra.labelFor(this.equipped()?.kind ?? null)
         : this.aimedExtra.label;
     } else if (this.aimedRock !== null) label = this.rockRequirement(this.aimedRock).hint;
     else if (this.aimedTree !== null) label = 'Cortar árvore';
+    else if (this.aimedFire) label = 'Assar carne na fogueira';
+    else if (this.equipped()?.kind === 'pa') {
+      label = this.wildlife.digLabel(this.lastPlayerPos, this.lastCamDir);
+    }
     else if (this.waterAction === 'encher') label = 'Encher a concha de água';
     else if (this.waterAction === 'beber') label = 'Beber a água da concha';
     if (this.promptEl) {
@@ -1917,8 +1964,14 @@ export class ResourceSystem {
       const rockCls = this.aimedRock !== null
         ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
         : null;
-      this.collectBtn.textContent = this.aimedTree !== null
-        ? 'CORTAR'
+      this.collectBtn.textContent = this.aimedLayer4
+        ? 'PEGAR'
+        : this.aimedFire
+          ? 'ASSAR'
+          : this.equipped()?.kind === 'pa' && !this.aimed && !this.aimedExtra
+            ? 'CAVAR'
+            : this.aimedTree !== null
+              ? 'CORTAR'
         : rockCls && rockCls !== 'pequena'
           ? 'QUEBRAR'
           : this.waterAction
@@ -2038,12 +2091,31 @@ export class ResourceSystem {
 
   /** E / botão COLETAR: recurso, exploração, pedra, árvore ou água. */
   private interact(): void {
-    if (this.aimed) this.collectAimed();
+    if (this.aimedLayer4) {
+      const action = this.aimedLayer4.action;
+      this.aimedLayer4 = null;
+      action();
+      this.refreshPrompt();
+    }
+    else if (this.aimed) this.collectAimed();
     else if (this.aimedExtra) this.aimedExtra.action();
     else if (this.aimedRock !== null) this.collectRock(this.aimedRock);
     else if (this.aimedTree !== null) this.useTool();
+    else if (this.aimedFire) this.roastMeat();
+    else if (this.equipped()?.kind === 'pa') this.useTool();
     else if (this.waterAction === 'encher') this.fillShellWater();
     else if (this.waterAction === 'beber') this.drinkShellWater();
+  }
+
+  /** Assar carne crua na fogueira acesa mirada (sem fome ainda). */
+  private roastMeat(): void {
+    if (!this.aimedFire || this.inventory.carne_crua <= 0) return;
+    this.inventory.carne_crua--;
+    this.discoveries.add('carne_assada');
+    this.gainItem('carne_assada', 1);
+    this.refreshCounts('carne_crua');
+    this.refreshPanel();
+    this.refreshPrompt();
   }
 
   private collectAimed(): void {
@@ -2276,8 +2348,20 @@ export class ResourceSystem {
     if (nowMs < this.nextSwingAt) return;
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
     this.swingT = 0;
-    if (this.aimedRock !== null) {
+    if (tool.kind === 'pa' && this.aimedRock === null && !this.aimedExtra) {
+      const result = this.wildlife.dig(this.lastPlayerPos, this.lastCamDir);
+      this.showTextPopup(result.message, 'pa');
+      if (result.ok) this.wearTool(tool, 0.03);
+    } else if (this.aimedRock !== null) {
       this.collectRock(this.aimedRock);
+    } else if (this.wildlife.tryHit(
+      tool.kind,
+      toolIntegrity(tool),
+      this.lastPlayerPos,
+      this.lastCamDir,
+      CONFIG.resources.interactRadius + toolReachBonus(tool.kind),
+    )) {
+      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : 0.025);
     } else if (this.aimedExtra
       && (this.aimedExtra.id.startsWith('naufragio-') || this.aimedExtra.id.startsWith('cabana-'))) {
       this.aimedExtra.action();
@@ -2324,7 +2408,7 @@ export class ResourceSystem {
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
     const x = this.lastPlayerPos.x + dir.x * 2.3;
     const z = this.lastPlayerPos.z + dir.z * 2.3;
-    const y = terrainHeight(x, z);
+    const y = this.groundHeightAt(x, z);
     if (y < 0.15) {
       this.fusionMsg = CONSTRUCTION_FAIL_MESSAGE;
       this.refreshFusionUi();
@@ -2545,14 +2629,40 @@ export class ResourceSystem {
     }
 
     const chosen = best as Candidate | null;
-    this.setAimed(chosen?.kind === 'resource' ? chosen.item : null);
+    // Camada 4: animais se movem sempre; carcaça/soterrado/aterrar
+    // entram na mira junto com o resto.
+    this.wildlife.update(dt, playerPos, tmpDir, this.lastSpeed);
+    const layer4 = this.wildlife.aimed(
+      playerPos, tmpDir, reach, this.equipped()?.kind === 'pa',
+    );
+    if (layer4?.label !== this.aimedLayer4?.label) {
+      this.aimedLayer4 = layer4;
+    } else if (layer4) {
+      this.aimedLayer4 = layer4;
+    }
+    // Fogueira acesa mirada com carne crua: assar.
+    this.aimedFire = null;
+    if (this.inventory.carne_crua > 0) {
+      for (const pl of this.placed) {
+        if (pl.kind !== 'fogueira' && pl.kind !== 'fogueira_grande') continue;
+        if (pl.expired || (pl.until !== undefined && Date.now() >= pl.until)) continue;
+        tmpVec.set(pl.x, pl.y + 0.5, pl.z).sub(playerPos);
+        const dist = tmpVec.length();
+        if (dist > reach + 0.4) continue;
+        if (tmpVec.normalize().dot(tmpDir) > 0.82 || dist < 1.2) {
+          this.aimedFire = pl;
+          break;
+        }
+      }
+    }
+    this.setAimed(chosen?.kind === 'resource' && !this.aimedLayer4 ? chosen.item : null);
     this.setAimedExtra(chosen?.kind === 'extra' ? chosen.extra : null);
     this.setAimedTree(chosen?.kind === 'tree' ? chosen.index : null);
     this.setAimedRock(chosen?.kind === 'rock' ? chosen.index : null);
 
     // Concha-recipiente: na água (vadear/nadar), encher; com água e
     // sem concha vazia, beber. Prompt só sem alvo mirado.
-    const inWater = terrainHeight(playerPos.x, playerPos.z) < -0.05;
+    const inWater = this.groundHeightAt(playerPos.x, playerPos.z) < -0.05;
     const nextWater = inWater && this.inventory.concha > 0
       ? 'encher'
       : inWater && this.inventory.concha_agua > 0

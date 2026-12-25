@@ -424,6 +424,21 @@ const DIAGRAMS: Record<string, { ingredients: SketchItem[]; result: SketchItem }
     ],
     result: { icon: 'abrigo', label: 'abrigo reforçado' },
   },
+  pa: {
+    ingredients: [
+      { icon: 'pedra', label: '1× pedra larga' },
+      { icon: 'galho', label: '2× galho' },
+      { icon: 'fibra', label: '2× fibra' },
+    ],
+    result: { icon: 'pa', label: 'pá' },
+  },
+  caca: {
+    ingredients: [
+      { icon: 'lanca', label: 'chegar devagar' },
+      { icon: 'fogueira', label: 'fogueira acesa' },
+    ],
+    result: { icon: 'carne', label: 'carne assada' },
+  },
 };
 
 /** Ícones desenhados à mão (SVG inline, sem imagem externa). */
@@ -462,6 +477,10 @@ const SKETCH_PATHS: Record<string, string> = {
     '<path d="M8 48 C20 30 30 38 40 22 C46 13 52 12 56 14" fill="none"/><path d="M8 56 C22 44 34 50 56 34" fill="none" stroke-dasharray="3 4"/><path d="M42 40 l10 10 M52 40 L42 50" fill="none" stroke="#7a2e22"/><circle cx="16" cy="18" r="5" fill="none"/>',
   cabana:
     '<path d="M8 30 L32 12 L56 30" fill="none" stroke-width="4"/><path d="M14 28 L14 54 M50 28 L50 54 M14 40 L50 40 M14 54 L50 54" fill="none"/><path d="M27 54 L27 38 L37 38 L37 54" fill="none"/>',
+  pa:
+    '<path d="M28 58 L38 26" fill="none" stroke-width="5"/><path d="M30 8 L50 8 L52 26 C52 36 30 36 30 26 Z" fill="rgba(120,120,125,.45)"/>',
+  carne:
+    '<path d="M14 38 C10 24 24 10 38 13 C52 16 57 30 50 42 C43 54 26 57 18 49 Z" fill="rgba(201,87,74,.45)"/><circle cx="18" cy="50" r="5" fill="none"/>',
   pegadas:
     '<ellipse cx="22" cy="20" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><ellipse cx="42" cy="38" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><circle cx="16" cy="9" r="2.4"/><circle cx="22" cy="7" r="2.4"/><circle cx="28" cy="9" r="2.4"/><circle cx="36" cy="27" r="2.4"/><circle cx="42" cy="25" r="2.4"/><circle cx="48" cy="27" r="2.4"/>',
 };

@@ -63,14 +63,20 @@ export class Player {
     private dynamicColliders: (() => CircleCollider[]) | null = null,
     /** Resistência de arbusto/tufo: fator de velocidade em (x,z,pés). */
     private brushSlowFactorAt: ((x: number, z: number, feetY: number) => number) | null = null,
+    /** Chão com buracos cavados (Camada 4); sem ele, terreno puro. */
+    private groundHeightAt: ((x: number, z: number) => number) | null = null,
   ) {
     const { spawn, eyeHeight } = CONFIG.player;
-    this.position.set(spawn.x, groundHeight(spawn.x, spawn.z) + eyeHeight, spawn.z);
+    this.position.set(spawn.x, this.groundAt(spawn.x, spawn.z) + eyeHeight, spawn.z);
     this.yaw = 0; // câmera olha para -Z por padrão: da praia sul para a ilha
     this.bindKeyboard();
     this.bindMouse();
     this.bindTouch();
     this.applyCamera();
+  }
+
+  private groundAt(x: number, z: number): number {
+    return this.groundHeightAt ? this.groundHeightAt(x, z) : groundHeight(x, z);
   }
 
   private markInteracted(): void {
@@ -296,7 +302,7 @@ export class Player {
 
   update(dt: number): void {
     const cfg = CONFIG.player;
-    const ground = groundHeight(this.position.x, this.position.z);
+    const ground = this.groundAt(this.position.x, this.position.z);
     const depth = -ground; // nível do mar = 0
 
     // Transições de modo. Entrar no nado exige água funda e olho já baixo
@@ -372,7 +378,7 @@ export class Player {
 
     this.resolveCollisions();
 
-    const newGround = groundHeight(this.position.x, this.position.z);
+    const newGround = this.groundAt(this.position.x, this.position.z);
     // Apoio: terreno ou plataforma (convés/rampa/mesa) alcançável.
     const feetY = this.position.y - cfg.eyeHeight;
     const platform = this.platformHeightAt?.(this.position.x, this.position.z, feetY) ?? null;

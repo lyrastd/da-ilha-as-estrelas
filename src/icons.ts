@@ -54,6 +54,26 @@ const PATHS: Record<string, string> = {
     '<path d="M6 55 L32 9 L58 55" stroke="#6e4c28" stroke-width="6" fill="none"/><path d="M17 55 L32 26 L47 55 Z" fill="#4c7a38"/><path d="M12 38 L52 38 M16 47 L48 47" stroke="#5d8a3d" stroke-width="4.4"/><path d="M32 9 L32 55" stroke="#6e4c28" stroke-width="3.4"/>',
   mesa:
     '<path d="M6 22 L58 22 L54 30 L10 30 Z" fill="#b0824e"/><path d="M14 30 L12 55 M50 30 L52 55" stroke="#8a6238" stroke-width="6"/><path d="M12 44 L52 44" stroke="#8a6238" stroke-width="4"/>',
+  carne_crua:
+    '<path d="M14 38 C10 24 24 10 38 13 C52 16 57 30 50 42 C43 54 26 57 18 49 Z" fill="#c9574a"/><path d="M22 30 C27 22 38 20 44 26" stroke="#e88a7a" stroke-width="4" fill="none"/><circle cx="20" cy="48" r="5" fill="#f2e4c8"/><circle cx="14" cy="54" r="4" fill="#f2e4c8"/>',
+  carne_assada:
+    '<path d="M14 38 C10 24 24 10 38 13 C52 16 57 30 50 42 C43 54 26 57 18 49 Z" fill="#9a5a30"/><path d="M20 28 l10 8 M32 20 l10 8 M24 42 l10 -6" stroke="#6e3d1e" stroke-width="3.4"/><circle cx="20" cy="48" r="5" fill="#f2e4c8"/><circle cx="14" cy="54" r="4" fill="#f2e4c8"/>',
+  couro:
+    '<path d="M18 10 L46 10 L54 24 L48 54 L34 47 L20 54 L10 26 Z" fill="#b0824e"/><path d="M18 10 L24 24 M46 10 L40 24 M20 54 L26 40 M48 54 L42 40" stroke="#8a6238" stroke-width="2.6" fill="none"/><ellipse cx="32" cy="32" rx="9" ry="12" fill="#c49a68"/>',
+  osso:
+    '<path d="M20 44 L44 20" stroke="#f2e4c8" stroke-width="9"/><circle cx="17" cy="41" r="7" fill="#f2e4c8"/><circle cx="23" cy="50" r="7" fill="#efe0c0"/><circle cx="41" cy="14" r="7" fill="#f2e4c8"/><circle cx="50" cy="21" r="7" fill="#efe0c0"/>',
+  pena:
+    '<path d="M46 6 C30 12 18 28 16 50 L12 58 L20 54 C40 50 52 30 46 6 Z" fill="#eef2f4"/><path d="M44 10 C34 24 24 40 16 54" stroke="#aab8c0" stroke-width="3" fill="none"/><path d="M36 22 l10 -2 M29 34 l11 -1 M23 45 l10 0" stroke="#c8d4da" stroke-width="2.6"/>',
+  caranguejo:
+    '<ellipse cx="32" cy="36" rx="15" ry="10" fill="#d95f3d"/><circle cx="26" cy="26" r="3" fill="#8a3420"/><circle cx="38" cy="26" r="3" fill="#8a3420"/><circle cx="12" cy="24" r="8" fill="#e87a4e"/><circle cx="52" cy="24" r="8" fill="#e87a4e"/><path d="M18 44 L8 52 M22 47 L14 57 M46 44 L56 52 M42 47 L50 57" stroke="#c24e30" stroke-width="4"/>',
+  gaivota:
+    '<path d="M8 34 C20 18 30 24 32 32 C34 24 44 18 56 34 C46 30 38 32 34 40 L30 40 C26 32 18 30 8 34 Z" fill="#eef2f4"/><circle cx="32" cy="38" r="6" fill="#f7fafc"/><path d="M37 38 L48 41 L37 44 Z" fill="#e8a33d"/><circle cx="34" cy="36" r="1.8" fill="#33414a"/>',
+  tartaruga:
+    '<ellipse cx="32" cy="36" rx="19" ry="13" fill="#5d8a4a"/><path d="M20 28 L32 22 L44 28 L40 42 L24 42 Z" fill="#7fae5e"/><circle cx="54" cy="32" r="6" fill="#8ab86a"/><path d="M18 48 L12 56 M44 48 L50 56" stroke="#6a9a52" stroke-width="6"/>',
+  porco:
+    '<ellipse cx="30" cy="34" rx="19" ry="13" fill="#7a5a44"/><circle cx="49" cy="30" r="9" fill="#8a6a50"/><ellipse cx="56" cy="33" rx="4" ry="5" fill="#c49a8a"/><path d="M44 22 L40 13 L50 17 Z" fill="#6e4c36"/><path d="M18 46 L17 57 M38 46 L39 57" stroke="#6e4c36" stroke-width="6"/><circle cx="51" cy="28" r="1.8" fill="#2e2018"/>',
+  peixe:
+    '<path d="M8 32 C20 16 40 14 52 32 C40 50 20 48 8 32 Z" fill="#5aa7c9"/><path d="M10 32 L2 20 L4 44 Z" fill="#3d84a8"/><path d="M30 20 C34 28 34 36 30 44" stroke="#8fc6de" stroke-width="3.4" fill="none"/><circle cx="44" cy="28" r="2.6" fill="#17384a"/>',
 
   // --- Ferramentas -----------------------------------------------------
   machado:
@@ -80,6 +100,8 @@ const PATHS: Record<string, string> = {
     '<path d="M22 59 L37 27" stroke="#7a5230" stroke-width="7"/><path d="M18 11 L54 15 L51 31 L20 28 Z" fill="#8d8578"/><path d="M18 11 L36 20 L20 28 Z" fill="#a79c8c"/><path d="M34 30 l7 3" stroke="#c2a878" stroke-width="4"/>',
   martelo_pedra:
     '<path d="M20 60 L36 28" stroke="#6e4c28" stroke-width="8"/><path d="M13 6 L57 11 L53 33 L16 30 Z" fill="#7e7668"/><path d="M13 6 L35 18 L16 30 Z" fill="#a79c8c"/><path d="M33 32 l8 3 M31 38 l8 3" stroke="#b08c54" stroke-width="4.4"/>',
+  pa:
+    '<path d="M26 58 L38 24" stroke="#7a5230" stroke-width="7"/><path d="M30 8 L50 8 L52 26 C52 36 30 36 30 26 Z" fill="#8d8578"/><path d="M33 12 L47 12" stroke="#a79c8c" stroke-width="3.4"/><path d="M35 30 l7 3" stroke="#c2a878" stroke-width="4"/>',
 
   // --- Interface -------------------------------------------------------
   livro:

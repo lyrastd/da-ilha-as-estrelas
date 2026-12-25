@@ -547,6 +547,27 @@ function buildParts(): ViewParts {
   grips.set('martelo_pedra', 0.034);
   models.set('martelo_pedra', bigHammer);
 
+  // Pá: cabo longo com pegada no fim e lâmina larga de pedra
+  // achatada, ponta arredondada — lê como pá, não como martelo.
+  const shovel = new THREE.Group();
+  add(shovel, new THREE.CylinderGeometry(0.024, 0.03, 0.86, 7), wood, 0, 0.18, 0);
+  add(shovel, new THREE.TorusGeometry(0.055, 0.016, 6, 12), wood, 0, -0.29, 0, 0, 0, 0, 1, 1.25, 1);
+  binding(shovel, 0.5, 0.03);
+  const shovelBlade = new THREE.Shape();
+  shovelBlade.moveTo(-0.11, 0);
+  shovelBlade.lineTo(0.11, 0);
+  shovelBlade.quadraticCurveTo(0.13, 0.2, 0.07, 0.3);
+  shovelBlade.quadraticCurveTo(0, 0.36, -0.07, 0.3);
+  shovelBlade.quadraticCurveTo(-0.13, 0.2, -0.11, 0);
+  const shovelGeo = new THREE.ExtrudeGeometry(shovelBlade, {
+    depth: 0.02, bevelEnabled: true, bevelThickness: 0.005,
+    bevelSize: 0.006, bevelSegments: 1, steps: 1,
+  });
+  shovelGeo.translate(0, 0, -0.01);
+  add(shovel, shovelGeo, stone, 0, 0.52, -0.015, -0.12, 1.25, 0, 1.25, 1, 1);
+  grips.set('pa', 0.028);
+  models.set('pa', shovel);
+
   for (const model of models.values()) model.visible = false;
   return { models, shell: shellCup, shellWater, grips, buildHand, buildCupHand };
 }
