@@ -29,6 +29,17 @@ function gaussianHill(
   return amplitude * Math.exp(-(dx * dx + dz * dz) / (2 * sigma * sigma));
 }
 
+/**
+ * Máximo suave: Math.max entre perfil da costa e interior criava
+ * uma quina onde os dois se cruzam — a subida mudava de repente,
+ * como degrau. A mistura polinomial arredonda o encontro numa
+ * faixa de ~`k` metros de altura, sem baixar o relevo.
+ */
+function smoothMax(a: number, b: number, k: number): number {
+  const h = clamp(0.5 + (0.5 * (b - a)) / k, 0, 1);
+  return lerp(a, b, h) + k * h * (1 - h);
+}
+
 export function terrainHeight(x: number, z: number): number {
   const coast = coastMetrics(x, z);
   const inland = coast.inland;
@@ -45,31 +56,31 @@ export function terrainHeight(x: number, z: number): number {
   }
 
   // Perfil da costa pela distância da água: o que decide a faixa
-  // de areia é a arenosidade do trecho, não só a altura.
-  const sandyProfile = 0.12
-    + 1.55 * (1 - Math.exp(-inland / 13))
-    + Math.max(0, inland - 13) * 0.055;
-  const rockyProfile = 0.25
-    + 2.6 * (1 - Math.exp(-inland / 7))
-    + Math.max(0, inland - 8) * 0.09;
+  // de areia é a arenosidade do trecho, não só a altura. Os dois
+  // perfis nascem em 0 na linha d'água — antes começavam em
+  // 0,12/0,25 m e a praia tinha um degrau seco ao sair do mar.
+  const sandyProfile = 1.72 * (1 - Math.exp(-inland / 14))
+    + Math.max(0, inland - 13) * 0.05;
+  const rockyProfile = 2.9 * (1 - Math.exp(-inland / 8))
+    + Math.max(0, inland - 8) * 0.08;
   const coastProfile = lerp(rockyProfile, sandyProfile, sandiness);
 
   // Interior: base larga e baixa + colinas deslocadas assimétricas
   // (noroeste mais alto, nordeste com escarpa pontual, sul macio).
-  let interior = 1.05 + 7 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.72);
-  interior += gaussianHill(x, z, -28, -24, 4.6, 30);
-  interior += gaussianHill(x, z, 28, -12, 3.2, 24);
-  interior += gaussianHill(x, z, -6, 20, 2, 28);
-  interior += gaussianHill(x, z, 34, -34, 2.8, 15);
-  interior += gaussianHill(x, z, -42, 28, 2.2, 18);
-  interior += (fbm(x * 0.014 + 7.3, z * 0.014 - 2.1, CONFIG.seed) - 0.5) * 4.4;
-  interior += (fbm(x * 0.055, z * 0.055, CONFIG.seed + 77, 3) - 0.5) * 0.7;
-  // Bancadas suaves: platôs naturais sem virar degrau de escada.
-  const bench = Math.round(interior / 2.4) * 2.4;
-  interior = lerp(interior, bench, 0.16);
+  // Colinas mais largas e baixas e ruído fino contido: a subida
+  // varia de inclinação sem quebrar em degraus (pedido do Thiago
+  // na v4 — a bancada quantizada de antes fazia platô e salto).
+  let interior = 1.05 + 6.6 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
+  interior += gaussianHill(x, z, -28, -24, 4.2, 36);
+  interior += gaussianHill(x, z, 28, -12, 2.9, 29);
+  interior += gaussianHill(x, z, -6, 20, 1.8, 33);
+  interior += gaussianHill(x, z, 34, -34, 2.4, 19);
+  interior += gaussianHill(x, z, -42, 28, 2, 22);
+  interior += (fbm(x * 0.012 + 7.3, z * 0.012 - 2.1, CONFIG.seed) - 0.5) * 3.8;
+  interior += (fbm(x * 0.038, z * 0.038, CONFIG.seed + 77, 3) - 0.5) * 0.3;
 
-  const blend = smoothstep(7, 34, inland);
-  let height = lerp(coastProfile, Math.max(coastProfile, interior), blend);
+  const blend = smoothstep(7, 36, inland);
+  let height = lerp(coastProfile, smoothMax(coastProfile, interior, 1.6), blend);
 
   // Nascimento jogável: praia do spawn assentada e quase plana,
   // sem apagar a subida suave para a mata à frente.
@@ -177,10 +188,12 @@ function terrainColor(
   }
 
   // Rampas fortes viram pedra, independente da altura — no relevo
-  // suave isso é trecho pontual, não a ilha inteira.
-  c.lerp(PALETTE.rock, smoothstep(0.42, 0.78, slope) * 0.82);
-  // Variação sutil por face para o facetado respirar.
-  const shade = 0.94 + variation * 0.12;
+  // suave isso é trecho pontual, não a ilha inteira. Transição
+  // larga para a cor não desenhar degrau onde o solo é contínuo.
+  c.lerp(PALETTE.rock, smoothstep(0.36, 0.85, slope) * 0.82);
+  // Variação sutil por face para o facetado respirar, sem
+  // transformar cada célula da malha num degrau de cor.
+  const shade = 0.965 + variation * 0.07;
   c.multiplyScalar(shade);
   return c;
 }

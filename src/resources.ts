@@ -463,6 +463,8 @@ export class ResourceSystem {
   private aimedRock: number | null = null;
   /** Alvo da Camada 4: carcaça, soterrado revelado ou aterrar. */
   private aimedLayer4: AimedLayer4 | null = null;
+  /** Nome do bicho vivo mirado (só no alcance do prompt). */
+  private aimedAnimalLabel: string | null = null;
   /** Fogueira acesa mirada com carne crua na mochila (assar). */
   private aimedFire: PlacedStructure | null = null;
   private wildlife: Wildlife;
@@ -1984,21 +1986,26 @@ export class ResourceSystem {
     } else if (this.aimedRock !== null) label = this.rockRequirement(this.aimedRock).hint;
     else if (this.aimedTree !== null) label = 'Cortar árvore';
     else if (this.aimedFire) label = 'Assar carne na fogueira';
-    else if (this.equipped()?.kind === 'pa') {
+    else if (this.equipped()?.kind === 'pa' && !this.aimedAnimalLabel) {
       label = this.wildlife.digLabel(this.lastPlayerPos, this.lastCamDir);
     }
-    else if (this.waterAction === 'encher') label = 'Encher a concha de água';
-    else if (this.waterAction === 'beber') label = 'Beber a água da concha';
+    else if (this.waterAction === 'encher' && !this.aimedAnimalLabel) label = 'Encher a concha de água';
+    else if (this.waterAction === 'beber' && !this.aimedAnimalLabel) label = 'Beber a água da concha';
+    // Bicho vivo mirado: só o nome, sem verbo de coleta — e só
+    // dentro do alcance, como os recursos (nada de longe).
+    const animalLabel = !label ? this.aimedAnimalLabel : null;
     if (this.promptEl) {
       // Desktop: clique também usa a ferramenta — o prompt diz isso
       // (o Thiago não achou o botão de usar no desktop). Com
       // ferramenta equipada e sem alvo, o prompt ensina o golpe.
       const tool = this.equipped();
-      if (!label && tool && !touch) {
+      if (!label && !animalLabel && tool && !touch) {
         label = `usar ${toolDisplayName(tool).toLowerCase()}`;
       }
-      if (label) {
-        const text = touch ? label : tool ? `Clique ou E — ${label}` : `E — ${label}`;
+      if (label || animalLabel) {
+        const text = animalLabel && !label
+          ? animalLabel
+          : touch ? label! : tool ? `Clique ou E — ${label}` : `E — ${label}`;
         if (this.promptEl.textContent !== text) this.promptEl.textContent = text;
         this.promptEl.classList.add('visible');
       } else {
@@ -2681,6 +2688,7 @@ export class ResourceSystem {
     const layer4 = this.wildlife.aimed(
       playerPos, tmpDir, reach, this.equipped()?.kind === 'pa',
     );
+    this.aimedAnimalLabel = this.wildlife.aimedAnimalLabel(playerPos, tmpDir, reach);
     if (layer4?.label !== this.aimedLayer4?.label) {
       this.aimedLayer4 = layer4;
     } else if (layer4) {

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {
   ANIMAL_POPULATION_VERSION, HOLE_CELL, HOLE_MAX_LEVEL, SPECIES,
   SPECIES_LIST, TRAP_LEVEL,
-  buriedSpots, diggableSoil, fleeRadius, habitatOk, holeCellAt, holeCenter,
+  animalGroupId, buriedSpots, diggableSoil, fleeRadius, habitatOk, holeCellAt, holeCenter,
   holeDepression, holeKey, huntDamage, initialAnimalSpots, populationHealth,
   type BuriedSpot, type HoleCell, type Species,
 } from './animals';
@@ -69,6 +69,11 @@ type AnimalState =
 
 interface Animal {
   species: Species;
+  /** Índice na espécie e grupo social (vara/bando/cardume). */
+  index: number;
+  groupId: number;
+  /** Susto herdado do grupo: foge junto mesmo sem ver o jogador. */
+  alarmT: number;
   group: THREE.Group;
   material: THREE.MeshStandardMaterial;
   parts: Record<string, THREE.Object3D>;
@@ -620,12 +625,13 @@ export class Wildlife {
     camDir: THREE.Vector3 | null,
     rng: () => number,
   ): { x: number; z: number } | null {
-    // Primeiro perto do jogador (24–48 m, fora do cone central):
-    // repovoar não pode exilar o bicho para o outro lado da ilha.
+    // Primeiro na região do jogador (30–55 m, fora do cone
+    // central): repovoar não exila para o outro lado da ilha,
+    // mas também não entrega presa fácil no caminho (v5).
     if (playerPos) {
       for (let i = 0; i < 70; i++) {
         const angle = rng() * Math.PI * 2;
-        const dist = 24 + rng() * 24;
+        const dist = 30 + rng() * 25;
         const x = playerPos.x + Math.cos(angle) * dist;
         const z = playerPos.z + Math.sin(angle) * dist;
         if (!this.habitatOk(species, x, z)) continue;
@@ -679,27 +685,29 @@ export class Wildlife {
     group.name = species;
     group.position.set(point.x, 0, point.z);
     this.group.add(group);
-    // Uma gaivota já nasce voando à frente do spawn, cruzando a
-    // vista inicial (-Z) mesmo no retrato do celular: vida
-    // visível no céu sem precisar virar para trás.
+    // Uma gaivota já nasce voando longe à frente do spawn,
+    // cruzando a vista inicial (-Z) mesmo no retrato do
+    // celular: sinal de vida no céu, sem presa fácil no chão
+    // (população menor e espalhada da v5).
     const flying = species === 'gaivota' && index === 2;
     if (flying) {
       group.position.set(
-        CONFIG.player.spawn.x - 7, 0, CONFIG.player.spawn.z - 24,
+        CONFIG.player.spawn.x - 18, 0, CONFIG.player.spawn.z - 38,
       );
     }
     const animal: Animal = {
-      species, group, material, parts,
+      species, index, groupId: animalGroupId(species, index), alarmT: 0,
+      group, material, parts,
       heading: flying ? Math.PI / 2 : rng() * Math.PI * 2,
       state: flying ? 'voar' : 'pastar',
       hp: SPECIES[species].hp,
-      timer: flying ? 14 : 2 + rng() * 5,
+      timer: flying ? 20 : 2 + rng() * 5,
       target: { ...point },
       phase: rng() * 10,
       scale, rng,
       flashT: 0, respawnAt: 0,
       carcassParts: [], expiresAt: 0,
-      flyHeight: flying ? 6 : 0, wounded: false, speed: 0, bank: 0, side: 1,
+      flyHeight: flying ? 11 : 0, wounded: false, speed: 0, bank: 0, side: 1,
     };
     this.placeOnGround(animal, 0, true);
     this.animateAnimal(animal, 0, flying ? SPECIES[species].fleeSpeed : 0);
@@ -745,6 +753,93 @@ export class Wildlife {
     else animal.group.quaternion.slerp(targetQ, 1 - Math.exp(-dt * 7));
   }
 
+
+  // --- Vida em grupo ---------------------------------------------------------
+
+  /** Companheiros vivos do mesmo grupo social. */
+  private groupMates(animal: Animal): Animal[] {
+    if (SPECIES[animal.species].groupRadius <= 0) return [];
+    return this.animals.filter((a) => a !== animal
+      && a.species === animal.species
+      && a.groupId === animal.groupId
+      && a.state !== 'morto' && a.state !== 'sumido');
+  }
+
+  /** Centro do grupo (sem o próprio animal), ou null se solitário. */
+  private groupCentroid(animal: Animal): { x: number; z: number } | null {
+    const mates = this.groupMates(animal)
+      .filter((a) => a.state !== 'preso');
+    if (mates.length === 0) return null;
+    return {
+      x: mates.reduce((sum, a) => sum + a.group.position.x, 0) / mates.length,
+      z: mates.reduce((sum, a) => sum + a.group.position.z, 0) / mates.length,
+    };
+  }
+
+  /**
+   * Susto contagia o grupo: quem percebe o jogador (ou leva o
+   * golpe) assusta vara/bando/cardume num raio — caçar um é
+   * espantar os outros, como bicho de verdade.
+   */
+  private alertGroup(animal: Animal, seconds = 2.6): void {
+    const radius = SPECIES[animal.species].alarmRadius;
+    if (radius <= 0) return;
+    for (const mate of this.groupMates(animal)) {
+      const dist = Math.hypot(
+        mate.group.position.x - animal.group.position.x,
+        mate.group.position.z - animal.group.position.z,
+      );
+      if (dist <= radius) mate.alarmT = Math.max(mate.alarmT, seconds);
+    }
+  }
+
+  /**
+   * Direção social: mistura o rumo desejado com coesão (voltar
+   * para perto do grupo quando afastou), separação (não colar
+   * um no outro) e alinhamento leve com quem anda junto.
+   */
+  private socialDirection(
+    animal: Animal,
+    base: { x: number; z: number },
+    cohesionWeight: number,
+  ): { x: number; z: number } {
+    const spec = SPECIES[animal.species];
+    if (spec.groupRadius <= 0) return base;
+    const pos = animal.group.position;
+    let x = base.x;
+    let z = base.z;
+    const centroid = this.groupCentroid(animal);
+    if (centroid && cohesionWeight > 0) {
+      const dx = centroid.x - pos.x;
+      const dz = centroid.z - pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > spec.groupRadius) {
+        const pull = cohesionWeight
+          * clamp((dist - spec.groupRadius) / spec.groupRadius, 0, 1.6);
+        x += (dx / dist) * pull;
+        z += (dz / dist) * pull;
+      }
+    }
+    for (const mate of this.groupMates(animal)) {
+      const dx = pos.x - mate.group.position.x;
+      const dz = pos.z - mate.group.position.z;
+      const dist = Math.hypot(dx, dz);
+      const personal = animal.species === 'porco' ? 1.9
+        : animal.species === 'peixe' ? 0.85 : 1.25;
+      if (dist > 0.01 && dist < personal) {
+        const push = (1 - dist / personal) * 1.15;
+        x += (dx / dist) * push;
+        z += (dz / dist) * push;
+      }
+      if (mate.speed > 0.25 && dist < spec.groupRadius * 2.2) {
+        x += Math.sin(mate.heading) * 0.16;
+        z += Math.cos(mate.heading) * 0.16;
+      }
+    }
+    const len = Math.hypot(x, z) || 1;
+    return { x: x / len, z: z / len };
+  }
+
   private ensurePopulation(
     playerPos: THREE.Vector3,
     camDir: THREE.Vector3,
@@ -769,9 +864,9 @@ export class Wildlife {
       this.recycle(animal, playerPos, camDir);
       if (animal.state !== 'sumido') revived++;
     }
-    if (health.near45 > 0) return;
-    // Tudo exilado longe: traz os mais distantes (fora da vista
-    // ou atrás da câmera) para habitats perto do jogador.
+    if (health.near70 > 0) return;
+    // Nada a até 70 m: traz poucos dos mais distantes (fora da
+    // vista ou atrás da câmera) para habitats na região.
     const far = alive
       .filter((a) => a.state === 'pastar' || a.state === 'andar' || a.state === 'voar')
       .map((a) => {
@@ -783,7 +878,7 @@ export class Wildlife {
       })
       .filter((e) => e.dist > 70 || e.dot < 0)
       .sort((a, b) => b.dist - a.dist)
-      .slice(0, 6);
+      .slice(0, 3);
     for (const entry of far) this.recycle(entry.animal, playerPos, camDir);
   }
 
@@ -799,8 +894,9 @@ export class Wildlife {
       counters.set(animal.species, index + 1);
       const flying = animal.species === 'gaivota' && index === 2;
       animal.state = flying ? 'voar' : 'pastar';
-      animal.flyHeight = flying ? 6 : 0;
-      animal.timer = flying ? 14 : 2 + animal.rng() * 5;
+      animal.flyHeight = flying ? 11 : 0;
+      animal.alarmT = 0;
+      animal.timer = flying ? 20 : 2 + animal.rng() * 5;
       animal.hp = SPECIES[animal.species].hp;
       animal.wounded = false;
       animal.carcassParts = [];
@@ -811,7 +907,7 @@ export class Wildlife {
       if (point) animal.group.position.set(point.x, 0, point.z);
       if (flying) {
         animal.group.position.set(
-          CONFIG.player.spawn.x - 7, 0, CONFIG.player.spawn.z - 24,
+          CONFIG.player.spawn.x - 18, 0, CONFIG.player.spawn.z - 38,
         );
         animal.heading = Math.PI / 2;
       }
@@ -824,11 +920,34 @@ export class Wildlife {
     playerPos: THREE.Vector3,
     camDir: THREE.Vector3,
   ): void {
-    const point = this.habitatPoint(animal.species, playerPos, camDir, animal.rng);
+    // Renasce/recicla perto do grupo quando dá (fora da vista e
+    // longe do jogador): a vara/bando/cardume se recompõe em vez
+    // de o bicho reaparecer sozinho do outro lado da ilha.
+    let point: { x: number; z: number } | null = null;
+    const centroid = this.groupCentroid(animal);
+    if (centroid) {
+      const spec = SPECIES[animal.species];
+      for (let i = 0; i < 60 && !point; i++) {
+        const angle = animal.rng() * Math.PI * 2;
+        const radius = spec.groupRadius * (0.5 + animal.rng() * 0.9);
+        const x = centroid.x + Math.cos(angle) * radius;
+        const z = centroid.z + Math.sin(angle) * radius;
+        if (!this.habitatOk(animal.species, x, z)) continue;
+        const dist = Math.hypot(x - playerPos.x, z - playerPos.z);
+        if (dist < 26) continue;
+        if (dist < 60) {
+          tmpVec.set(x - playerPos.x, 0, z - playerPos.z).normalize();
+          if (tmpVec.x * camDir.x + tmpVec.z * camDir.z > 0.25) continue;
+        }
+        point = { x, z };
+      }
+    }
+    point ??= this.habitatPoint(animal.species, playerPos, camDir, animal.rng);
     if (!point) return;
     animal.group.position.set(point.x, 0, point.z);
     animal.hp = SPECIES[animal.species].hp;
     animal.wounded = false;
+    animal.alarmT = 0;
     animal.state = 'pastar';
     animal.timer = 2 + animal.rng() * 5;
     animal.target = { ...point };
@@ -1044,7 +1163,9 @@ export class Wildlife {
         continue;
       }
       // Longe demais: recicla para habitat fora da vista (como nuvem).
-      if (distPlayer > 125 && animal.state !== 'preso') {
+      // Só recicla de muito longe: com poucos bichos espalhados,
+      // reciclar a 125 m trazia presa nova para perto toda hora.
+      if (distPlayer > 165 && animal.state !== 'preso') {
         this.recycle(animal, playerPos, camDir);
         continue;
       }
@@ -1096,8 +1217,15 @@ export class Wildlife {
       }
       const sense = fleeRadius(animal.species, playerSpeed)
         * (animal.wounded ? 1.5 : 1);
+      animal.alarmT = Math.max(0, animal.alarmT - dt);
       const scared = distPlayer < sense
-        || (animal.wounded && distPlayer < sense * 1.6);
+        || (animal.wounded && distPlayer < sense * 1.6)
+        || animal.alarmT > 0;
+      // Transição para o susto assusta o grupo junto.
+      if (scared && animal.alarmT <= 0
+        && (animal.state === 'pastar' || animal.state === 'andar')) {
+        this.alertGroup(animal);
+      }
 
       if (animal.species === 'gaivota') {
         if (animal.state !== 'voar' && scared) {
@@ -1116,7 +1244,11 @@ export class Wildlife {
           let moveDir = circling
             ? { x: dir.x * 0.4 - dir.z * 0.9, z: dir.z * 0.4 + dir.x * 0.9 }
             : dir;
-          if (calm) {
+          if (calm && animal.timer > 14) {
+            // Voo inicial de sinal de vida: cruza a vista do
+            // spawn em linha, longe e alto, antes de circular.
+            moveDir = { x: Math.sin(animal.heading), z: Math.cos(animal.heading) };
+          } else if (calm) {
             const ring = Math.hypot(pos.x, pos.z) || 1;
             const tx = pos.z / ring;
             const tz = -pos.x / ring;
@@ -1128,7 +1260,11 @@ export class Wildlife {
             const l = Math.hypot(moveDir.x, moveDir.z) || 1;
             moveDir = { x: moveDir.x / l, z: moveDir.z / l };
           }
-          this.moveAnimal(animal, moveDir, calm ? 4.6 : spec.fleeSpeed, dt);
+          this.moveAnimal(
+            animal,
+            this.socialDirection(animal, moveDir, calm ? 0.35 : 0),
+            calm ? 4.6 : spec.fleeSpeed, dt,
+          );
           // Não pousa perto do jogador: continua circulando alto
           // (vida no céu) e só desce com a praia livre.
           const targetH = circling || distPlayer <= 18
@@ -1140,7 +1276,7 @@ export class Wildlife {
             animal.flyHeight = 0;
             animal.timer = 3 + animal.rng() * 5;
           } else if (animal.timer <= -6) {
-            if (distPlayer < 55) {
+            if (distPlayer < 85) {
               animal.timer = 9 + animal.rng() * 5;
             } else {
               this.recycle(animal, playerPos, camDir);
@@ -1157,20 +1293,42 @@ export class Wildlife {
         animal.state = 'fugir';
         const dir = this.fleeDirection(animal, playerPos);
         const speed = spec.fleeSpeed * (animal.wounded ? 1.12 : 1);
-        this.moveAnimal(animal, dir, speed, dt);
+        // Fugindo junto, sem colar um no outro.
+        this.moveAnimal(animal, this.socialDirection(animal, dir, 0.18), speed, dt);
         this.placeOnGround(animal, dt);
         this.animateAnimal(animal, dt, speed);
         continue;
       }
 
-      // Vida normal: pastar parado, andar até um ponto do habitat.
+      // Vida normal: pastar parado, andar com o grupo. Quem
+      // ficou para trás volta para a vara/bando/cardume; o alvo
+      // de andar é um lugar ao redor do centro do grupo, não um
+      // ponto qualquer do habitat — bicho prefere os seus.
+      const centroid = this.groupCentroid(animal);
+      const groupDist = centroid
+        ? Math.hypot(centroid.x - pos.x, centroid.z - pos.z)
+        : 0;
       animal.timer -= dt;
+      if (animal.state === 'pastar' && centroid
+        && groupDist > spec.groupRadius * 1.7) {
+        animal.state = 'andar';
+        animal.timer = Math.max(animal.timer, 5);
+      }
       if (animal.timer <= 0) {
         if (animal.state === 'pastar') {
           animal.state = 'andar';
-          const a = animal.rng() * Math.PI * 2;
-          const r = 4 + animal.rng() * 10;
-          animal.target = { x: pos.x + Math.cos(a) * r, z: pos.z + Math.sin(a) * r };
+          if (centroid) {
+            const a = animal.index * 2.4 + animal.rng() * 1.6;
+            const r = spec.groupRadius * (0.35 + animal.rng() * 0.6);
+            animal.target = {
+              x: centroid.x + Math.cos(a) * r,
+              z: centroid.z + Math.sin(a) * r,
+            };
+          } else {
+            const a = animal.rng() * Math.PI * 2;
+            const r = 4 + animal.rng() * 10;
+            animal.target = { x: pos.x + Math.cos(a) * r, z: pos.z + Math.sin(a) * r };
+          }
           animal.timer = 6 + animal.rng() * 6;
         } else {
           animal.state = 'pastar';
@@ -1186,10 +1344,15 @@ export class Wildlife {
           animal.timer = 3 + animal.rng() * 6;
         } else {
           const len = Math.hypot(dx, dz);
-          this.moveAnimal(animal, { x: dx / len, z: dz / len }, spec.walkSpeed, dt);
+          const dir = this.socialDirection(
+            animal, { x: dx / len, z: dz / len }, 0.85,
+          );
+          // Atrasado do grupo anda mais rápido para alcançar.
+          const catchUp = centroid && groupDist > spec.groupRadius * 1.7 ? 1.45 : 1;
+          this.moveAnimal(animal, dir, spec.walkSpeed * catchUp, dt);
         }
         this.placeOnGround(animal, dt);
-        this.animateAnimal(animal, dt, spec.walkSpeed);
+        this.animateAnimal(animal, dt, animal.speed);
       } else {
         animal.phase += dt * 1.6;
         this.placeOnGround(animal, dt);
@@ -1390,6 +1553,8 @@ export class Wildlife {
     best.hp -= huntDamage(kind, integrity);
     best.flashT = 0.22;
     best.wounded = true;
+    // O golpe espanta o grupo inteiro num raio.
+    this.alertGroup(best, 3.2);
     this.cb.discover('caca');
     if (best.hp <= 0) {
       best.state = 'morto';
@@ -1412,6 +1577,37 @@ export class Wildlife {
       this.cb.popup(`Acertou: ${spec.label.toLowerCase()}`, best.species);
     }
     return true;
+  }
+
+  /**
+   * Nome do bicho vivo mirado, só dentro do alcance e do ângulo
+   * dos prompts de recurso — de longe nenhum rótulo revela bicho
+   * escondido na mata. Carcaça não entra: ela tem o prompt dela.
+   */
+  aimedAnimalLabel(
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    reach: number,
+  ): string | null {
+    let best: Animal | null = null;
+    let bestScore = Infinity;
+    for (const animal of this.animals) {
+      if (animal.state === 'morto' || animal.state === 'sumido') continue;
+      const spec = SPECIES[animal.species];
+      const pos = animal.group.position.clone();
+      pos.y += spec.bodyHeight * animal.scale;
+      tmpVec.copy(pos).sub(playerPos);
+      const dist = tmpVec.length();
+      if (dist > reach + spec.bodyRadius) continue;
+      const dot = tmpVec.normalize().dot(camDir);
+      if (!(dot > 0.94 || dist < 0.9)) continue;
+      const score = dist - dot * 1.2;
+      if (score < bestScore) {
+        bestScore = score;
+        best = animal;
+      }
+    }
+    return best ? SPECIES[best.species].label : null;
   }
 
   /**
@@ -1608,11 +1804,13 @@ export class Wildlife {
   /** Fotografia da população (bancada/teste visual). */
   populationSnapshot(): Array<{
     species: Species; state: AnimalState; x: number; y: number; z: number;
-    visible: boolean;
+    visible: boolean; groupId: number; index: number;
   }> {
     return this.animals.map((a) => ({
       species: a.species,
       state: a.state,
+      groupId: a.groupId,
+      index: a.index,
       x: a.group.position.x,
       y: a.group.position.y,
       z: a.group.position.z,

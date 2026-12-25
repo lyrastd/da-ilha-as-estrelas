@@ -35,39 +35,50 @@ export interface SpeciesSpec {
   bodyHeight: number;
   /** Bicho pequeno cai e fica preso no fosso. */
   trappable: boolean;
+  /** Tamanhos dos grupos sociais (vara/bando/cardume); tartaruga é solitária. */
+  groupSizes: number[];
+  /** Raio em que o grupo se mantém junto, sem colar um no outro (m). */
+  groupRadius: number;
+  /** Distância em que o susto de um assusta o grupo (m). */
+  alarmRadius: number;
   /** Partes da carcaça, uma coleta por parte (fonte ≠ rendimento). */
   yields: ItemId[];
 }
 
 export const SPECIES: Record<Species, SpeciesSpec> = {
   caranguejo: {
-    label: 'Caranguejo', plural: 'Caranguejos', count: 12, hp: 2,
-    walkSpeed: 0.55, fleeSpeed: 2.6, senseRadius: 5,
+    label: 'Caranguejo', plural: 'Caranguejos', count: 7, hp: 2,
+    walkSpeed: 0.55, fleeSpeed: 2.8, senseRadius: 6,
     bodyRadius: 0.34, bodyHeight: 0.16, trappable: true,
+    groupSizes: [3, 2, 2], groupRadius: 3.2, alarmRadius: 12,
     yields: ['carne_crua'],
   },
   gaivota: {
-    label: 'Gaivota', plural: 'Gaivotas', count: 9, hp: 2,
-    walkSpeed: 0.8, fleeSpeed: 7.5, senseRadius: 9,
+    label: 'Gaivota', plural: 'Gaivotas', count: 6, hp: 2,
+    walkSpeed: 0.8, fleeSpeed: 7.8, senseRadius: 10.5,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
+    groupSizes: [3, 3], groupRadius: 4.5, alarmRadius: 20,
     yields: ['carne_crua', 'pena', 'pena', 'osso'],
   },
   tartaruga: {
-    label: 'Tartaruga', plural: 'Tartarugas', count: 5, hp: 6,
-    walkSpeed: 0.35, fleeSpeed: 0.9, senseRadius: 4,
+    label: 'Tartaruga', plural: 'Tartarugas', count: 3, hp: 6,
+    walkSpeed: 0.35, fleeSpeed: 1, senseRadius: 4.5,
     bodyRadius: 0.55, bodyHeight: 0.3, trappable: true,
+    groupSizes: [1, 1, 1], groupRadius: 0, alarmRadius: 0,
     yields: ['carne_crua', 'carne_crua', 'couro', 'osso'],
   },
   porco: {
-    label: 'Porco do mato', plural: 'Porcos do mato', count: 9, hp: 9,
-    walkSpeed: 1.1, fleeSpeed: 5.6, senseRadius: 11,
+    label: 'Porco do mato', plural: 'Porcos do mato', count: 6, hp: 9,
+    walkSpeed: 1.1, fleeSpeed: 5.9, senseRadius: 12.5,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
+    groupSizes: [3, 3], groupRadius: 5.5, alarmRadius: 18,
     yields: ['carne_crua', 'carne_crua', 'carne_crua', 'couro', 'couro', 'osso', 'osso'],
   },
   peixe: {
-    label: 'Peixe', plural: 'Peixes', count: 16, hp: 1.5,
-    walkSpeed: 1.2, fleeSpeed: 4.2, senseRadius: 4.5,
+    label: 'Peixe', plural: 'Peixes', count: 9, hp: 1.5,
+    walkSpeed: 1.2, fleeSpeed: 4.5, senseRadius: 5.5,
     bodyRadius: 0.22, bodyHeight: 0, trappable: false,
+    groupSizes: [3, 3, 3], groupRadius: 2.6, alarmRadius: 10,
     yields: ['carne_crua', 'osso'],
   },
 };
@@ -81,10 +92,11 @@ export const SPECIES_LIST = Object.keys(SPECIES) as Species[];
  */
 export function fleeRadius(species: Species, playerSpeed: number): number {
   const base = SPECIES[species].senseRadius;
-  // Parado o jogador chega bem perto; andando percebe no raio da
-  // espécie; correndo espanta de ~1,5× — fugir antes de ser visto
-  // esvaziava a ilha (observação do Thiago na Camada 4).
-  const factor = 0.45 + clamp(playerSpeed / 8, 0, 1) * 1.05;
+  // Parado o jogador chega bem perto; andando percebe um pouco
+  // além do raio da espécie; correndo espanta de 1,6×. Bicho
+  // mais arisco que na v4 (caça fácil demais), sem virar
+  // impossível: devagar ainda dá para chegar ao alcance.
+  const factor = 0.5 + clamp(playerSpeed / 8, 0, 1) * 1.1;
   return base * factor;
 }
 
@@ -139,59 +151,72 @@ export function habitatOk(
 }
 
 /**
- * Âncoras perto do spawn (deslocamento preferido em metros): a
- * praia onde o jogador nasce já tem vida visível andando poucos
- * passos — caranguejo e gaivota dos dois lados, tartaruga na
- * areia, peixe no raso atrás, porco na mata à frente. Sem
- * entregar de cara: tudo a 8–26 m, fora do raio de fuga de quem
- * está parado.
+ * Grupo social de um animal pelo índice na espécie: porcos em
+ * varas, gaivotas em bandos, caranguejos agrupados, peixes em
+ * cardumes e tartaruga solitária (grupo de um). O comportamento
+ * de coesão/alarme em wildlife.ts lê daqui.
  */
-const SPAWN_ANCHORS: Record<Species, { dx: number; dz: number }[]> = {
-  caranguejo: [{ dx: -13, dz: 3 }, { dx: 14, dz: 4 }, { dx: -23, dz: 2 }],
-  gaivota: [{ dx: -16, dz: -1 }, { dx: 18, dz: 1 }],
-  tartaruga: [{ dx: 21, dz: 3 }],
-  // Porcos dentro do cone central da vista inicial (-Z): no
-  // celular em retrato o meio-campo horizontal é ~17°, então
-  // âncora a 25° do eixo nasce fora da tela (Thiago: nenhum
-  // bicho, mesmo com a população perto no papel).
-  porco: [{ dx: -3, dz: -14 }, { dx: 5, dz: -19 }],
-  peixe: [{ dx: -8, dz: 7 }, { dx: 9, dz: 8 }, { dx: 0, dz: 11 }],
-};
+export function animalGroupId(species: Species, index: number): number {
+  let rest = index;
+  const sizes = SPECIES[species].groupSizes;
+  for (let g = 0; g < sizes.length; g++) {
+    if (rest < sizes[g]) return g;
+    rest -= sizes[g];
+  }
+  return sizes.length - 1;
+}
 
 /**
  * Versão da distribuição da população. Save antigo (sem o campo
- * ou com versão menor) ganha a população redistribuída pelos
- * habitats uma vez ao carregar — sem apagar inventário,
+ * ou com versão menor) ganha a população nova — menor, agrupada
+ * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 3;
+export const ANIMAL_POPULATION_VERSION = 4;
 
 /**
- * Saúde da população: viva o bastante e com bicho por perto.
- * Se esvaziar (caça/carcaças) ou exilar tudo para longe do
- * jogador, o mundo repovoa fora da vista, mas perto, nos
- * habitats — ilha vazia andando não é estado aceitável.
+ * Saúde da população: viva o bastante e com algum bicho na
+ * região do jogador. Com a população menor e espalhada da v5, a
+ * guarda não pode arrastar bicho para perto a toda hora (caça
+ * fácil demais): só repovoa se esvaziar ou se não houver nada
+ * a até 70 m — ilha vazia andando continua inaceitável.
  */
 export function populationHealth(
   aliveDistances: number[],
   total: number,
-): { alive: number; near45: number; needsRepopulate: boolean } {
+): { alive: number; near45: number; near70: number; needsRepopulate: boolean } {
   const alive = aliveDistances.length;
   const near45 = aliveDistances.filter((d) => d <= 45).length;
+  const near70 = aliveDistances.filter((d) => d <= 70).length;
   return {
     alive,
     near45,
-    needsRepopulate: alive < Math.ceil(total * 0.55) || near45 === 0,
+    near70,
+    needsRepopulate: alive < Math.ceil(total * 0.55) || near70 === 0,
   };
 }
 
+/** Distância mínima do spawn: sem presa fácil na vista inicial. */
+const SPAWN_MIN_DIST: Record<Species, number> = {
+  // Peixe no raso é só sinal de vida (na água, longe da mão);
+  // o resto nasce longe o bastante para ter que procurar.
+  caranguejo: 30, gaivota: 34, tartaruga: 32, porco: 30, peixe: 19,
+};
+
+/** Afastamento mínimo entre centros de grupo da mesma espécie. */
+const GROUP_SEPARATION: Record<Species, number> = {
+  caranguejo: 30, gaivota: 38, tartaruga: 36, porco: 36, peixe: 30,
+};
+
 /**
- * População inicial distribuída pelos habitats: âncoras perto do
- * spawn + o resto espalhado por setores angulares da ilha (cada
- * animal no seu setor, porcos em manchas de dois), para a costa
- * inteira e o interior lerem vivos andando. Determinístico pela
- * seed. Nascimento fora da vista continua valendo só para
- * reciclagem/renascimento durante o jogo.
+ * População inicial menor, agrupada e espalhada pelos habitats:
+ * cada grupo (vara/bando/cardume) ganha um centro no seu setor
+ * da ilha, longe do spawn e longe dos outros grupos, e os
+ * membros nascem ao redor do centro no raio social da espécie.
+ * Sem âncoras entregando bicho na vista inicial — o sinal de
+ * vida cedo é a gaivota voando longe e o peixe no raso.
+ * Determinístico pela seed. Nascimento fora da vista continua
+ * valendo só para reciclagem/renascimento durante o jogo.
  */
 export function initialAnimalSpots(
   species: Species,
@@ -203,71 +228,136 @@ export function initialAnimalSpots(
   extraOk?: (x: number, z: number) => boolean,
 ): { x: number; z: number }[] {
   const rng = makeRng(seed ^ (0x51ab + species.length * 31337));
+  const spec = SPECIES[species];
   const ok = (x: number, z: number) => habitatOk(species, heightAt(x, z), slopeAt(x, z))
     && (extraOk ? extraOk(x, z) : true);
+  const distSpawn = (x: number, z: number) => Math.hypot(x - spawn.x, z - spawn.z);
   const spots: { x: number; z: number }[] = [];
-  const separated = (x: number, z: number, min: number) =>
-    spots.every((s) => Math.hypot(s.x - x, s.z - z) >= min);
+  const centers: { x: number; z: number }[] = [];
 
-  // Âncora: ponto de habitat mais perto do deslocamento preferido.
-  for (const anchor of SPAWN_ANCHORS[species]) {
-    if (spots.length >= count) break;
-    const px = spawn.x + anchor.dx;
-    const pz = spawn.z + anchor.dz;
-    let best: { x: number; z: number } | null = null;
-    let bestScore = Infinity;
-    for (let ring = 0; ring <= 14; ring += 1.4) {
-      const steps = ring === 0 ? 1 : 16;
-      for (let i = 0; i < steps; i++) {
-        const a = (i / steps) * Math.PI * 2 + ring;
-        const x = px + Math.cos(a) * ring;
-        const z = pz + Math.sin(a) * ring;
-        if (!ok(x, z) || !separated(x, z, 6)) continue;
-        const distSpawn = Math.hypot(x - spawn.x, z - spawn.z);
-        if (distSpawn < 7.5 || distSpawn > 30) continue;
-        const score = Math.hypot(x - px, z - pz);
-        if (score < bestScore) { bestScore = score; best = { x, z }; }
-      }
-      if (best && ring > bestScore + 2) break;
-    }
-    if (best) spots.push(best);
+  // Grupos até fechar a contagem pedida (a última pode cortar).
+  const groups: number[] = [];
+  let remaining = count;
+  for (const size of spec.groupSizes) {
+    if (remaining <= 0) break;
+    groups.push(Math.min(size, remaining));
+    remaining -= size;
+  }
+  while (remaining > 0) {
+    groups.push(Math.min(3, remaining));
+    remaining -= 3;
   }
 
-  // Setores: cada animal restante no seu pedaço da ilha.
-  const sectorOffset = species.length * 0.7;
-  while (spots.length < count) {
-    const index = spots.length;
-    const sectorIndex = species === 'porco' ? Math.floor(index / 2) : index;
-    const sectorCount = species === 'porco' ? Math.ceil(count / 2) : count;
-    const center = sectorOffset + (sectorIndex / sectorCount) * Math.PI * 2;
-    let placed: { x: number; z: number } | null = null;
-    for (let i = 0; i < 240 && !placed; i++) {
-      const widen = i > 140 ? 1.6 : 1;
-      const angle = center + (rng() - 0.5) * (Math.PI * 2 / sectorCount) * widen;
-      const radius = species === 'porco'
-        ? 14 + rng() * 52
-        : 46 + rng() * 60;
-      const x = Math.cos(angle) * radius;
-      const z = Math.sin(angle) * radius;
-      if (!ok(x, z)) continue;
-      if (Math.hypot(x - spawn.x, z - spawn.z) < 12) continue;
-      if (!separated(x, z, species === 'porco' ? 5 : 8)) continue;
-      // Porco prefere mata baixa/média, não o topo do platô.
-      if (species === 'porco' && heightAt(x, z) > 10.5 && rng() < 0.75) continue;
-      placed = { x, z };
-    }
-    if (!placed) {
-      // Último recurso: qualquer habitat da ilha.
-      for (let i = 0; i < 400 && !placed; i++) {
-        const angle = rng() * Math.PI * 2;
-        const radius = species === 'porco' ? rng() * 68 : 42 + rng() * 64;
+  const radiusRange: Record<Species, [number, number]> = {
+    porco: [14, 60],
+    caranguejo: [46, 96],
+    gaivota: [46, 96],
+    tartaruga: [46, 96],
+    peixe: [58, 106],
+  };
+  const memberSpread: Record<Species, [number, number]> = {
+    porco: [2.2, 4.8],
+    caranguejo: [1.1, 2.6],
+    gaivota: [1.6, 3.6],
+    tartaruga: [0, 0],
+    peixe: [0.9, 2.2],
+  };
+
+  groups.forEach((groupSize, groupIndex) => {
+    // Centro do grupo no seu setor, longe do spawn e dos outros
+    // grupos; relaxa a separação só se o habitat apertar.
+    // Primeiro cardume fica no raso da praia do spawn: sinal de
+    // vida na água ao virar para o mar, longe da mão. Os outros
+    // cardumes espalham pelos setores como o resto.
+    const nearSpawnSchool = species === 'peixe' && groupIndex === 0;
+    const sectorCenter = nearSpawnSchool
+      ? Math.atan2(spawn.z, spawn.x)
+      : species.length * 0.7
+        + ((groupIndex + 0.5) / groups.length) * Math.PI * 2;
+    let center: { x: number; z: number } | null = null;
+    for (let relax = 0; relax < 3 && !center; relax++) {
+      const minSeparation = GROUP_SEPARATION[species] * (1 - relax * 0.3);
+      const sectorWidth = (Math.PI * 2 / groups.length) * (relax === 2 ? 2.2 : 1.15);
+      let bestScore = Infinity;
+      for (let i = 0; i < 520; i++) {
+        const angle = sectorCenter + (rng() - 0.5) * sectorWidth;
+        const [rMin, rMax] = nearSpawnSchool ? [78, 92] as const : radiusRange[species];
+        const radius = rMin + rng() * (rMax - rMin);
         const x = Math.cos(angle) * radius;
         const z = Math.sin(angle) * radius;
-        if (ok(x, z) && separated(x, z, 4)) placed = { x, z };
+        if (!ok(x, z)) continue;
+        if (distSpawn(x, z) < SPAWN_MIN_DIST[species] + 3) continue;
+        if (nearSpawnSchool && distSpawn(x, z) > 34) continue;
+        if (centers.some((c) => Math.hypot(c.x - x, c.z - z) < minSeparation)) continue;
+        // Porco prefere mata baixa/média, não o topo do platô.
+        if (species === 'porco' && heightAt(x, z) > 10.5 && rng() < 0.75) continue;
+        const score = Math.abs(angle - sectorCenter)
+          + (nearSpawnSchool ? Math.abs(distSpawn(x, z) - 26) * 0.06 : 0)
+          + centers.reduce(
+            (sum, c) => sum + 18 / Math.max(8, Math.hypot(c.x - x, c.z - z)),
+            0,
+          );
+        if (score < bestScore) {
+          bestScore = score;
+          center = { x, z };
+        }
       }
     }
-    spots.push(placed ?? { x: 0, z: -60 });
-  }
+    if (!center) {
+      // Último recurso: qualquer habitat longe do spawn.
+      for (let i = 0; i < 600 && !center; i++) {
+        const angle = rng() * Math.PI * 2;
+        const [rMin, rMax] = radiusRange[species];
+        const radius = rMin + rng() * (rMax - rMin);
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        if (ok(x, z) && distSpawn(x, z) >= SPAWN_MIN_DIST[species]) {
+          center = { x, z };
+        }
+      }
+    }
+    center ??= { x: 0, z: -60 };
+    centers.push(center);
+
+    for (let member = 0; member < groupSize; member++) {
+      if (member === 0) {
+        spots.push({ ...center });
+        continue;
+      }
+      const [spreadMin, spreadMax] = memberSpread[species];
+      let placed: { x: number; z: number } | null = null;
+      for (let i = 0; i < 140 && !placed; i++) {
+        const widen = i > 90 ? 1.7 : 1;
+        const angle = rng() * Math.PI * 2;
+        const radius = (spreadMin + rng() * (spreadMax - spreadMin)) * widen;
+        const x = center.x + Math.cos(angle) * radius;
+        const z = center.z + Math.sin(angle) * radius;
+        if (!ok(x, z)) continue;
+        if (distSpawn(x, z) < SPAWN_MIN_DIST[species]) continue;
+        if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 0.9)) continue;
+        placed = { x, z };
+      }
+      // Sem lugar no raio do grupo (costa estreita): nasce no
+      // habitat mais perto do centro que der — a coesão puxa
+      // ele para a vara/bando andando.
+      if (!placed) {
+        let bestScore = Infinity;
+        for (let i = 0; i < 300; i++) {
+          const angle = rng() * Math.PI * 2;
+          const radius = rng() * 16;
+          const x = center.x + Math.cos(angle) * radius;
+          const z = center.z + Math.sin(angle) * radius;
+          if (!ok(x, z) || distSpawn(x, z) < SPAWN_MIN_DIST[species]) continue;
+          const score = Math.hypot(x - center.x, z - center.z);
+          if (score < bestScore) {
+            bestScore = score;
+            placed = { x, z };
+          }
+        }
+      }
+      spots.push(placed ?? { ...center });
+    }
+  });
   return spots;
 }
 

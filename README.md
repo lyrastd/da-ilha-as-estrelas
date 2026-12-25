@@ -31,6 +31,23 @@ estado por índice/id de fontes, árvores e pedras volta inteiro,
 soterrados voltam inteiros e buracos/carcaças só ficam onde o
 terreno novo continua válido.
 
+Na v5 da Camada 4, o solo perdeu os degraus: sem bancada
+quantizada, perfis da costa nascendo em zero na linha d'água e
+encontro costa/interior arredondado — a quebra de subida entre
+células vizinhas da malha caiu de p95 ~0,32 m para ~0,06 m,
+mantendo assimetria, areia × rocha e inclinações naturais. Os
+animais ficaram menos e mais espalhados (51 → 31: caranguejo 7,
+gaivota 6, tartaruga 3, porco 6, peixe 9), em grupos sociais —
+varas de porco, bandos de gaivota, caranguejos agrupados,
+cardumes e tartaruga solitária — com coesão sem colar, susto
+que contagia o grupo e fuga mais arisca. Sem presa fácil no
+spawn (bicho terrestre a 30 m ou mais); o sinal de vida cedo é
+a gaivota voando longe e o cardume no raso. Mirar um bicho vivo
+dentro do alcance/ângulo do prompt de recurso mostra o nome da
+espécie em rótulo discreto; de longe, nenhum rótulo. Save
+existente ganha a população nova uma vez
+(`populationVersion: 4`), preservando o resto.
+
 ## Como rodar
 
 ```bash
