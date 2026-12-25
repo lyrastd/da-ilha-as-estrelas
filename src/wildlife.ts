@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import {
   HOLE_CELL, HOLE_MAX_LEVEL, SPECIES, SPECIES_LIST, TRAP_LEVEL,
-  buriedSpots, diggableSoil, fleeRadius, holeCellAt, holeCenter,
-  holeDepression, holeKey, huntDamage,
+  buriedSpots, diggableSoil, fleeRadius, habitatOk, holeCellAt, holeCenter,
+  holeDepression, holeKey, huntDamage, initialAnimalSpots,
   type BuriedSpot, type HoleCell, type Species,
 } from './animals';
 import { CONFIG } from './config';
@@ -171,12 +171,13 @@ function buildAnimalModel(
     }
     case 'gaivota': {
       add('body', mergedMesh([
-        [sph(0.24), 0xeef2f4, 0, 0.3, 0, 0, 0, 0, 0.85, 0.8, 1.5],
+        [sph(0.24), 0xdfe8ec, 0, 0.3, 0, 0, 0, 0, 0.85, 0.8, 1.5],
+        [sph(0.22), 0x8fa8b8, 0, 0.4, -0.08, 0, 0, 0, 0.8, 0.55, 1.35],
         [sph(0.14), 0xf7fafc, 0, 0.46, 0.34],
         [cone(0.05, 0.26), 0xe8a33d, 0, 0.44, 0.55, Math.PI / 2],
         [sph(0.028), 0x22303a, -0.09, 0.52, 0.42],
         [sph(0.028), 0x22303a, 0.09, 0.52, 0.42],
-        [box(0.24, 0.04, 0.3), 0xd8e2e8, 0, 0.34, -0.42, -0.25],
+        [box(0.24, 0.04, 0.3), 0x8fa8b8, 0, 0.34, -0.42, -0.25],
         [cyl(0.018, 0.018, 0.24), 0xe8a33d, -0.09, 0.12, 0.02],
         [cyl(0.018, 0.018, 0.24), 0xe8a33d, 0.09, 0.12, 0.02],
         [box(0.12, 0.03, 0.18), 0xe8a33d, -0.09, 0.02, 0.06],
@@ -184,8 +185,8 @@ function buildAnimalModel(
       ], mat));
       for (const side of [-1, 1]) {
         const wing = mergedMesh([
-          [box(0.85, 0.035, 0.34), 0xe2eaef, side * 0.45, 0, -0.02, 0, side * -0.12, 0],
-          [box(0.5, 0.03, 0.26), 0xc8d4da, side * 0.95, 0, -0.1, 0, side * -0.3, 0],
+          [box(0.85, 0.035, 0.34), 0xa9bfcc, side * 0.45, 0, -0.02, 0, side * -0.12, 0],
+          [box(0.5, 0.03, 0.26), 0x74909f, side * 0.95, 0, -0.1, 0, side * -0.3, 0],
         ], mat);
         const wingMesh = add(side < 0 ? 'wingL' : 'wingR', wing, side * 0.16, 0.42, 0.02);
         wingMesh.rotation.z = side * -0.95;
@@ -238,16 +239,16 @@ function buildAnimalModel(
     }
     case 'peixe': {
       add('body', mergedMesh([
-        [sph(0.3), 0x5aa7c9, 0, 0, 0, 0, 0, 0, 0.55, 0.85, 1.6],
+        [sph(0.3), 0x2f9ec4, 0, 0, 0, 0, 0, 0, 0.55, 0.85, 1.6],
         [sph(0.22), 0x8fc6de, 0, -0.06, 0.12, 0, 0, 0, 0.5, 0.7, 1.3],
-        [cone(0.14, 0.3), 0x3d84a8, 0, 0.24, -0.05, -0.5, 0, 0, 0.25, 1, 1],
+        [cone(0.14, 0.3), 0xe87a3d, 0, 0.24, -0.05, -0.5, 0, 0, 0.25, 1, 1],
         [sph(0.04), 0x17384a, -0.13, 0.07, 0.34],
         [sph(0.04), 0x17384a, 0.13, 0.07, 0.34],
-        [cone(0.11, 0.26), 0x3d84a8, -0.18, -0.08, 0.05, 0, 0, 1.1, 0.3, 1, 1],
-        [cone(0.11, 0.26), 0x3d84a8, 0.18, -0.08, 0.05, 0, 0, -1.1, 0.3, 1, 1],
+        [cone(0.11, 0.26), 0xe87a3d, -0.18, -0.08, 0.05, 0, 0, 1.1, 0.3, 1, 1],
+        [cone(0.11, 0.26), 0xe87a3d, 0.18, -0.08, 0.05, 0, 0, -1.1, 0.3, 1, 1],
       ], mat));
       const tail = mergedMesh([
-        [cone(0.26, 0.42), 0x3d84a8, 0, 0, -0.2, -Math.PI / 2, 0, 0, 0.18, 1, 1],
+        [cone(0.26, 0.42), 0xe87a3d, 0, 0, -0.2, -Math.PI / 2, 0, 0, 0.18, 1, 1],
       ], mat);
       add('tail', tail, 0, 0, -0.42);
       break;
@@ -274,8 +275,16 @@ export class Wildlife {
     this.group.add(this.holeGroup, this.buriedGroup);
     this.buried = buriedSpots(CONFIG.seed, terrainHeight, terrainSlope);
     for (const species of SPECIES_LIST) {
+      // População inicial já distribuída pelos habitats, com vida
+      // visível perto da praia do spawn (a exclusão antiga de
+      // 30 m deixava o bicho mais perto a 31 m e a mediana a
+      // mais de 100 m — ilha vazia andando).
+      const spots = initialAnimalSpots(
+        species, SPECIES[species].count, CONFIG.seed,
+        CONFIG.player.spawn, terrainHeight, terrainSlope,
+      );
       for (let i = 0; i < SPECIES[species].count; i++) {
-        this.animals.push(this.spawnAnimal(species, i));
+        this.animals.push(this.spawnAnimal(species, i, spots[i]));
       }
     }
     this.rebuildBuriedMarkers();
@@ -471,14 +480,7 @@ export class Wildlife {
   // --- Animais ---------------------------------------------------------------
 
   private habitatOk(species: Species, x: number, z: number): boolean {
-    const h = terrainHeight(x, z);
-    switch (species) {
-      case 'caranguejo': return h > -0.2 && h < 1.0;
-      case 'gaivota': return h > 0.15 && h < 2.8;
-      case 'tartaruga': return h > 0.1 && h < 1.8;
-      case 'porco': return h > 1.7 && h < 21 && terrainSlope(x, z) < 0.75;
-      case 'peixe': return h < -0.55 && h > -2.6;
-    }
+    return habitatOk(species, terrainHeight(x, z), terrainSlope(x, z));
   }
 
   /** Ponto de habitat longe do jogador e fora da vista dele. */
@@ -495,43 +497,62 @@ export class Wildlife {
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;
       if (playerPos) {
+        // Reciclagem fora da vista, mas sem empurrar a população
+        // para o outro lado da ilha: 22 m e fora do cone central
+        // já não aparece nascendo.
         const dist = Math.hypot(x - playerPos.x, z - playerPos.z);
-        if (dist < 34) continue;
-        if (camDir && dist < 75) {
+        if (dist < 22) continue;
+        if (camDir && dist < 55) {
           tmpVec.set(x - playerPos.x, 0, z - playerPos.z).normalize();
-          if (tmpVec.x * camDir.x + tmpVec.z * camDir.z > 0.25) continue;
+          if (tmpVec.x * camDir.x + tmpVec.z * camDir.z > 0.3) continue;
         }
-      } else if (Math.hypot(x - CONFIG.player.spawn.x, z - CONFIG.player.spawn.z) < 30) {
-        continue;
       }
       return { x, z };
     }
     return null;
   }
 
-  private spawnAnimal(species: Species, index: number): Animal {
+  private spawnAnimal(
+    species: Species,
+    index: number,
+    point: { x: number; z: number },
+  ): Animal {
     const rng = makeRng(CONFIG.seed ^ (0xa11ce + index * 7919 + species.length * 104729));
     const material = new THREE.MeshStandardMaterial({
       vertexColors: true, flatShading: true, roughness: 0.95,
     });
     const { group, parts } = buildAnimalModel(species, material);
-    const scale = 0.85 + rng() * 0.4;
+    // Tamanho legível à distância de jogo, por espécie.
+    const scaleBase: Record<Species, [number, number]> = {
+      caranguejo: [1.15, 0.3], gaivota: [1.1, 0.2], tartaruga: [1.05, 0.25],
+      porco: [1.15, 0.25], peixe: [1.2, 0.35],
+    };
+    const [base, spread] = scaleBase[species];
+    const scale = base + rng() * spread;
     group.scale.setScalar(scale);
-    const point = this.habitatPoint(species, null, null, rng) ?? { x: 0, z: -60 };
+    group.name = species;
     group.position.set(point.x, 0, point.z);
     this.group.add(group);
+    // Uma gaivota já nasce voando em círculo sobre a costa sul:
+    // vida visível no céu da praia do spawn.
+    const flying = species === 'gaivota' && index === 2;
+    if (flying) {
+      group.position.set(
+        CONFIG.player.spawn.x - 26, 0, CONFIG.player.spawn.z - 4,
+      );
+    }
     const animal: Animal = {
       species, group, material, parts,
-      heading: rng() * Math.PI * 2,
-      state: 'pastar',
+      heading: flying ? Math.PI / 2 : rng() * Math.PI * 2,
+      state: flying ? 'voar' : 'pastar',
       hp: SPECIES[species].hp,
-      timer: 2 + rng() * 5,
+      timer: flying ? 14 : 2 + rng() * 5,
       target: { ...point },
       phase: rng() * 10,
       scale, rng,
       flashT: 0, respawnAt: 0,
       carcassParts: [], expiresAt: 0,
-      flyHeight: 0, wounded: false,
+      flyHeight: flying ? 5 : 0, wounded: false,
     };
     this.placeOnGround(animal);
     return animal;
@@ -540,8 +561,9 @@ export class Wildlife {
   private placeOnGround(animal: Animal): void {
     const { x, z } = animal.group.position;
     if (animal.species === 'peixe') {
-      const depth = -terrainHeight(x, z);
-      animal.group.position.y = -Math.min(0.45, Math.max(0.18, depth * 0.45));
+      // Rente à superfície: barbatana dorsal rompendo a água —
+      // fundo demais sumia sob o oceano quase opaco.
+      animal.group.position.y = -0.16;
     } else if (animal.state === 'voar') {
       animal.group.position.y = this.groundHeightAt(x, z) + animal.flyHeight;
     } else {
@@ -661,7 +683,7 @@ export class Wildlife {
         continue;
       }
       // Longe demais: recicla para habitat fora da vista (como nuvem).
-      if (distPlayer > 110 && animal.state !== 'preso') {
+      if (distPlayer > 125 && animal.state !== 'preso') {
         this.recycle(animal, playerPos, camDir);
         continue;
       }
@@ -708,21 +730,43 @@ export class Wildlife {
           animal.timer -= dt;
           const dir = this.fleeDirection(animal, playerPos);
           // Circula subindo, depois procura praia longe para pousar.
+          // Sem susto (jogador longe), circula a costa devagar em
+          // vez de fugir em linha reta até sumir no horizonte.
           const circling = animal.timer > 3;
-          const moveDir = circling
+          const calm = !scared && distPlayer > 18;
+          let moveDir = circling
             ? { x: dir.x * 0.4 - dir.z * 0.9, z: dir.z * 0.4 + dir.x * 0.9 }
             : dir;
-          this.moveAnimal(animal, moveDir, spec.fleeSpeed, dt);
-          const targetH = circling ? 9 + Math.sin(this.elapsed * 0.7 + animal.phase) * 2 : 0;
+          if (calm) {
+            const ring = Math.hypot(pos.x, pos.z) || 1;
+            const tx = pos.z / ring;
+            const tz = -pos.x / ring;
+            const radial = (ring - 74) / 40;
+            moveDir = {
+              x: tx - (pos.x / ring) * radial,
+              z: tz - (pos.z / ring) * radial,
+            };
+            const l = Math.hypot(moveDir.x, moveDir.z) || 1;
+            moveDir = { x: moveDir.x / l, z: moveDir.z / l };
+          }
+          this.moveAnimal(animal, moveDir, calm ? 4.6 : spec.fleeSpeed, dt);
+          // Não pousa perto do jogador: continua circulando alto
+          // (vida no céu) e só desce com a praia livre.
+          const targetH = circling || distPlayer <= 18
+            ? 8.5 + Math.sin(this.elapsed * 0.7 + animal.phase) * 2 : 0;
           animal.flyHeight = lerp(animal.flyHeight, targetH, Math.min(1, dt * 0.9));
           if (animal.timer <= 0 && animal.flyHeight < 0.6
-            && this.habitatOk('gaivota', pos.x, pos.z) && distPlayer > 26) {
+            && this.habitatOk('gaivota', pos.x, pos.z) && distPlayer > 18) {
             animal.state = 'pastar';
             animal.flyHeight = 0;
             animal.timer = 3 + animal.rng() * 5;
           } else if (animal.timer <= -6) {
-            this.recycle(animal, playerPos, camDir);
-            continue;
+            if (distPlayer < 55) {
+              animal.timer = 9 + animal.rng() * 5;
+            } else {
+              this.recycle(animal, playerPos, camDir);
+              continue;
+            }
           }
           this.placeOnGround(animal);
           this.animateAnimal(animal, dt, spec.fleeSpeed);
@@ -1027,14 +1071,34 @@ export class Wildlife {
     this.holes.clear();
     this.buriedTaken.clear();
     this.buriedRevealed.clear();
+    // Volta à mesma população inicial distribuída pelos habitats.
+    const counters = new Map<Species, number>();
+    const spotsBySpecies = new Map<Species, { x: number; z: number }[]>();
+    for (const species of SPECIES_LIST) {
+      spotsBySpecies.set(species, initialAnimalSpots(
+        species, SPECIES[species].count, CONFIG.seed,
+        CONFIG.player.spawn, terrainHeight, terrainSlope,
+      ));
+    }
     for (const animal of this.animals) {
-      animal.state = 'pastar';
+      const index = counters.get(animal.species) ?? 0;
+      counters.set(animal.species, index + 1);
+      const flying = animal.species === 'gaivota' && index === 2;
+      animal.state = flying ? 'voar' : 'pastar';
+      animal.flyHeight = flying ? 5 : 0;
+      animal.timer = flying ? 14 : 2 + animal.rng() * 5;
       animal.hp = SPECIES[animal.species].hp;
+      animal.wounded = false;
       animal.carcassParts = [];
       animal.group.visible = true;
       animal.group.rotation.z = 0;
-      const point = this.habitatPoint(animal.species, null, null, animal.rng);
+      const point = spotsBySpecies.get(animal.species)?.[index];
       if (point) animal.group.position.set(point.x, 0, point.z);
+      if (flying) {
+        animal.group.position.set(
+          CONFIG.player.spawn.x - 26, 0, CONFIG.player.spawn.z - 4,
+        );
+      }
       this.placeOnGround(animal);
     }
     this.deform();

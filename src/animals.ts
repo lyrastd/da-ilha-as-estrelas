@@ -41,32 +41,32 @@ export interface SpeciesSpec {
 
 export const SPECIES: Record<Species, SpeciesSpec> = {
   caranguejo: {
-    label: 'Caranguejo', plural: 'Caranguejos', count: 10, hp: 2,
-    walkSpeed: 0.55, fleeSpeed: 2.6, senseRadius: 6,
+    label: 'Caranguejo', plural: 'Caranguejos', count: 12, hp: 2,
+    walkSpeed: 0.55, fleeSpeed: 2.6, senseRadius: 5,
     bodyRadius: 0.34, bodyHeight: 0.16, trappable: true,
     yields: ['carne_crua'],
   },
   gaivota: {
-    label: 'Gaivota', plural: 'Gaivotas', count: 7, hp: 2,
-    walkSpeed: 0.8, fleeSpeed: 7.5, senseRadius: 11,
+    label: 'Gaivota', plural: 'Gaivotas', count: 9, hp: 2,
+    walkSpeed: 0.8, fleeSpeed: 7.5, senseRadius: 9,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
     yields: ['carne_crua', 'pena', 'pena', 'osso'],
   },
   tartaruga: {
     label: 'Tartaruga', plural: 'Tartarugas', count: 5, hp: 6,
-    walkSpeed: 0.35, fleeSpeed: 0.9, senseRadius: 4.5,
+    walkSpeed: 0.35, fleeSpeed: 0.9, senseRadius: 4,
     bodyRadius: 0.55, bodyHeight: 0.3, trappable: true,
     yields: ['carne_crua', 'carne_crua', 'couro', 'osso'],
   },
   porco: {
-    label: 'Porco do mato', plural: 'Porcos do mato', count: 8, hp: 9,
-    walkSpeed: 1.1, fleeSpeed: 5.6, senseRadius: 13,
+    label: 'Porco do mato', plural: 'Porcos do mato', count: 9, hp: 9,
+    walkSpeed: 1.1, fleeSpeed: 5.6, senseRadius: 11,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
     yields: ['carne_crua', 'carne_crua', 'carne_crua', 'couro', 'couro', 'osso', 'osso'],
   },
   peixe: {
-    label: 'Peixe', plural: 'Peixes', count: 14, hp: 1.5,
-    walkSpeed: 1.2, fleeSpeed: 4.2, senseRadius: 5,
+    label: 'Peixe', plural: 'Peixes', count: 16, hp: 1.5,
+    walkSpeed: 1.2, fleeSpeed: 4.2, senseRadius: 4.5,
     bodyRadius: 0.3, bodyHeight: 0, trappable: false,
     yields: ['carne_crua', 'osso'],
   },
@@ -81,7 +81,10 @@ export const SPECIES_LIST = Object.keys(SPECIES) as Species[];
  */
 export function fleeRadius(species: Species, playerSpeed: number): number {
   const base = SPECIES[species].senseRadius;
-  const factor = 0.55 + clamp(playerSpeed / 8, 0, 1) * 1.15;
+  // Parado o jogador chega bem perto; andando percebe no raio da
+  // espécie; correndo espanta de ~1,5× — fugir antes de ser visto
+  // esvaziava a ilha (observação do Thiago na Camada 4).
+  const factor = 0.45 + clamp(playerSpeed / 8, 0, 1) * 1.05;
   return base * factor;
 }
 
@@ -113,6 +116,123 @@ export function huntDamage(kind: ToolKind, integrity = 1): number {
 /** Golpes para abater com a ferramenta íntegra (para o teste). */
 export function hitsToKill(species: Species, kind: ToolKind): number {
   return Math.ceil(SPECIES[species].hp / huntDamage(kind, 1));
+}
+
+// --- Distribuição inicial ---------------------------------------------------
+
+/** Habitat de cada espécie pela altura (e inclinação) do terreno. */
+export function habitatOk(
+  species: Species,
+  height: number,
+  slope: number,
+): boolean {
+  switch (species) {
+    case 'caranguejo': return height > -0.2 && height < 1.0;
+    case 'gaivota': return height > 0.15 && height < 2.8;
+    case 'tartaruga': return height > 0.1 && height < 1.8;
+    case 'porco': return height > 1.7 && height < 21 && slope < 0.75;
+    case 'peixe': return height < -0.55 && height > -2.6;
+  }
+}
+
+/**
+ * Âncoras perto do spawn (deslocamento preferido em metros): a
+ * praia onde o jogador nasce já tem vida visível andando poucos
+ * passos — caranguejo e gaivota dos dois lados, tartaruga na
+ * areia, peixe no raso atrás, porco na mata à frente. Sem
+ * entregar de cara: tudo a 8–26 m, fora do raio de fuga de quem
+ * está parado.
+ */
+const SPAWN_ANCHORS: Record<Species, { dx: number; dz: number }[]> = {
+  caranguejo: [{ dx: -13, dz: 3 }, { dx: 14, dz: 4 }, { dx: -23, dz: 2 }],
+  gaivota: [{ dx: -16, dz: -1 }, { dx: 18, dz: 1 }],
+  tartaruga: [{ dx: 21, dz: 3 }],
+  porco: [{ dx: -7, dz: -15 }, { dx: 10, dz: -19 }],
+  peixe: [{ dx: -8, dz: 7 }, { dx: 9, dz: 8 }, { dx: 0, dz: 11 }],
+};
+
+/**
+ * População inicial distribuída pelos habitats: âncoras perto do
+ * spawn + o resto espalhado por setores angulares da ilha (cada
+ * animal no seu setor, porcos em manchas de dois), para a costa
+ * inteira e o interior lerem vivos andando. Determinístico pela
+ * seed. Nascimento fora da vista continua valendo só para
+ * reciclagem/renascimento durante o jogo.
+ */
+export function initialAnimalSpots(
+  species: Species,
+  count: number,
+  seed: number,
+  spawn: { x: number; z: number },
+  heightAt: (x: number, z: number) => number,
+  slopeAt: (x: number, z: number) => number,
+): { x: number; z: number }[] {
+  const rng = makeRng(seed ^ (0x51ab + species.length * 31337));
+  const ok = (x: number, z: number) => habitatOk(species, heightAt(x, z), slopeAt(x, z));
+  const spots: { x: number; z: number }[] = [];
+  const separated = (x: number, z: number, min: number) =>
+    spots.every((s) => Math.hypot(s.x - x, s.z - z) >= min);
+
+  // Âncora: ponto de habitat mais perto do deslocamento preferido.
+  for (const anchor of SPAWN_ANCHORS[species]) {
+    if (spots.length >= count) break;
+    const px = spawn.x + anchor.dx;
+    const pz = spawn.z + anchor.dz;
+    let best: { x: number; z: number } | null = null;
+    let bestScore = Infinity;
+    for (let ring = 0; ring <= 14; ring += 1.4) {
+      const steps = ring === 0 ? 1 : 16;
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2 + ring;
+        const x = px + Math.cos(a) * ring;
+        const z = pz + Math.sin(a) * ring;
+        if (!ok(x, z) || !separated(x, z, 6)) continue;
+        const distSpawn = Math.hypot(x - spawn.x, z - spawn.z);
+        if (distSpawn < 7.5 || distSpawn > 30) continue;
+        const score = Math.hypot(x - px, z - pz);
+        if (score < bestScore) { bestScore = score; best = { x, z }; }
+      }
+      if (best && ring > bestScore + 2) break;
+    }
+    if (best) spots.push(best);
+  }
+
+  // Setores: cada animal restante no seu pedaço da ilha.
+  const sectorOffset = species.length * 0.7;
+  while (spots.length < count) {
+    const index = spots.length;
+    const sectorIndex = species === 'porco' ? Math.floor(index / 2) : index;
+    const sectorCount = species === 'porco' ? Math.ceil(count / 2) : count;
+    const center = sectorOffset + (sectorIndex / sectorCount) * Math.PI * 2;
+    let placed: { x: number; z: number } | null = null;
+    for (let i = 0; i < 240 && !placed; i++) {
+      const widen = i > 140 ? 1.6 : 1;
+      const angle = center + (rng() - 0.5) * (Math.PI * 2 / sectorCount) * widen;
+      const radius = species === 'porco'
+        ? 14 + rng() * 48
+        : 46 + rng() * 56;
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      if (!ok(x, z)) continue;
+      if (Math.hypot(x - spawn.x, z - spawn.z) < 12) continue;
+      if (!separated(x, z, species === 'porco' ? 5 : 8)) continue;
+      // Porco prefere mata baixa/média, não o topo do platô.
+      if (species === 'porco' && heightAt(x, z) > 14 && rng() < 0.75) continue;
+      placed = { x, z };
+    }
+    if (!placed) {
+      // Último recurso: qualquer habitat da ilha.
+      for (let i = 0; i < 400 && !placed; i++) {
+        const angle = rng() * Math.PI * 2;
+        const radius = species === 'porco' ? rng() * 62 : 42 + rng() * 58;
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        if (ok(x, z) && separated(x, z, 4)) placed = { x, z };
+      }
+    }
+    spots.push(placed ?? { x: 0, z: -60 });
+  }
+  return spots;
 }
 
 // --- Pá: grade de buracos -------------------------------------------------
