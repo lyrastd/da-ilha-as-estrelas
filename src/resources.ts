@@ -34,13 +34,14 @@ import {
   emptyInventory, evaluateConstruction, migrateCrafted, migrateLoose,
   CONSTRUCTION_FAIL_MESSAGE, drinkShell, fillShell, returnPart, toolComponentUnits, toolIntegrity,
   recipeLine, toolDisplayName, toolPower, toolReachBonus, toolSwingCooldown, toolSwingFactor,
-  totalAvailable, weakestPartCondition, wearToolParts,
+  toolDurabilityHits, totalAvailable, weakestPartCondition, wearToolParts,
   type BookSpot, type ConstructionSelection, type CraftedItem, type Inventory,
   type ItemId, type LoosePart, type ToolKind,
 } from './items';
 import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
+import { sounds } from './audio';
 import {
   collapseDirection, evaluateStructureSupport, footprintSamples,
   looseBodyAt, pointSupported, rotatedPoint, stepLooseBody,
@@ -682,6 +683,11 @@ export class ResourceSystem {
   /** Arbustos/tufos balançando porque o jogador está dentro. */
   private activeBrush = new Set<string>();
   private lastSpeed = 0;
+  /** Passo por distância percorrida (v24): acumulador e estado. */
+  private stepAcc = 0;
+  private wasAirborne = false;
+  private wasInWater = false;
+  private prevFeetY = 0;
 
   private promptEl: HTMLElement | null;
   private inventoryEl: HTMLElement | null;
@@ -835,6 +841,8 @@ export class ResourceSystem {
       }
       const yielded = this.exploration.harvestWreck(component);
       if (!yielded) return;
+      sounds.swing();
+      sounds.impact('madeira', this.lastPlayerPos);
       this.swingT = 0;
       this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : tool.kind === 'espada' ? 0.03 : 0.04);
       this.gainItem(yielded, 1);
@@ -857,6 +865,8 @@ export class ResourceSystem {
       }
       const yielded = this.exploration.harvestCabin(component);
       if (!yielded) return;
+      sounds.swing();
+      sounds.impact('madeira', this.lastPlayerPos);
       this.swingT = 0;
       this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : tool.kind === 'espada' ? 0.03 : 0.04);
       this.gainItem(yielded, 1);
@@ -874,6 +884,7 @@ export class ResourceSystem {
       this.exploration.refresh();
       this.setAimedExtra(null);
       this.discoveries.add('livro');
+      sounds.found('livro', this.lastPlayerPos);
       this.showTextPopup('Livro de receitas!', 'livro');
       this.openBook();
       this.updateObjective();
@@ -885,6 +896,7 @@ export class ResourceSystem {
       }
       this.exploration.refresh();
       this.setAimedExtra(null);
+      sounds.found('pagina', this.lastPlayerPos);
       this.showTextPopup('Página solta!', 'pagina');
       this.openBook(spot);
       this.save();
@@ -917,6 +929,9 @@ export class ResourceSystem {
     for (const set of this.portionMeshes.values()) {
       set.setDistanceScale(this.graphicsSettings.vegetationDistance);
     }
+    sounds.setSettings(
+      this.graphicsSettings.soundEnabled, this.graphicsSettings.soundVolume,
+    );
     this.wildlife.setAnimalDrawDistances(
       this.graphicsSettings.animalDetailDistance,
       this.graphicsSettings.animalDrawDistance,
@@ -2381,6 +2396,15 @@ export class ResourceSystem {
 
   /** Ganha item empilhável com popup/contador/objetivo/save. */
   private gainItem(id: ItemId, qty: number, silent = false): void {
+    if (!silent) {
+      sounds.collect(
+        id === 'concha' || id === 'concha_agua' ? 'concha'
+          : id === 'fibra' || id === 'erva' ? 'fibra'
+          : id === 'fruta' || id === 'fruta_dourada' || id === 'flor' ? 'fruta'
+          : 'geral',
+        this.lastPlayerPos,
+      );
+    }
     this.inventory[id] += qty;
     this.refreshCounts(id);
     if (!silent) this.showTextPopup(`+${qty} ${ITEM_META[id].label}`, id);
@@ -2575,9 +2599,11 @@ export class ResourceSystem {
     });
     this.fusionMsg = result.message;
     if (!result.ok || !result.product) {
+      sounds.craft(false);
       this.refreshFusionUi();
       return;
     }
+    sounds.craft(true);
     // Consome gastas primeiro: a condição de cada unidade entra no
     // produto — reaproveitar parte gasta gera item já gasto nela.
     const units = allocateConsumption(this.inventory, this.looseParts, result.consumed);
@@ -2608,6 +2634,9 @@ export class ResourceSystem {
       this.crafted.push(tool);
       if (!this.equippedId) this.equippedId = tool.id;
       this.showTextPopup(`${toolDisplayName(tool)}!`, tool.kind);
+    }
+    if (result.discovery && !this.discoveries.has(result.discovery)) {
+      sounds.discovery();
     }
     if (result.discovery) this.discoveries.add(result.discovery);
     // A ferramenta de auxílio trabalha junto e desgasta um pouco.
@@ -2645,6 +2674,7 @@ export class ResourceSystem {
         .map((part) => `${part.trait ?? part.origin} ×${part.qty} (${Math.round(part.condition * 100)}%)`)
         .join(' · ');
       cell.title = `${toolDisplayName(tool)}${qualityLabel} · integridade ${Math.round(cond * 100)}%`
+        + ` · resistência ~${toolDurabilityHits(tool)} usos`
         + ` (${toolComponentUnits(tool)} componentes · força ${toolPower(tool).toFixed(1)}) — ${partsText}`;
       const icon = document.createElement('span');
       icon.className = 'cell-icon';
@@ -2654,7 +2684,7 @@ export class ResourceSystem {
       name.textContent = toolDisplayName(tool);
       const note = document.createElement('span');
       note.className = 'cell-note';
-      note.textContent = `${Math.round(cond * 100)}%${qualityLabel}`;
+      note.textContent = `${Math.round(cond * 100)}% · ~${toolDurabilityHits(tool)} usos${qualityLabel}`;
       const bar = document.createElement('span');
       bar.className = 'cond-bar';
       const fill = document.createElement('span');
@@ -2712,6 +2742,9 @@ export class ResourceSystem {
   private togglePanel(force?: boolean): void {
     if (!this.panelEl) return;
     const open = force ?? this.panelEl.classList.contains('hidden');
+    if (open !== !this.panelEl.classList.contains('hidden')) {
+      sounds.backpack(open);
+    }
     this.panelEl.classList.toggle('hidden', !open);
     if (open) {
       if (this.placement) this.cancelCampfirePlacement();
@@ -2767,14 +2800,18 @@ export class ResourceSystem {
 
   /** Abre o livro físico (completo) ou uma página solta recém-encontrada. */
   private openBook(pageSpot?: BookSpot): void {
+    sounds.book(true);
     this.togglePanel(false);
     if (document.pointerLockElement) document.exitPointerLock();
     if (pageSpot) {
-      this.bookView.open([buildLoosePage(pageSpot)], { loose: true });
+      this.bookView.open([buildLoosePage(pageSpot)], {
+        loose: true, onPageChange: () => sounds.page(),
+      });
     } else {
       this.bookView.open(buildBookPages(this.exploration.state.pagesTaken), {
         initialPage: this.bookPage,
         onPageChange: (page) => {
+          sounds.page();
           this.bookPage = page;
           this.save();
         },
@@ -2783,6 +2820,7 @@ export class ResourceSystem {
   }
 
   private closeBook(force = false): void {
+    if (this.bookView.isOpen) sounds.book(false);
     this.bookView.close(force);
   }
 
@@ -3177,6 +3215,7 @@ export class ResourceSystem {
     const unit = units[0];
     const load = makeFuelLoad(id, 1, unit.condition, unit.origin);
     if (load) pl.fire = addFuel(pl.fire!, load);
+    sounds.fuel(pl);
     this.showTextPopup(
       `${ITEM_META[id].label} no fogo (+${formatBurnTime(fuelSpec(id)?.seconds ?? 0)})`, id,
     );
@@ -3199,6 +3238,7 @@ export class ResourceSystem {
         returned.push(`${part.qty}× ${ITEM_META[part.item].label.toLowerCase()}`);
       }
     }
+    sounds.fuel(pl);
     this.refreshHand();
     this.showTextPopup(
       returned.length > 0
@@ -3213,12 +3253,14 @@ export class ResourceSystem {
     const result = collectAsh(pl.fire!);
     if (result.gained <= 0) return;
     pl.fire = result.fire;
+    sounds.ash(pl);
     this.inventory.cinza += result.gained;
     this.showTextPopup(`+${result.gained} cinza${result.gained > 1 ? 's' : ''}`, 'cinza');
     this.afterCampfireChange(pl);
   }
 
   private dismantleCampfire(pl: PlacedStructure): void {
+    sounds.dismantle();
     let fire = pl.fire!;
     if (fire.state === 'acesa') fire = smotherCampfire(fire);
     const returns = dismantleReturns(fire);
@@ -3271,12 +3313,14 @@ export class ResourceSystem {
     const pl = gesture.fire;
     if (!this.placed.includes(pl)) return;
     if (gesture.kind === 'acender') {
+      sounds.ignite(pl);
       pl.fire = igniteCampfire(pl.fire!);
       this.showTextPopup('O fogo pegou!', pl.kind);
       if (this.objectiveEl) {
         this.objectiveEl.textContent = 'Fogueira acesa — asse carne, alimente o fogo, abafe para guardar';
       }
     } else {
+      sounds.smother(pl);
       pl.fire = smotherCampfire(pl.fire!);
       this.showTextPopup(
         pl.fire.state === 'cinzas'
@@ -3308,6 +3352,7 @@ export class ResourceSystem {
     // Soltar e apertar de novo com o lado assado VIRA a carne.
     const flip = flipRoast(this.skewerMeat!.roast);
     if (flip.flipped) {
+      sounds.roastFlip(this.aimedCampfire ?? undefined);
       this.skewerMeat!.roast = flip.state;
       this.showTextPopup('Virou a carne no espeto', 'espeto');
       this.save();
@@ -3341,6 +3386,7 @@ export class ResourceSystem {
     const tool = this.equipped();
     if (tool?.kind !== 'espeto' || this.skewerMeat || this.inventory.carne_crua <= 0) return;
     this.inventory.carne_crua--;
+    sounds.skewerMeat(this.aimedCampfire ?? undefined);
     this.skewerMeat = { toolId: tool.id, roast: newRoast('espeto') };
     this.skewerFlipAngle = 0;
     this.showTextPopup('Carne espetada — segure o clique sobre o fogo para assar', 'espeto');
@@ -3369,6 +3415,7 @@ export class ResourceSystem {
 
   private mountTripe(pl: PlacedStructure): void {
     if (pl.tripe || this.inventory.tripe <= 0) return;
+    sounds.place(pl);
     this.inventory.tripe--;
     pl.tripe = { meat: null };
     this.rebuildPlaced();
@@ -3383,6 +3430,7 @@ export class ResourceSystem {
   private hangTripeMeat(pl: PlacedStructure): void {
     if (!pl.tripe || pl.tripe.meat || this.inventory.carne_crua <= 0) return;
     this.inventory.carne_crua--;
+    sounds.skewerMeat(pl);
     pl.tripe.meat = newRoast('tripe');
     this.rebuildPlaced();
     this.showTextPopup(
@@ -3690,6 +3738,9 @@ export class ResourceSystem {
     this.vegetation.setRockFraction(index, next / total);
     const tool = this.equipped();
     const cls = rockClass(rock.scale);
+    sounds.swing();
+    sounds.impact('pedra', rock);
+    if (next <= 0) sounds.rockDepleted(rock);
     if (tool && cls !== 'pequena') {
       this.swingT = 0;
       this.wearTool(tool, cls === 'grande' ? 0.045 : 0.035);
@@ -3705,6 +3756,7 @@ export class ResourceSystem {
   /** Concha como recipiente: encher na água (sem sede ainda, só a ação). */
   private fillShellWater(): void {
     if (!fillShell(this.inventory)) return;
+    sounds.shellWater('encher');
     this.shellAnim = { kind: 'encher', t: 0 };
     this.refreshHand();
     this.showTextPopup('Concha com água', 'concha_agua');
@@ -3718,6 +3770,7 @@ export class ResourceSystem {
   /** Beber esvazia a concha, que volta a ser concha comum. */
   private drinkShellWater(): void {
     if (!drinkShell(this.inventory)) return;
+    sounds.shellWater('beber');
     this.shellAnim = { kind: 'beber', t: 0 };
     this.refreshHand();
     this.showTextPopup('Você bebeu a água da concha');
@@ -3805,6 +3858,8 @@ export class ResourceSystem {
       return;
     }
     state.green++;
+    sounds.swing();
+    sounds.impact('arbusto', this.vegetation.treeSpots[index]);
     if (state.green >= 3) state.greenUntil = Date.now() + 5 * 60 * 1000;
     this.treeState.set(index, state);
     this.swingT = 0;
@@ -3870,6 +3925,7 @@ export class ResourceSystem {
   }
 
   private equip(id: string): void {
+    sounds.equip();
     this.stopRoastHold();
     this.shellEquipped = false;
     this.equippedId = this.equippedId === id ? null : id;
@@ -3906,6 +3962,7 @@ export class ResourceSystem {
       this.skewerMeat = null;
       this.stopRoastHold();
     }
+    sounds.dismantle();
     const parts = disassemble(this.inventory, tool, this.looseParts);
     this.crafted = this.crafted.filter((c) => c.id !== id);
     if (this.equippedId === id) this.equippedId = this.crafted[0]?.id ?? null;
@@ -3928,6 +3985,7 @@ export class ResourceSystem {
   private wearTool(tool: CraftedItem, amount: number): void {
     const { broken, becameCritical } = wearToolParts(tool, amount);
     if (broken.length > 0) {
+      sounds.toolBroke(this.lastPlayerPos);
       const { scraps } = breakTool(this.inventory, this.looseParts, tool, broken);
       this.crafted = this.crafted.filter((c) => c.id !== tool.id);
       if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
@@ -3940,6 +3998,7 @@ export class ResourceSystem {
       this.refreshHand();
       this.refreshPrompt();
     } else if (becameCritical) {
+      sounds.toolCritical();
       this.showTextPopup(`${toolDisplayName(tool)} quase quebrando (componente a ${Math.round(weakestPartCondition(tool) * 100)}%)`, 'alerta');
     }
     this.refreshHotbar();
@@ -4071,6 +4130,7 @@ export class ResourceSystem {
     const nowMs = performance.now();
     if (nowMs < this.nextSwingAt) return;
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
+    sounds.swing();
     this.swingT = 0;
     if (this.aimedRubble) {
       this.collectRubble(this.aimedRubble);
@@ -4134,6 +4194,7 @@ export class ResourceSystem {
     if (state.felledUntil > Date.now()) return;
     // Machado grande corta mais rápido: cada golpe vale por ~dois.
     state.hits += tool.kind === 'machado_grande' ? 2 : 1;
+    sounds.impact('madeira', this.vegetation.treeSpots[index]);
     this.treeShake.set(index, 0.09);
     this.vegetation.shakeTree(index, 0.09);
     this.gainItem('madeira', 1);
@@ -4143,6 +4204,7 @@ export class ResourceSystem {
       // Renasce devagar (10 min) e só longe do jogador — fonte no ciclo.
       state.felledUntil = Date.now() + 10 * 60 * 1000;
       this.vegetation.setTreeFelled(index, true);
+      sounds.treeFall(this.vegetation.treeSpots[index]);
       this.wildlife.refreshEnvironment();
       if (tool.kind === 'machado_grande') this.gainItem('madeira', 2, true);
       this.showTextPopup(tool.kind === 'machado_grande'
@@ -4189,6 +4251,7 @@ export class ResourceSystem {
       return;
     }
     this.inventory[placedKind]--;
+    sounds.place({ x, z });
     this.placed.push({
       kind: placedKind, x, y, z, rot: Math.atan2(dir.x, dir.z),
       integrity: placedKind === 'abrigo_reforcado' ? 2 : 1,
@@ -4389,6 +4452,7 @@ export class ResourceSystem {
       return;
     }
     this.inventory[placement.kind]--;
+    sounds.campfireArm(placement);
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
     this.placed.push({
       kind: placement.kind,
@@ -4834,6 +4898,7 @@ export class ResourceSystem {
         pl.fire = advanced.fire;
         if (pl.fire.state === 'acesa') pl.fire.lastBurnAt = Date.now();
         if (advanced.burnedOut) {
+          sounds.smother(pl);
           campfireChanged = true;
           this.showTextPopup(
             pl.kind === 'fogueira_grande'
@@ -4850,13 +4915,16 @@ export class ResourceSystem {
           pl.tripe!.meat = result.state;
           for (const event of result.events) {
             if (event === 'virou') {
+              sounds.roastFlip(pl);
               this.showTextPopup('A carne virou no tripé', 'tripe');
             } else if (event === 'pronta' && !result.state.notifiedReady) {
               result.state.notifiedReady = true;
+              sounds.roastReady(false, pl);
               this.showTextPopup('Carne pronta no tripé!', 'carne_assada');
               campfireChanged = true;
             } else if (event === 'queimou' && !result.state.notifiedBurned) {
               result.state.notifiedBurned = true;
+              sounds.roastReady(true, pl);
               this.showTextPopup('A carne queimou no tripé — esquecida no fogo', 'carne_queimada');
               campfireChanged = true;
             }
@@ -4907,10 +4975,12 @@ export class ResourceSystem {
           this.showTextPopup('Lado assado — solte e aperte de novo para virar', 'espeto');
         } else if (event === 'pronta' && !result.state.notifiedReady) {
           result.state.notifiedReady = true;
+          sounds.roastReady(false, pl);
           this.showTextPopup('Carne pronta no espeto!', 'carne_assada');
           campfireChanged = true;
         } else if (event === 'queimou' && !result.state.notifiedBurned) {
           result.state.notifiedBurned = true;
+          sounds.roastReady(true, pl);
           this.showTextPopup('A carne queimou no espeto — passou do ponto', 'carne_queimada');
           campfireChanged = true;
         }
@@ -5109,6 +5179,79 @@ export class ResourceSystem {
       const target = Math.min(1, speed / 4.6);
       this.bobAmount += (target - this.bobAmount) * Math.min(1, dt * 6);
       this.bobPhase += dt * (4 + speed * 1.1) * (speed > 0.3 ? 1 : 0);
+    }
+    // --- Som pelo lugar e pelo gesto (v24) ---
+    sounds.setListener(
+      playerPos.x, playerPos.y, playerPos.z, tmpDir.x, tmpDir.z,
+    );
+    {
+      const ground = this.groundHeightAt(playerPos.x, playerPos.z);
+      const feetY = playerPos.y - CONFIG.player.eyeHeight;
+      const radius = Math.hypot(playerPos.x, playerPos.z);
+      const sea = Math.min(1, Math.max(0,
+        (radius - 38) / 45 + (ground < 1.2 ? 0.45 : 0)
+        - Math.max(0, ground - 2) * 0.08));
+      const forest = Math.min(1, Math.max(0,
+        sourceDensity(playerPos.x, playerPos.z, ground) * 1.15
+        * (ground > 0.7 ? 1 : 0.25)));
+      const wind = Math.min(1, Math.max(0,
+        (Math.max(0, ground) - 3) / 14 + (radius > 80 ? 0.25 : 0)));
+      sounds.ambient(sea, forest, wind);
+      let nearestFire: PlacedStructure | null = null;
+      let nearestDist = Infinity;
+      let nearestIntensity = 0;
+      for (const pl of this.placed) {
+        if (!isCampfireKind(pl.kind) || pl.fire?.state !== 'acesa') continue;
+        const dist = Math.hypot(pl.x - playerPos.x, pl.z - playerPos.z);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearestFire = pl;
+          nearestIntensity = fireIntensity(pl.kind, pl.fire);
+        }
+      }
+      sounds.fire(nearestFire, nearestIntensity);
+      const sizzlePos = this.roastHold && this.aimedCampfire
+        ? this.aimedCampfire
+        : nearestFire?.tripe?.meat && !nearestFire.tripe.meat.burned
+          ? nearestFire : null;
+      sounds.sizzle(!!sizzlePos && roastingActive, sizzlePos ?? undefined);
+      // Passo por distância, superfície pelo chão real.
+      const moved = this.hasPrevPos
+        ? Math.hypot(
+          playerPos.x - this.prevPlayerPos.x,
+          playerPos.z - this.prevPlayerPos.z,
+        ) : 0;
+      const inWater = ground < -0.35;
+      const airborne = !inWater && feetY - ground > 0.32;
+      if (inWater && !this.wasInWater && this.lastSpeed > 1.2) {
+        sounds.splash(true);
+      } else if (!inWater && this.wasInWater) {
+        sounds.splash(false);
+      }
+      if (airborne && !this.wasAirborne && feetY > this.prevFeetY + 0.02) {
+        sounds.jump();
+      } else if (!airborne && this.wasAirborne && !inWater) {
+        sounds.land(feetY < this.prevFeetY - 0.5);
+      }
+      this.wasInWater = inWater;
+      this.wasAirborne = airborne;
+      this.prevFeetY = feetY;
+      if (moved > 0 && this.lastSpeed > 0.4) {
+        this.stepAcc += moved;
+        const stride = inWater ? 2.4 : this.lastSpeed > 6 ? 2.7 : 2.1;
+        if (this.stepAcc >= stride) {
+          this.stepAcc = 0;
+          if (inWater) sounds.swimStroke();
+          else if (!airborne) {
+            const surface = ground < 0.12 ? 'agua'
+              : this.wildlife.depressionAt(playerPos.x, playerPos.z) > 0.12
+                ? 'terra'
+                : terrainSlope(playerPos.x, playerPos.z) > 0.55 ? 'pedra'
+                : ground < 0.85 ? 'areia' : 'grama';
+            sounds.step(surface, this.lastSpeed > 6);
+          }
+        }
+      }
     }
     this.prevPlayerPos.copy(playerPos);
     this.hasPrevPos = true;

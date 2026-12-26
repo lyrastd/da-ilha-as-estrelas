@@ -56,6 +56,15 @@ const CONTROLS: ControlDef[] = [
       : percent(s.sharpnessIntensity),
   },
   {
+    key: 'soundVolume', group: 'Som',
+    label: 'Volume dos efeitos',
+    note: 'Mar, mata, fogo, bichos, impactos e interface. O som só começa depois do primeiro toque ou tecla.',
+    min: 0, max: 100, step: 1,
+    toSlider: (s) => s.soundVolume * 100,
+    fromSlider: (s, v) => { s.soundVolume = v / 100; },
+    format: (s) => s.soundVolume === 0 ? 'Mudo' : percent(s.soundVolume),
+  },
+  {
     key: 'brightness', group: 'Qualidade da imagem',
     label: 'Brilho',
     note: 'Exposição geral da cena, de dia e de noite.',
@@ -193,6 +202,8 @@ export class GraphicsMenu {
   private readonly dynamicNote: HTMLElement | null;
   private readonly sharpnessInput: HTMLInputElement | null;
   private readonly sharpnessNote: HTMLElement | null;
+  private readonly soundInput: HTMLInputElement | null;
+  private readonly soundNote: HTMLElement | null;
   private readonly rows = new Map<keyof GraphicsSettings, {
     def: ControlDef;
     input: HTMLInputElement;
@@ -212,6 +223,8 @@ export class GraphicsMenu {
     this.dynamicNote = document.getElementById('graphics-dynamic-note');
     this.sharpnessInput = document.getElementById('graphics-sharpness') as HTMLInputElement | null;
     this.sharpnessNote = document.getElementById('graphics-sharpness-note');
+    this.soundInput = document.getElementById('graphics-sound') as HTMLInputElement | null;
+    this.soundNote = document.getElementById('graphics-sound-note');
     this.buildControls();
     this.wire();
     this.refresh();
@@ -324,6 +337,11 @@ export class GraphicsMenu {
       this.refresh();
       this.onChange({ ...this.settings }, true);
     });
+    this.soundInput?.addEventListener('change', () => {
+      this.settings.soundEnabled = this.soundInput!.checked;
+      this.refresh();
+      this.onChange({ ...this.settings }, true);
+    });
     this.sharpnessInput?.addEventListener('change', () => {
       this.settings.sharpnessEnabled = this.sharpnessInput!.checked;
       this.refresh();
@@ -343,6 +361,14 @@ export class GraphicsMenu {
         ? 'Ligado: a resolução interna pode descer sozinha para manter a fluidez — é isso que pode embaçar. Ela volta ao valor escolhido quando sobra folga, e a nitidez acompanha o degrau.'
         : 'Desligado: vale exatamente o que você configurou abaixo, sem o jogo mexer sozinho. Para travar nítido, deixe a resolução interna em 100%.';
     }
+    if (this.soundInput) {
+      this.soundInput.checked = this.settings.soundEnabled;
+    }
+    if (this.soundNote) {
+      this.soundNote.textContent = this.settings.soundEnabled
+        ? 'Ligado: ambiente e bichos reais, impactos e passos gerados ao gesto. Volume no controle abaixo.'
+        : 'Desligado: nenhum efeito sonoro toca.';
+    }
     if (this.sharpnessInput) {
       this.sharpnessInput.checked = this.settings.sharpnessEnabled;
     }
@@ -352,8 +378,9 @@ export class GraphicsMenu {
         : 'Desligado: nenhuma passada de nitidez; a ampliação fica suave como antes.';
     }
     for (const { def, input, value } of this.rows.values()) {
-      input.disabled = def.key === 'sharpnessIntensity'
-        && !this.settings.sharpnessEnabled;
+      input.disabled = (def.key === 'sharpnessIntensity'
+        && !this.settings.sharpnessEnabled)
+        || (def.key === 'soundVolume' && !this.settings.soundEnabled);
       input.value = String(def.toSlider(this.settings));
       value.textContent = def.format(this.settings);
       input.setAttribute('aria-valuetext', def.format(this.settings));

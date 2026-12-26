@@ -383,17 +383,35 @@ function traitFor(
   item: ItemId,
   aid: ToolKind | null,
 ): { trait?: string; wearFactor?: number } {
-  if (role === 'cabo' && aid) return { trait: 'cabo talhado', wearFactor: 0.62 };
-  if (role === 'cabo' && item === 'madeira') return { trait: 'cabo de madeira maciça', wearFactor: 0.82 };
-  if (role === 'cabo' && item === 'bambu') return { trait: 'cabo de bambu', wearFactor: 0.8 };
-  if (role === 'amarra' && item === 'corda_grossa') return { trait: 'amarra de corda grossa', wearFactor: 0.55 };
-  if (role === 'amarra' && item === 'corda') return { trait: 'amarra de corda', wearFactor: 0.78 };
+  // Marcas COMBINAM (v24): auxílio adequado + material melhor na
+  // mesma parte multiplicam a resistência, e o nome diz os dois —
+  // nada de número escondido. Desmontar devolve a parte marcada.
+  const marks: Array<{ trait: string; wearFactor: number }> = [];
+  if (role === 'cabo' && aid) marks.push({ trait: 'cabo talhado', wearFactor: 0.62 });
+  if (role === 'cabo' && item === 'madeira') marks.push({ trait: 'cabo de madeira maciça', wearFactor: 0.82 });
+  if (role === 'cabo' && item === 'bambu') marks.push({ trait: 'cabo de bambu', wearFactor: 0.8 });
+  if (role === 'amarra' && item === 'corda_grossa') marks.push({ trait: 'amarra de corda grossa', wearFactor: 0.55 });
+  if (role === 'amarra' && item === 'corda') marks.push({ trait: 'amarra de corda', wearFactor: 0.78 });
+  if (role === 'amarra' && item === 'tecido') marks.push({ trait: 'amarra de tecido', wearFactor: 0.88 });
   if ((role === 'lamina' || role === 'cabeca' || role === 'cunha') && item === 'metal') {
-    return { trait: role === 'lamina' ? 'ponta de metal' : 'reforço de metal', wearFactor: 0.72 };
+    marks.push({
+      trait: role === 'lamina' ? 'ponta de metal' : 'reforço de metal',
+      wearFactor: 0.72,
+    });
   }
-  if (role === 'reforco' && item === 'tabua') return { trait: 'reforço de tábua', wearFactor: 0.8 };
-  if (role === 'reforco' && aid) return { trait: 'reforço entalhado', wearFactor: 0.75 };
-  return {};
+  if ((role === 'lamina' || role === 'cabeca' || role === 'cunha') && aid) {
+    marks.push({
+      trait: role === 'lamina' ? 'fio talhado' : 'cabeça moldada',
+      wearFactor: 0.78,
+    });
+  }
+  if (role === 'reforco' && item === 'tabua') marks.push({ trait: 'reforço de tábua', wearFactor: 0.8 });
+  if (role === 'reforco' && aid) marks.push({ trait: 'reforço entalhado', wearFactor: 0.75 });
+  if (marks.length === 0) return {};
+  return {
+    trait: marks.map((m) => m.trait).join(' + '),
+    wearFactor: Math.max(0.3, marks.reduce((acc, m) => acc * m.wearFactor, 1)),
+  };
 }
 
 /**
@@ -910,6 +928,10 @@ export function evaluateConstruction(
     id: '', kind, parts, quality, reinforcements: match.reinforcements,
   });
   const traits = [...new Set(parts.map((part) => part.trait).filter(Boolean))];
+  const durability = toolDurabilityHits({
+    id: '', kind, parts: parts.map((p) => ({ ...p })), quality,
+    reinforcements: match.reinforcements,
+  });
   return {
     ok: true,
     product: { tool: kind, parts, quality, reinforcements: match.reinforcements },
@@ -917,7 +939,8 @@ export function evaluateConstruction(
     message:
       `Você construiu: ${display}` +
       `${quality >= 2 ? ' (excelente)' : quality === 1 ? ' (boa)' : ''}` +
-      `${traits.length > 0 ? ` — ${traits.join(', ')}` : ''}!`,
+      `${traits.length > 0 ? ` — ${traits.join(', ')}` : ''}` +
+      ` · resistência ~${durability} usos!`,
     discovery: def.key,
     aidUsed: def.aid ? (aid ?? undefined) : undefined,
   };
@@ -992,6 +1015,47 @@ export function toolCondition(tool: CraftedItem): number {
 export function weakestPartCondition(tool: CraftedItem): number {
   if (tool.parts.length === 0) return 1;
   return Math.min(...tool.parts.map((part) => clampCondition(part.condition)));
+}
+
+/** Desgaste-base de um uso típico de cada ferramenta (o golpe comum dela). */
+export function typicalWearAmount(kind: ToolKind): number {
+  switch (kind) {
+    case 'pa': return 0.0059; // cavar areia/terra (v24)
+    case 'machado': case 'machado_grande': return 0.045;
+    case 'picareta': case 'picareta_reforcada': return 0.035;
+    case 'martelo': case 'martelo_pedra': return 0.035;
+    case 'adaga': return 0.02;
+    case 'espada': return 0.018;
+    case 'faca': return 0.02;
+    case 'faca_pedra': return 0.016;
+    case 'lanca': case 'lanca_longa': return 0.025;
+    case 'espeto': return 0.01;
+    default: return 0.02;
+  }
+}
+
+/**
+ * Resistência legível (v24): quantos usos típicos a ferramenta
+ * aguenta até a primeira parte quebrar, simulando o desgaste real
+ * parte a parte sobre uma cópia. É o número que a mochila mostra —
+ * material melhor, amarra melhor, excedente e auxílio sobem ele
+ * de forma visível, sem virar número escondido.
+ */
+export function toolDurabilityHits(tool: CraftedItem, amount?: number): number {
+  const perUse = amount ?? typicalWearAmount(tool.kind);
+  if (perUse <= 0 || tool.parts.length === 0) return 0;
+  const copy: CraftedItem = {
+    ...tool,
+    parts: tool.parts.map((part) => ({ ...part })),
+    reinforcements: { ...(tool.reinforcements ?? {}) },
+  };
+  let hits = 0;
+  while (hits < 100000) {
+    const { broken } = wearToolParts(copy, perUse);
+    hits++;
+    if (broken.length > 0) break;
+  }
+  return hits;
 }
 
 /** Unidades totais de componentes registrados (até 6). */
@@ -1129,7 +1193,7 @@ export function wearToolParts(tool: CraftedItem, amount: number): WearOutcome {
     // decrescente por nível.
     const qtyFactor = 1 / (1 + 0.35 * (Math.max(1, part.qty) - 1));
     const reinfLevel = Math.max(0, tool.reinforcements?.[part.role] ?? 0);
-    const reinfFactor = 1 / (1 + 0.15 * Math.sqrt(reinfLevel));
+    const reinfFactor = 1 / (1 + 0.35 * Math.sqrt(reinfLevel));
     const loss = amount * ROLE_WEAR[part.role] * materialWearFactor(part.item)
       * clampWearFactor(part.wearFactor) * qtyFactor * reinfFactor;
     part.condition = Math.max(0, before - loss);
@@ -1290,7 +1354,9 @@ export function assignPartConditions(parts: ItemPart[], units: AllocatedUnit[]):
       const unit = pool.splice(idx, 1)[0];
       // Qualidade da unidade reaproveitada (cabo talhado) e a marca
       // nova da construção se combinam: fica a mais resistente.
-      const trait = unit.trait ?? part.trait;
+      const trait = unit.trait && part.trait && unit.trait !== part.trait
+        ? `${unit.trait} + ${part.trait}`
+        : unit.trait ?? part.trait;
       const unitWf = clampWearFactor(unit.wearFactor);
       const partWf = clampWearFactor(part.wearFactor);
       // Fragilidade (concha > 1) manda; entre resistências, fica a maior.

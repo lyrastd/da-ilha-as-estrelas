@@ -14,6 +14,7 @@ import {
   type GraphicsSettings,
 } from './graphics';
 import { GraphicsMenu } from './graphics-menu';
+import { sounds } from './audio';
 
 /**
  * Ponto de entrada: monta a ilha, o céu/oceano, os recursos coletáveis
@@ -117,6 +118,7 @@ const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
 
 let graphicsSaveTimer = 0;
 function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
+  sounds.setSettings(settings.soundEnabled, settings.soundVolume);
   const previous = graphics;
   graphics = normalizeGraphicsSettings(settings, smallScreen());
   // Dinâmico: teto novo recomeça nele. Desligado, a escala exata

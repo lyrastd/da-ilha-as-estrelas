@@ -31,6 +31,7 @@ import {
 import { ITEM_META, type ItemId, type ToolKind } from './items';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 import { SimScheduler } from './simtick';
+import { sounds } from './audio';
 
 /**
  * Camada 4 — animais e pá no mundo.
@@ -149,6 +150,9 @@ interface Animal {
   scale: number;
   rng: () => number;
   flashT: number;
+  /** Último estado sonorizado (som só em mudança de estado, v24). */
+  soundState?: string;
+  soundAt?: number;
   respawnAt: number;
   carcassParts: ItemId[];
   expiresAt: number;
@@ -1423,6 +1427,7 @@ export class Wildlife {
         || moundInfo.material === 'pedra' || moundInfo.material === 'rocha';
       const isPick = toolKind === 'picareta' || toolKind === 'picareta_reforcada';
       if ((hard && !isPick) || (!hard && toolKind !== 'pa')) {
+        sounds.dig(isPick ? 'picareta' : 'pa', moundInfo.material, false, target.hit);
         this.spawnDigParticles(target.hit, 0xcfd4d8, 7, true);
         return {
           ok: false,
@@ -1446,6 +1451,8 @@ export class Wildlife {
         terrainHeight, terrainSlope,
       );
       this.markMoundGrass(placed.x, placed.z);
+      sounds.dig(toolKind === 'pa' ? 'pa' : 'picareta', moundInfo.material, true, target.hit);
+      sounds.mound({ x: placed.x, z: placed.z });
       this.spawnDigParticles(target.hit, EARTH_MATERIAL_COLOR[moundInfo.material], 9);
       this.deformAround(target.x, target.z, placed.x, placed.z);
       this.cb.excavationChanged?.(target.x, target.z);
@@ -1454,7 +1461,7 @@ export class Wildlife {
       return {
         ok: true,
         message: 'Terra do monte movida para o lado',
-        wear: 0.007, cooldown: 0.38,
+        wear: 0.004, cooldown: 0.38,
       };
     }
     const block = this.excavationBlock(target.x, target.z, target.depth);
@@ -1462,6 +1469,12 @@ export class Wildlife {
     const { layer } = target;
     const hit = excavationHit(layer, toolKind, quality);
     if (!hit.effective) {
+      sounds.dig(
+        toolKind === 'pa' ? 'pa'
+          : toolKind === 'machado' || toolKind === 'machado_grande' ? 'machado'
+          : 'picareta',
+        layer.material, false, target.hit,
+      );
       this.spawnDigParticles(target.hit, 0xcfd4d8, 7, true);
       return {
         ok: false,
@@ -1477,6 +1490,12 @@ export class Wildlife {
     this.pendingDig = {
       x: target.x, z: target.z, material: layer.material, hits: done,
     };
+    sounds.dig(
+      toolKind === 'pa' ? 'pa'
+        : toolKind === 'machado' || toolKind === 'machado_grande' ? 'machado'
+        : 'picareta',
+      layer.material, true, target.hit,
+    );
     this.spawnDigParticles(
       target.hit, layer.color, 6 + layer.hardness * 3,
     );
@@ -1517,6 +1536,7 @@ export class Wildlife {
       terrainHeight, terrainSlope, DIG_RADIUS,
     );
     this.markMoundGrass(placed.x, placed.z);
+    sounds.mound({ x: placed.x, z: placed.z });
     this.deformAround(target.x, target.z, placed.x, placed.z);
     this.cb.excavationChanged?.(placed.x, placed.z);
     // Soterrado aparece ao escavar até a profundidade dele.
@@ -1532,6 +1552,7 @@ export class Wildlife {
       }
     }
     if (revealed) {
+      sounds.buried({ x: target.x, z: target.z });
       this.rebuildBuriedMarkers();
       this.cb.discover('soterrado');
     }
@@ -1624,6 +1645,7 @@ export class Wildlife {
       0, this.earth.digDepth[index] - HOLE_STEP * fraction,
     );
     this.pendingDig = null;
+    sounds.fillHole({ x, z });
     this.deform({ x, z, radius: this.earth.digR[index] + 3.4 });
     // Aterrou por cima do soterrado: ele volta a ficar escondido.
     let changed = false;
@@ -1682,6 +1704,7 @@ export class Wildlife {
     const mz = this.earth.moundZ[mound];
     const x = this.earth.digX[dig];
     const z = this.earth.digZ[dig];
+    sounds.fillHole({ x, z });
     this.spawnDigParticles(
       new THREE.Vector3(mx, this.groundHeightAt(mx, mz) + 0.2, mz),
       0xa68a63, 7,
@@ -3059,6 +3082,24 @@ export class Wildlife {
       );
       if (simDt === 0) continue;
       const dtTick = simDt;
+      // Som de bicho só em mudança de estado (v24): alerta ao
+      // entrar em alerta, fuga ao começar a fugir/levantar voo
+      // fugindo, fosso ao cair preso. Nada de vocalização solta.
+      {
+        const fleeingNow = animal.fleeDistance > 0 && animal.fleeT > 0;
+        const soundKey = animal.state === 'preso' ? 'fosso'
+          : fleeingNow ? 'fuga'
+          : animal.state === 'alerta' ? 'alerta'
+          : 'calmo';
+        if (soundKey !== animal.soundState) {
+          const cooled = this.elapsed - (animal.soundAt ?? -99) > 2.5;
+          if (soundKey !== 'calmo' && cooled && distPlayer < 70) {
+            sounds.animal(animal.species, soundKey, pos);
+            animal.soundAt = this.elapsed;
+          }
+          animal.soundState = soundKey;
+        }
+      }
 
       // Fosso: bicho pequeno sobre escavação funda cai e fica
       // preso onde caiu — vale poço ou trincheira, pela
@@ -3750,6 +3791,10 @@ export class Wildlife {
       this.startFlee(best, true);
     }
     this.alertGroup(best, 1.6);
+    sounds.impact('carne', best.group.position);
+    sounds.animal(
+      best.species, best.hp <= 0 ? 'morto' : 'atingido', best.group.position,
+    );
     this.cb.discover('caca');
     if (best.hp <= 0) {
       best.state = 'morto';
@@ -3836,6 +3881,7 @@ export class Wildlife {
       consider(spot.x, this.groundHeightAt(spot.x, spot.z) + 0.25, spot.z, {
         label: `Pegar ${ITEM_META[spot.loot].label.toLowerCase()} desenterrado`,
         action: () => {
+          sounds.collect('geral', { x: spot.x, z: spot.z });
           this.buriedTaken.add(spot.id);
           this.rebuildBuriedMarkers();
           this.cb.gainItem(spot.loot);
@@ -3852,7 +3898,7 @@ export class Wildlife {
           aimed: {
             label: 'Tampar o buraco com terra do monte (clique cava o monte)',
             button: 'TAMPAR',
-            wear: 0.007,
+            wear: 0.004,
             action: () => {
               if (this.fillFromMound(playerPos, camDir)) {
                 this.cb.popup('Terra do monte no buraco', 'pa');
@@ -3920,6 +3966,7 @@ export class Wildlife {
     const before = carcassStage(animal.species, animal.carcassParts);
     const part = animal.carcassParts.shift();
     if (!part) return;
+    sounds.collect('carcaca', animal.group.position);
     this.cb.gainItem(part);
     if (animal.carcassParts.length === 0) {
       animal.state = 'sumido';

@@ -1327,12 +1327,14 @@ export function excavationHit(
   return {
     effective,
     hitsNeeded,
-    // Pá mais resistente (v23): desgaste a 45% no solo dela —
-    // golpe concentrado não pode custar a ferramenta em dobro.
+    // Pá resistente (v23 45%, v24 28%): desgaste bem menor no
+    // solo dela — cavar é o trabalho dela, não pode custar a
+    // ferramenta em poucos buracos. Fora do solo dela também
+    // alivia, sem virar ferramenta de pedra.
     wear: (effective
       ? 0.014 + layer.hardness * 0.007
       : layer.tool === 'pa' ? 0.012 : 0.035)
-      * (toolKind === 'pa' ? 0.45 : 1),
+      * (toolKind === 'pa' ? 0.28 : 1),
     cooldown: 0.3 + layer.hardness * 0.09,
   };
 }

@@ -233,6 +233,43 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v24, efeitos sonoros na mistura escolhida pelo Thiago
+(ambiente e bichos reais livres; impactos, passos, escavação e
+interface gerados por código), cada som amarrado ao evento real —
+passo por distância e solo, impacto por material, coleta,
+construção e falha sem dica, fogo acendendo/crepitando por
+distância/apagando, carne assando com chiado/pronta/queimou,
+mar/mata/vento cruzando conforme o lugar, bicho só em mudança de
+estado pela posição, água na concha e beber, cavar pá/picareta
+por camada, monte assentando, mochila/livro/página/diário.
+Volume e ligar/desligar no menu de Opções, salvos; áudio só após
+o primeiro gesto e falha de amostra vira silêncio, nunca trava.
+Gravações reais CC0 embutidas (530.014 bytes de .ogg): mar
+"Gentle Ocean Waves Loop" de kkenny101, mata "ambient_brazilianwoods"
+de pa_909, fogo "Fireplace crackling" de cribbler, gaivota
+"Seagull single call" de steaq, garça "Heron" de Aenimamusica,
+porco "Pig - Grunt" de JarredGibb e cabra "Goats - Billy Goat
+Bleat"/"Goat Bleat" de TheKingOfGeeks360 — todas do Freesound,
+licença Creative Commons 0 conferida na página de cada som.
+**Regra permanente do Thiago (vale da v24 em diante, todas as
+camadas): a cada nova modificação aplicável, já adicionar o
+respectivo efeito sonoro junto, amarrado ao evento real, na
+mistura aprovada** — som novo entra no catálogo
+(`src/sound-events.ts`), dispara do evento (nunca de
+temporizador solto) e é conferido no registro da bancada.
+Na mesma v24: pá ainda mais resistente (desgaste a 28% no solo
+dela; pá base ~180 golpes em areia/terra, era ~143 na v23) e
+modos de aumentar a resistência na construção de forma legível —
+material/amarra melhores, excedente reforçando e auxílio
+adequado combinam marcas nomeadas na parte ("ponta de metal +
+fio talhado"), a mochila mostra integridade e resistência em
+usos (~N golpes) e desmontar devolve as partes com o reforço
+marcado. Medido: pá base ~180 → pá reforçada (tábua excedente +
+cabo excedente + corda grossa excedente + auxílio) ~420 golpes;
+adaga base ~45 → adaga de metal com cabo de madeira maciça,
+amarra de corda grossa e auxílio ~124 usos. Sem dica de receita:
+descoberta por experimento e livro, como antes.
+
 Na v23, ajustes pedidos pelo Thiago após validar a v22: raio do golpe de escavação 1,8 → 1,15 m (fatia de 0,25 m: ~1,03 → ~0,42 m³, buraco cresce devagar e com controle, monte menor assentando ao lado), pá mais resistente (desgaste a 45% no solo dela; amarra dupla, parte que manda, ~64 → ~143 golpes em areia/terra) e tampar pelo monte — mirando o monte com a pá, E/botão TAMPAR devolve terra dele ao buraco vizinho na mesma proporção até tampar e o monte esgotar, clique continua cavando o monte para o lado e aterrar mirando o buraco continua igual.
 
 Na v22, três correções relatadas pelo Thiago jogando: (1)

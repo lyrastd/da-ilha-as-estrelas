@@ -53,6 +53,10 @@ export interface GraphicsSettings {
   oceanShine: number;
   /** Brilho das estrelas à noite (1 = atual). */
   starBrightness: number;
+  /** Efeitos sonoros ligados (v24). */
+  soundEnabled: boolean;
+  /** Volume geral dos sons (0–1). */
+  soundVolume: number;
 }
 
 export const SHADOW_MAP_SIZES = [0, 256, 512, 1024, 2048, 4096] as const;
@@ -83,6 +87,8 @@ export function defaultGraphicsSettings(smallScreen: boolean): GraphicsSettings 
     cloudAmount: 1,
     oceanShine: 1,
     starBrightness: 1,
+    soundEnabled: true,
+    soundVolume: 0.8,
   };
 }
 
@@ -142,6 +148,10 @@ export function normalizeGraphicsSettings(
     cloudAmount: clamp(numberOr(data.cloudAmount, base.cloudAmount), 0, 1),
     oceanShine: clamp(numberOr(data.oceanShine, base.oceanShine), 0, 2),
     starBrightness: clamp(numberOr(data.starBrightness, base.starBrightness), 0, 2),
+    soundEnabled: typeof data.soundEnabled === 'boolean'
+      ? data.soundEnabled
+      : base.soundEnabled,
+    soundVolume: clamp(numberOr(data.soundVolume, base.soundVolume), 0, 1),
   };
 }
 
@@ -166,6 +176,8 @@ export function graphicsPreset(
     cloudAmount: current.cloudAmount,
     oceanShine: current.oceanShine,
     starBrightness: current.starBrightness,
+    soundEnabled: current.soundEnabled,
+    soundVolume: current.soundVolume,
   };
   switch (preset) {
     case 'desempenho':
