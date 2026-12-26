@@ -39,18 +39,18 @@ interface CoastControl {
 }
 
 const COAST_CONTROLS: CoastControl[] = [
-  { angle: -180, radius: 104, sandiness: 0.75 }, // enseada oeste
-  { angle: -150, radius: 138, sandiness: 0.25 }, // lóbulo noroeste
-  { angle: -120, radius: 145, sandiness: 0.45 },
-  { angle: -90, radius: 131, sandiness: 0.8 }, // praia do norte
-  { angle: -60, radius: 152, sandiness: 0.05 }, // ponta nordeste rochosa
-  { angle: -30, radius: 141, sandiness: 0.15 },
-  { angle: 0, radius: 121, sandiness: 0.55 }, // leste misto
-  { angle: 30, radius: 111, sandiness: 0.95 }, // baía sudeste
-  { angle: 60, radius: 128, sandiness: 1 },
-  { angle: 90, radius: 125, sandiness: 1 }, // praia larga do spawn
-  { angle: 120, radius: 138, sandiness: 0.35 },
-  { angle: 150, radius: 128, sandiness: 0.1 }, // sudoeste rochoso
+  { angle: -180, radius: 78, sandiness: 0.75 }, // enseada oeste
+  { angle: -150, radius: 104, sandiness: 0.25 }, // lóbulo noroeste
+  { angle: -120, radius: 109, sandiness: 0.45 },
+  { angle: -90, radius: 98, sandiness: 0.8 }, // praia do norte
+  { angle: -60, radius: 114, sandiness: 0.05 }, // ponta nordeste rochosa
+  { angle: -30, radius: 106, sandiness: 0.15 },
+  { angle: 0, radius: 91, sandiness: 0.55 }, // leste misto
+  { angle: 30, radius: 83, sandiness: 0.95 }, // baía sudeste
+  { angle: 60, radius: 96, sandiness: 1 },
+  { angle: 90, radius: 94, sandiness: 1 }, // praia larga do spawn
+  { angle: 120, radius: 104, sandiness: 0.35 },
+  { angle: 150, radius: 96, sandiness: 0.1 }, // sudoeste rochoso
 ];
 
 /** Interpola um campo dos controles da costa (Catmull-Rom periódico). */
@@ -194,13 +194,13 @@ export function clearOfTrees(
  * lerem como regiões, não como salpico uniforme.
  */
 export function forestPatch(x: number, z: number): number {
-  const n = fbm(x * 0.0138 + 13.7, z * 0.0138 - 4.2, CONFIG.seed ^ 0xde51, 3);
+  const n = fbm(x * 0.0184 + 13.7, z * 0.0184 - 4.2, CONFIG.seed ^ 0xde51, 3);
   return smoothstep(0.34, 0.68, n);
 }
 
 /** Mancha de mato: ruído próprio, deslocado do das árvores. */
 export function brushPatch(x: number, z: number): number {
-  const n = fbm(x * 0.017 - 8.4, z * 0.017 + 11.9, CONFIG.seed ^ 0xb705, 3);
+  const n = fbm(x * 0.0227 - 8.4, z * 0.0227 + 11.9, CONFIG.seed ^ 0xb705, 3);
   return smoothstep(0.3, 0.7, n);
 }
 

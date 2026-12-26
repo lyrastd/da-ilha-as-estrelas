@@ -298,6 +298,23 @@ forte (combustível guardado) e sons de chuva/trovão distante/
 vento amarrados ao evento real. O streaming acompanha a
 visibilidade: marcos de 500 m ficam sempre além do que a
 condição deixa ler; calor/chuva encurtam o raio e aliviam junto.
+
+Na Camada 5 · v4, meio-termo e gerenciamento amortizado: ilha
+de 160 → 120 m de raio (costa ~78–114 m), conteúdo proporcional
+à área — árvores 242, pedras 132, grama+mato 2.530, fontes 221,
+fauna 36 — e save migra por layout 8 (×0,75 do layout 7,
+×12/19 do dobro, ×8/19 da triplicada, ×24/19 da original),
+preservando construções, terra mexida, troncos e pátio no lugar
+relativo. Nenhum custo de gestão cai num quadro só: troca de
+bloco de streaming entra em fila com orçamento por quadro (perto
+troca na hora, longe espera dentro da névoa), vegetação e fontes
+atualizam em rodízio de conjuntos, clima recalcula a 4 Hz,
+sombra nunca redesenha no quadro da troca de bloco, rebrota da
+casca refaz em fatias e alocação pequena sai do caminho do
+quadro. Bancada SwiftShader no spawn olhando a mata (relativa):
+0,92 → 1,16 fps, pior quadro 1.583 → 1.283 ms, 217.720 →
+177.760 triângulos e 872 → 783 chamadas. Close em
+`preview-mao/v56-depois.png`; bancada `preview-mao/v56.mjs`.
 Bancada SwiftShader no mesmo spawn: 241.070 → 217.720
 triângulos, 953 → 872 chamadas, 0,91 → 1,12 fps relativos.
 Closes em `preview-mao/v55-*.png`; bancada `preview-mao/v55.mjs`.

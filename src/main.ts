@@ -170,7 +170,7 @@ function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
   vegetation.setDrawDistanceScale(
     graphics.vegetationDistance * climate.streamScale,
   );
-  vegetation.updateCulling(camera.position);
+  vegetation.updateCulling(camera.position, true);
   // Fontes e bichos: distância guardada/aplicada pelo ResourceSystem.
   resources.setGraphicsSettings(graphics, false);
   if (persist) {
@@ -230,6 +230,11 @@ window.addEventListener('resize', () => {
 
 const clock = new THREE.Clock();
 let elapsed = 0;
+let climateT = Infinity;
+let appliedWetness = -1;
+const FOG_RAIN = new THREE.Color(0x8fa3b0);
+const FOG_HEAT = new THREE.Color(0xe8d9b8);
+const FOG_DUSK = new THREE.Color(0xd9a06a);
 const shadowAnchor = new THREE.Vector3(Infinity, 0, Infinity);
 let shadowHour = -Infinity;
 let shadowAt = -Infinity;
@@ -246,7 +251,7 @@ function animate(): void {
   if (graphics.dynamicResolution && dynamicRes.update(rawDt)) applyResolution();
   if (!graphicsMenu.isOpen) player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
-  vegetation.updateCulling(camera.position);
+  const streamChanges = vegetation.updateCulling(camera.position);
   // Portal suave (v16): dentro da cabana/caverna, grama e mato
   // longe encolhem gradual (52–72 m fora, 22–38 m dentro) — o
   // exterior distante sai do desenho sem piscada na porta.
@@ -256,7 +261,12 @@ function animate(): void {
     (52 + (22 - 52) * grassRange) * graphics.vegetationDistance,
     (72 + (38 - 72) * grassRange) * graphics.vegetationDistance,
   );
-  {
+  // Clima amortizado (v4): recalcula a 4 Hz, não a cada
+  // quadro — chuva/calor/névoa mudam em minutos de jogo, e o
+  // custo sai do caminho do quadro e do pico do golpe/bloco.
+  climateT += dt;
+  if (climateT >= 0.25) {
+    climateT = 0;
     const coast = coastMetrics(player.position.x, player.position.z);
     const ground = terrainHeight(player.position.x, player.position.z);
     const forest = sourceDensity(player.position.x, player.position.z, ground);
@@ -273,7 +283,10 @@ function animate(): void {
     resources.setWeather(climate);
     sky.setWeather(climate);
     sounds.weather(climate.rain, climate.wind, climate.thunder);
-    setTerrainWetness(terrain, climate.wetness);
+    if (Math.abs(climate.wetness - appliedWetness) > 0.01) {
+      appliedWetness = climate.wetness;
+      setTerrainWetness(terrain, climate.wetness);
+    }
   }
   resources.update(dt, camera, player.position);
   weatherVisual.update(
@@ -284,9 +297,14 @@ function animate(): void {
     elapsed, player.position,
     climateHourOverride === null ? resources.hour : climateHourOverride % 24,
   );
-  if (player.position.distanceTo(shadowAnchor) > 18
-    || Math.abs(resources.hour - shadowHour) > 0.03
-    || elapsed - shadowAt > 1) {
+  // Sombra sem pico coincidente (v4): só quando o sol/jogador
+  // andaram de verdade, no máximo a cada 2,5 s, e nunca no
+  // mesmo quadro em que blocos de streaming trocaram — adia
+  // um quadro em vez de somar os dois custos.
+  if ((player.position.distanceTo(shadowAnchor) > 18
+    || Math.abs(resources.hour - shadowHour) > 0.05)
+    && elapsed - shadowAt > 2.5
+    && streamChanges === 0) {
     renderer.shadowMap.needsUpdate = true;
     shadowAnchor.copy(player.position);
     shadowHour = resources.hour;
@@ -303,11 +321,11 @@ function animate(): void {
   fogAbove.near = graphics.fogNear * (climate.fogNear / 160);
   fogAbove.far = graphics.fogFar * (climate.fogFar / 460);
   if (climate.rain > 0.03) {
-    fogAbove.color.lerp(new THREE.Color(0x8fa3b0), climate.rain * 0.55);
+    fogAbove.color.lerp(FOG_RAIN, climate.rain * 0.55);
   } else if (climate.heat > 0.03) {
-    fogAbove.color.lerp(new THREE.Color(0xe8d9b8), climate.heat * 0.38);
+    fogAbove.color.lerp(FOG_HEAT, climate.heat * 0.38);
   } else if (climate.duskDust > 0.03) {
-    fogAbove.color.lerp(new THREE.Color(0xd9a06a), climate.duskDust * 0.34);
+    fogAbove.color.lerp(FOG_DUSK, climate.duskDust * 0.34);
   }
   fog.color.copy(fogAbove.color).lerp(fogBelow.color, player.submersion);
   fog.near = fogAbove.near + (fogBelow.near - fogAbove.near) * player.submersion;

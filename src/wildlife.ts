@@ -141,6 +141,9 @@ interface Animal {
   group: THREE.Group;
   material: THREE.MeshStandardMaterial;
   parts: Record<string, THREE.Object3D>;
+  /** Partes de detalhe (perna/pinça/asa) em lista pronta (v4). */
+  detailParts: THREE.Object3D[];
+  detailVisible?: boolean;
   heading: number;
   state: AnimalState;
   hp: number;
@@ -1115,6 +1118,8 @@ export class Wildlife {
   gameHours = START_HOUR;
   private regrowthCheckT = 0;
   private lastRegrowthHours = 0;
+  /** Rebrota amortizada (v4): regiões em fila, poucas por quadro. */
+  private regrowthQueue: { x: number; z: number; radius: number }[] = [];
   /** Fatia rachando: golpes já dados no ponto/material atuais. */
   private pendingDig: {
     x: number; z: number; material: string; hits: number;
@@ -2178,7 +2183,7 @@ export class Wildlife {
         return true;
       case 'lagarto':
         // Pedra quente e borda seca: costa rochosa ou interior.
-        return coast.inland > -3 && coast.inland < 101;
+        return coast.inland > -3 && coast.inland < 76;
       case 'cabra':
         return coast.inland > 9;
       case 'garca':
@@ -2223,7 +2228,7 @@ export class Wildlife {
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
       const radius = species === 'porco' || species === 'cabra' || species === 'borboleta'
-        ? rng() * 115 : species === 'lagarto' ? 40 + rng() * 121 : 71 + rng() * 108;
+        ? rng() * 86 : species === 'lagarto' ? 30 + rng() * 91 : 53 + rng() * 81;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;
@@ -2289,6 +2294,12 @@ export class Wildlife {
       gazeHeading: heading, gazeTarget: heading, gazeTimer: 1 + rng() * 2,
       distractedT: 0, vigilanceT: 1 + rng() * 2, alertPose: 0,
       group, material, parts,
+      detailParts: Object.entries(parts)
+        .filter(([name]) => name.startsWith('leg') || name.startsWith('claw')
+          || name.startsWith('fin') || name.startsWith('wingTip')
+          || name.startsWith('eye') || name.startsWith('ear')
+          || name === 'tail')
+        .map(([, part]) => part),
       heading,
       state: flying ? 'voar' : 'pastar',
       hp: SPECIES[species].hp,
@@ -3391,10 +3402,31 @@ export class Wildlife {
     if (this.regrowthCheckT <= 0) {
       this.regrowthCheckT = 18;
       if ((this.earth.digCount > 0 || this.earth.moundCount > 0)
-        && this.gameHours - this.lastRegrowthHours > 0.4) {
+        && this.gameHours - this.lastRegrowthHours > 0.4
+        && this.regrowthQueue.length === 0) {
         this.lastRegrowthHours = this.gameHours;
-        this.deform();
+        // Em vez de deformar a ilha inteira num quadro, enfileira
+        // cada buraco/monte e refaz a cor em fatias (v4).
+        for (let i = 0; i < this.earth.digCount; i++) {
+          if (this.earth.digDepth[i] > 0.005) {
+            this.regrowthQueue.push({
+              x: this.earth.digX[i], z: this.earth.digZ[i],
+              radius: this.earth.digR[i] + 1.5,
+            });
+          }
+        }
+        for (let i = 0; i < this.earth.moundCount; i++) {
+          if (this.earth.moundH[i] > 0.005) {
+            this.regrowthQueue.push({
+              x: this.earth.moundX[i], z: this.earth.moundZ[i],
+              radius: this.earth.moundR[i] + 1.5,
+            });
+          }
+        }
       }
+    }
+    for (let i = 0; i < 2 && this.regrowthQueue.length > 0; i++) {
+      this.deform(this.regrowthQueue.shift());
     }
     // Ciclo do dia (v15): noite recolhe ave e borboleta e
     // acalma porco/cabra; fuga continua fuga (sobrevivência).
@@ -3443,17 +3475,17 @@ export class Wildlife {
       }
       // Streaming do bicho: fora do raio ele dorme — sem
       // simulação, sem desenho, posição guardada no registro.
-      // O raio acompanha o clima (165/175 m limpo, menos na
+      // O raio acompanha o clima (124/132 m limpo, menos na
       // chuva), sempre além do que a condição deixa ler.
       // Preso no fosso e carcaça nunca dormem: são alteração do
       // jogador e voltam exatamente como ficaram.
       if (animal.state !== 'preso') {
         if (animal.streamAwake === false
-          && distPlayer > 165 * this.weatherStreamScale) {
+          && distPlayer > 124 * this.weatherStreamScale) {
           animal.group.visible = false;
           continue;
         }
-        if (distPlayer > 175 * this.weatherStreamScale) {
+        if (distPlayer > 132 * this.weatherStreamScale) {
           animal.streamAwake = false;
           animal.group.visible = false;
           continue;
@@ -3462,7 +3494,7 @@ export class Wildlife {
       }
       // Longe demais de verdade: recicla para habitat fora da
       // vista (como nuvem), sem exilar a população.
-      if (distPlayer > 205 && animal.state !== 'preso') {
+      if (distPlayer > 154 && animal.state !== 'preso') {
         this.recycle(animal, playerPos, camDir);
         continue;
       }
@@ -3535,12 +3567,9 @@ export class Wildlife {
       // Detalhe de perna/pinça/barbatana só de perto: longe fica
       // a silhueta do corpo/asa/cauda, sem pesar em draw calls.
       const detailVisible = distPlayer < this.animalDetailDistance;
-      for (const [name, part] of Object.entries(animal.parts)) {
-        if (name.startsWith('leg') || name.startsWith('claw') || name.startsWith('fin')
-          || name.startsWith('wingTip') || name.startsWith('eye')
-          || name.startsWith('ear') || name === 'tail') {
-          part.visible = detailVisible;
-        }
+      if (animal.detailVisible !== detailVisible) {
+        animal.detailVisible = detailVisible;
+        for (const part of animal.detailParts) part.visible = detailVisible;
       }
       // Bicho terrestre longe demais: além da distância do menu
       // (160 m no padrão) é meia dúzia de pixels na névoa leve —
@@ -4361,6 +4390,7 @@ export class Wildlife {
 
   /** Devolve o visual do bicho vivo (renascimento/reciclagem). */
   private restoreAliveVisual(animal: Animal): void {
+    animal.detailVisible = undefined;
     for (const [name, part] of Object.entries(animal.parts)) {
       part.visible = name !== 'carcassMeat' && name !== 'carcassSkeleton';
     }

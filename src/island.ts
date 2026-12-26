@@ -75,19 +75,18 @@ export function terrainHeight(x: number, z: number): number {
   // Colinas mais largas e baixas e ruído fino contido: a subida
   // varia de inclinação sem quebrar em degraus (pedido do Thiago
   // na v4 — a bancada quantizada de antes fazia platô e salto).
-  // Ilha de 160 m (Camada 5 · v3): centros e larguras das colinas
-  // acompanham a escala da costa, altura como na triplicada — relevo de
-  // ilha grande, não montanha esticada nem planície.
+  // Ilha de 120 m (Camada 5 · v4): centros e larguras das colinas
+  // acompanham a escala da costa (×0,75 da v3), altura preservada.
   let interior = 1.2 + 8.8 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
-  interior += gaussianHill(x, z, -47, -40, 5.2, 53);
-  interior += gaussianHill(x, z, 47, -20, 3.6, 43);
-  interior += gaussianHill(x, z, -10, 34, 2.3, 48);
-  interior += gaussianHill(x, z, 57, -57, 3, 28);
-  interior += gaussianHill(x, z, -71, 47, 2.5, 33);
-  interior += gaussianHill(x, z, -84, -17, 2.8, 35);
-  interior += gaussianHill(x, z, 74, 37, 2.2, 37);
-  interior += gaussianHill(x, z, 10, -84, 2.6, 40);
-  interior += gaussianHill(x, z, -30, 74, 1.9, 36);
+  interior += gaussianHill(x, z, -35, -30, 5.2, 40);
+  interior += gaussianHill(x, z, 35, -15, 3.6, 32);
+  interior += gaussianHill(x, z, -8, 26, 2.3, 36);
+  interior += gaussianHill(x, z, 43, -43, 3, 21);
+  interior += gaussianHill(x, z, -53, 35, 2.5, 25);
+  interior += gaussianHill(x, z, -63, -13, 2.8, 26);
+  interior += gaussianHill(x, z, 56, 28, 2.2, 28);
+  interior += gaussianHill(x, z, 8, -63, 2.6, 30);
+  interior += gaussianHill(x, z, -23, 56, 1.9, 27);
   interior += (fbm(x * 0.0099 + 7.3, z * 0.0099 - 2.1, CONFIG.seed) - 0.5) * 4.6;
   interior += (fbm(x * 0.03, z * 0.03, CONFIG.seed + 77, 3) - 0.5) * 0.35;
 
@@ -1218,7 +1217,7 @@ export interface Vegetation {
    */
   setRockFraction: (index: number, fraction: number) => void;
   /** Corte de desenho por blocos (v16): liga/desliga pela distância. */
-  updateCulling: (camPos: THREE.Vector3) => void;
+  updateCulling: (camPos: THREE.Vector3, force?: boolean) => number;
   /** Distância de desenho da vegetação do menu (v18), em escala. */
   setDrawDistanceScale: (scale: number) => void;
   /** Portal (v16): faixa de encolhimento da grama/mato por distância. */
@@ -1357,6 +1356,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // Conjuntos instanciados em blocos espaciais (v16): cada tipo
   // entra aqui para o corte por distância/enquadramento.
   const chunkedSets: ChunkedInstances[] = [];
+  let cullingCursor = 0;
   const chunked = (
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
@@ -2178,8 +2178,26 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     rockSpots,
     rockColliders,
     setRockFraction,
-    updateCulling: (camPos: THREE.Vector3): void => {
-      for (const set of chunkedSets) set.updateVisibility(camPos);
+    updateCulling: (camPos: THREE.Vector3, force = false): number => {
+      // Amortização (v4): poucos conjuntos por quadro em
+      // rodízio, orçamento global de trocas de bloco — o
+      // gerenciamento inteiro nunca cai num quadro só.
+      // Abertura/menu (force) aplica tudo de uma vez.
+      if (force) {
+        let applied = 0;
+        for (const set of chunkedSets) {
+          applied += set.updateVisibility(camPos, Infinity);
+        }
+        return applied;
+      }
+      let applied = 0;
+      const perFrame = Math.min(6, chunkedSets.length);
+      for (let i = 0; i < perFrame; i++) {
+        const set = chunkedSets[cullingCursor % chunkedSets.length];
+        cullingCursor++;
+        applied += set.updateVisibility(camPos, 2);
+      }
+      return applied;
     },
     setDrawDistanceScale: (scale: number): void => {
       for (const set of chunkedSets) set.setDistanceScale(scale);

@@ -293,12 +293,12 @@ export function explorationSpots(): Record<BookSpot, { x: number; z: number }> {
   }, [], 0);
   const cabin = findSpot(rng, (x, z, h, s) => {
     const coast = coastMetrics(x, z);
-    return coast.inland > 27 && h > 2 && h < 11 && s < 0.38;
-  }, [wreck], 51);
+    return coast.inland > 20 && h > 2 && h < 11 && s < 0.38;
+  }, [wreck], 38);
   const cave = findSpot(rng, (x, z, h, s) => {
     const coast = coastMetrics(x, z);
-    return coast.inland > 20 && h > 5 && s > 0.22 && s < 0.62;
-  }, [wreck, cabin], 47);
+    return coast.inland > 15 && h > 5 && s > 0.22 && s < 0.62;
+  }, [wreck, cabin], 35);
   return { naufragio: wreck, cabana: cabin, caverna: cave };
 }
 

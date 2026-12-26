@@ -64,79 +64,79 @@ export interface SpeciesSpec {
 
 export const SPECIES: Record<Species, SpeciesSpec> = {
   caranguejo: {
-    label: 'Caranguejo', plural: 'Caranguejos', count: 8, hp: 2,
+    label: 'Caranguejo', plural: 'Caranguejos', count: 6, hp: 2,
     walkSpeed: 0.55, fleeSpeed: 2.8, visionRange: 10,
     visionHalfAngle: 2.25, hearingRange: 7, distractionChance: 0.46,
     bodyRadius: 0.34, bodyHeight: 0.16, trappable: true,
-    groupSizes: [3, 3, 2], groupRadius: 3.2, alarmRadius: 12,
+    groupSizes: [3, 3], groupRadius: 3.2, alarmRadius: 12,
     yields: ['carne_crua'], swim: 'bom', wadeDepth: 0.65, huntable: true,
   },
   gaivota: {
-    label: 'Gaivota', plural: 'Gaivotas', count: 6, hp: 2,
+    label: 'Gaivota', plural: 'Gaivotas', count: 5, hp: 2,
     walkSpeed: 0.8, fleeSpeed: 7.8, visionRange: 24,
     visionHalfAngle: 1.28, hearingRange: 12, distractionChance: 0.2,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
-    groupSizes: [3, 3], groupRadius: 4.5, alarmRadius: 20,
+    groupSizes: [3, 2], groupRadius: 4.5, alarmRadius: 20,
     yields: ['pena', 'pena', 'carne_crua', 'osso'], swim: 'flutua', wadeDepth: 0.35, huntable: true,
   },
   tartaruga: {
-    label: 'Tartaruga', plural: 'Tartarugas', count: 3, hp: 6,
+    label: 'Tartaruga', plural: 'Tartarugas', count: 2, hp: 6,
     walkSpeed: 0.35, fleeSpeed: 1, visionRange: 9,
     visionHalfAngle: 1.18, hearingRange: 5, distractionChance: 0.3,
     bodyRadius: 0.55, bodyHeight: 0.3, trappable: true,
-    groupSizes: [1, 1, 1], groupRadius: 0, alarmRadius: 0,
+    groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
     yields: ['couro', 'carne_crua', 'carne_crua', 'osso'], swim: 'bom', wadeDepth: 0.8, huntable: true,
   },
   porco: {
-    label: 'Porco do mato', plural: 'Porcos do mato', count: 8, hp: 9,
+    label: 'Porco do mato', plural: 'Porcos do mato', count: 6, hp: 9,
     walkSpeed: 1.1, fleeSpeed: 5.9, visionRange: 26,
     visionHalfAngle: 1.06, hearingRange: 16, distractionChance: 0.42,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
-    groupSizes: [3, 3, 2], groupRadius: 5.5, alarmRadius: 18,
+    groupSizes: [3, 3], groupRadius: 5.5, alarmRadius: 18,
     yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso', 'osso'],
     swim: 'ruim', wadeDepth: 0.32, huntable: true,
   },
   peixe: {
-    label: 'Peixe', plural: 'Peixes', count: 9, hp: 1.5,
+    label: 'Peixe', plural: 'Peixes', count: 7, hp: 1.5,
     walkSpeed: 1.2, fleeSpeed: 4.5, visionRange: 10,
     visionHalfAngle: 2.35, hearingRange: 6, distractionChance: 0.26,
     bodyRadius: 0.22, bodyHeight: 0, trappable: false,
-    groupSizes: [3, 3, 3], groupRadius: 2.6, alarmRadius: 10,
+    groupSizes: [3, 2, 2], groupRadius: 2.6, alarmRadius: 10,
     yields: ['carne_crua', 'osso'], swim: 'aquatico', wadeDepth: 99, huntable: true,
   },
   lagarto: {
-    label: 'Lagarto', plural: 'Lagartos', count: 3, hp: 2.5,
+    label: 'Lagarto', plural: 'Lagartos', count: 2, hp: 2.5,
     walkSpeed: 0.75, fleeSpeed: 4.2, visionRange: 15,
     visionHalfAngle: 1.85, hearingRange: 8, distractionChance: 0.38,
     bodyRadius: 0.3, bodyHeight: 0.18, trappable: true,
-    groupSizes: [1, 1, 1], groupRadius: 0, alarmRadius: 0,
+    groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
     yields: ['couro', 'carne_crua'], swim: 'nao_nada', wadeDepth: 0.1,
     huntable: true,
   },
   cabra: {
-    label: 'Cabra', plural: 'Cabras', count: 5, hp: 7,
+    label: 'Cabra', plural: 'Cabras', count: 4, hp: 7,
     walkSpeed: 1.15, fleeSpeed: 6.4, visionRange: 28,
     visionHalfAngle: 1.22, hearingRange: 15, distractionChance: 0.34,
     bodyRadius: 0.52, bodyHeight: 0.62, trappable: false,
-    groupSizes: [3, 2], groupRadius: 5, alarmRadius: 19,
+    groupSizes: [2, 2], groupRadius: 5, alarmRadius: 19,
     yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso'],
     swim: 'ruim', wadeDepth: 0.3, huntable: true,
   },
   garca: {
-    label: 'Garça', plural: 'Garças', count: 3, hp: 2.5,
+    label: 'Garça', plural: 'Garças', count: 2, hp: 2.5,
     walkSpeed: 0.65, fleeSpeed: 8.4, visionRange: 27,
     visionHalfAngle: 1.34, hearingRange: 12, distractionChance: 0.24,
     bodyRadius: 0.34, bodyHeight: 0.72, trappable: false,
-    groupSizes: [2, 1], groupRadius: 4.2, alarmRadius: 20,
+    groupSizes: [1, 1], groupRadius: 4.2, alarmRadius: 20,
     yields: ['pena', 'pena', 'carne_crua', 'osso'],
     swim: 'flutua', wadeDepth: 0.55, huntable: true,
   },
   borboleta: {
-    label: 'Borboleta', plural: 'Borboletas', count: 3, hp: 0.5,
+    label: 'Borboleta', plural: 'Borboletas', count: 2, hp: 0.5,
     walkSpeed: 1.25, fleeSpeed: 2.6, visionRange: 7,
     visionHalfAngle: 2.5, hearingRange: 3, distractionChance: 0.55,
     bodyRadius: 0.14, bodyHeight: 0.1, trappable: false,
-    groupSizes: [2, 1], groupRadius: 3.2, alarmRadius: 6,
+    groupSizes: [1, 1], groupRadius: 3.2, alarmRadius: 6,
     yields: [], swim: 'voa', wadeDepth: 0, huntable: false,
   },
 };
@@ -545,7 +545,7 @@ export function animalGroupId(species: Species, index: number): number {
  * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 8;
+export const ANIMAL_POPULATION_VERSION = 9;
 
 /**
  * Saúde da população: viva o bastante e com algum bicho na
@@ -624,15 +624,15 @@ export function initialAnimalSpots(
   }
 
   const radiusRange: Record<Species, [number, number]> = {
-    porco: [24, 101],
-    caranguejo: [77, 162],
-    gaivota: [77, 162],
-    tartaruga: [77, 162],
-    peixe: [98, 179],
-    lagarto: [51, 155],
-    cabra: [27, 111],
-    garca: [77, 165],
-    borboleta: [30, 121],
+    porco: [18, 76],
+    caranguejo: [58, 122],
+    gaivota: [58, 122],
+    tartaruga: [58, 122],
+    peixe: [74, 134],
+    lagarto: [38, 116],
+    cabra: [20, 83],
+    garca: [58, 124],
+    borboleta: [23, 91],
   };
   const memberSpread: Record<Species, [number, number]> = {
     porco: [2.2, 4.8],
@@ -664,7 +664,7 @@ export function initialAnimalSpots(
       let bestScore = Infinity;
       for (let i = 0; i < 520; i++) {
         const angle = sectorCenter + (rng() - 0.5) * sectorWidth;
-        const [rMin, rMax] = nearSpawnSchool ? [128, 137] as const : radiusRange[species];
+        const [rMin, rMax] = nearSpawnSchool ? [96, 103] as const : radiusRange[species];
         const radius = rMin + rng() * (rMax - rMin);
         const x = Math.cos(angle) * radius;
         const z = Math.sin(angle) * radius;
@@ -1364,19 +1364,19 @@ export function buriedSpots(
   seed: number,
   heightAt: (x: number, z: number) => number,
   slopeAt: (x: number, z: number) => number,
-  count = 24,
+  count = 14,
 ): BuriedSpot[] {
   const rng = makeRng(seed ^ 0x50e77a);
   const spots: BuriedSpot[] = [];
   let guard = 0;
   while (spots.length < count && guard++ < 20000) {
     const angle = rng() * Math.PI * 2;
-    const radius = 36 + rng() * 140;
+    const radius = 27 + rng() * 105;
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const h = heightAt(x, z);
     if (!diggableSoil(h, slopeAt(x, z)) || h < 0.25) continue;
-    if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 28)) continue;
+    if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 21)) continue;
     spots.push({
       id: spots.length,
       x,

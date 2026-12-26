@@ -72,6 +72,10 @@ interface Chunk {
   radius: number;
   /** Na cena agora (streaming); fora do raio, fora da cena. */
   active: boolean;
+  /** Estado que o streaming quer (fila amortizada, v4). */
+  wanted: boolean;
+  /** Distância² à câmera na última varredura (prioridade). */
+  distSq: number;
   instances: number;
 }
 
@@ -200,7 +204,8 @@ export class ChunkedInstances {
       // Nasce fora da cena: quem entra é o streaming, pelo raio.
       this.chunks.push({
         mesh, centerX, centerZ, radius,
-        active: false, instances: indices.length,
+        active: false, wanted: false, distSq: Infinity,
+        instances: indices.length,
       });
     }
   }
@@ -221,6 +226,8 @@ export class ChunkedInstances {
 
   private lastCamX = Infinity;
   private lastCamZ = Infinity;
+  /** Fila de trocas de bloco, reusada entre quadros (v4). */
+  private readonly pending: Chunk[] = [];
 
   /**
    * Distância de desenho do menu (v18): escala a distância do
@@ -245,37 +252,69 @@ export class ChunkedInstances {
   }
 
   /**
-   * Streaming: bloco dentro do raio entra na cena, fora sai —
-   * com histerese de 12 m na saída para não piscar na fronteira.
-   * O desvanecimento por instância cobre a entrada na faixa
-   * final do raio, dentro da névoa leve.
+   * Streaming amortizado (Camada 5 · v4): a varredura de
+   * distâncias é aritmética barata e continua inteira, mas
+   * entrar/sair da cena — o que dispara upload e recompila
+   * lista de desenho — entra numa fila com orçamento por
+   * quadro, do bloco mais perto para o mais longe. Bloco
+   * perto (< 45 m) é urgente e troca na hora; o resto espera
+   * poucos quadros dentro da névoa/desvanecimento, sem pico
+   * coincidente com golpe, sombra ou clima. `budget`
+   * Infinity (abertura/menu) aplica tudo de uma vez.
+   * Devolve quantas trocas aplicou neste quadro.
    */
-  updateVisibility(camPos: THREE.Vector3): void {
+  updateVisibility(camPos: THREE.Vector3, budget = 3): number {
     if (!Number.isFinite(this.maxDistance)) {
+      let applied = 0;
       for (const chunk of this.chunks) {
-        if (!chunk.active) { chunk.active = true; this.group.add(chunk.mesh); }
+        chunk.wanted = true;
+        if (!chunk.active) {
+          chunk.active = true;
+          this.group.add(chunk.mesh);
+          applied++;
+        }
       }
-      return;
+      this.pending.length = 0;
+      return applied;
     }
-    // Cache entre quadros próximos (dirty flag, v16): câmera andou
-    // menos de 2 m, o conjunto ativo é o mesmo.
-    if (Math.hypot(camPos.x - this.lastCamX, camPos.z - this.lastCamZ) < 2) return;
-    this.lastCamX = camPos.x;
-    this.lastCamZ = camPos.z;
-    for (const chunk of this.chunks) {
-      const limit = chunk.active ? this.maxDistance + 12 : this.maxDistance;
-      const inside = chunkWithinDistance(
-        chunk.centerX, chunk.centerZ, chunk.radius,
-        camPos.x, camPos.z, limit,
-      );
-      if (inside && !chunk.active) {
-        chunk.active = true;
-        this.group.add(chunk.mesh);
-      } else if (!inside && chunk.active) {
-        chunk.active = false;
-        this.group.remove(chunk.mesh);
+    // Cache entre quadros próximos (dirty flag, v16): câmera
+    // andou menos de 2 m, o conjunto querido é o mesmo — mas a
+    // fila pendente continua drenando com o orçamento.
+    if (Math.hypot(camPos.x - this.lastCamX, camPos.z - this.lastCamZ) >= 2) {
+      this.lastCamX = camPos.x;
+      this.lastCamZ = camPos.z;
+      this.pending.length = 0;
+      for (const chunk of this.chunks) {
+        const dx = chunk.centerX - camPos.x;
+        const dz = chunk.centerZ - camPos.z;
+        chunk.distSq = dx * dx + dz * dz;
+        const limit = chunk.active ? this.maxDistance + 12 : this.maxDistance;
+        chunk.wanted = chunkWithinDistance(
+          chunk.centerX, chunk.centerZ, chunk.radius,
+          camPos.x, camPos.z, limit,
+        );
+        if (chunk.wanted !== chunk.active) this.pending.push(chunk);
       }
+      this.pending.sort((a, b) => a.distSq - b.distSq);
     }
+    let applied = 0;
+    while (this.pending.length > 0) {
+      const chunk = this.pending[0];
+      const urgent = chunk.distSq < 45 * 45;
+      if (!urgent && applied >= budget) break;
+      this.pending.shift();
+      if (chunk.wanted === chunk.active) continue;
+      chunk.active = chunk.wanted;
+      if (chunk.active) this.group.add(chunk.mesh);
+      else this.group.remove(chunk.mesh);
+      applied++;
+    }
+    return applied;
+  }
+
+  /** Trocas de bloco ainda na fila (bancada/teste). */
+  pendingChunks(): number {
+    return this.pending.length;
   }
 
   /** Blocos atualmente na cena (bancada/teste). */

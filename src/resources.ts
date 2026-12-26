@@ -133,10 +133,11 @@ const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
  * naufrágio, cabana e estruturas colocadas são preservados.
  * 5 = ilha triplicada (v25). 6 = ilha no dobro + streaming
  * (Camada 5 · v2). 7 = ilha de 160 m e densidade menor
- * (Camada 5 · v3): posições acompanham a razão dos raios,
- * mesmo lugar relativo, sem perder alteração do jogador.
+ * (Camada 5 · v3). 8 = meio-termo de 120 m (Camada 5 · v4):
+ * posições acompanham a razão dos raios, mesmo lugar
+ * relativo, sem perder alteração do jogador.
  */
-const WORLD_LAYOUT_VERSION = 7;
+const WORLD_LAYOUT_VERSION = 8;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -595,6 +596,14 @@ export class ResourceSystem {
   private meshes = new Map<ResourceType, ChunkedInstances>();
   /** Instâncias das porções coletáveis (frutinhas / lâminas). */
   private portionMeshes = new Map<ResourceType, ChunkedInstances>();
+  private streamSetsCache: ChunkedInstances[] | null = null;
+  private streamCursor = 0;
+  private get streamSets(): ChunkedInstances[] {
+    if (!this.streamSetsCache) {
+      this.streamSetsCache = [...this.meshes.values(), ...this.portionMeshes.values()];
+    }
+    return this.streamSetsCache;
+  }
   private inventory: Inventory = emptyInventory();
   private aimed: ResourceItem | null = null;
   private aimedExtra: Interactable | null = null;
@@ -2167,8 +2176,8 @@ export class ResourceSystem {
       // esgotamento por índice/id não corresponde mais às posições
       // novas — descarta só isso, preservando o resto do save.
       const sameLayout = data.layoutVersion === WORLD_LAYOUT_VERSION;
-      // Ilha de 160 m (Camada 5 · v3): layout 6 acompanha
-      // ×16/19, triplicada ×32/57 e original ×32/19.
+      // Ilha de 120 m (Camada 5 · v4): layout 7 acompanha
+      // ×0,75, dobro ×12/19, triplicada ×8/19 e original ×24/19.
       // Construções, terra mexida,
       // carcaças, troncos e pátio vão ao mesmo lugar relativo,
       // reassentados na altura nova; inventário, ferramentas,
@@ -2176,8 +2185,9 @@ export class ResourceSystem {
       // índice (fonte/árvore/pedra/soterrado) e objetos
       // deslocados resetam: índices são do layout novo.
       const positionScale = sameLayout ? 1
-        : data.layoutVersion === 6 ? 16 / 19
-        : data.layoutVersion === 5 ? 32 / 57 : 32 / 19;
+        : data.layoutVersion === 7 ? 0.75
+        : data.layoutVersion === 6 ? 12 / 19
+        : data.layoutVersion === 5 ? 8 / 19 : 24 / 19;
       if (data.inventory) {
         for (const id of ITEM_IDS) {
           const v = data.inventory[id];
@@ -5937,8 +5947,18 @@ export class ResourceSystem {
         this.clockEl.textContent = text;
       }
     }
-    for (const set of this.meshes.values()) set.updateVisibility(camera.position);
-    for (const set of this.portionMeshes.values()) set.updateVisibility(camera.position);
+    // Fontes em rodízio amortizado (v4): poucos conjuntos por
+    // quadro, orçamento pequeno de trocas — urgente perto
+    // continua na hora dentro de cada conjunto.
+    {
+      const sets = this.streamSets;
+      const perFrame = Math.min(5, sets.length);
+      for (let i = 0; i < perFrame; i++) {
+        sets[this.streamCursor % sets.length]
+          .updateVisibility(camera.position, 2);
+        this.streamCursor++;
+      }
+    }
     camera.getWorldDirection(tmpDir);
     this.currentPlayerPos = playerPos;
     this.lastPlayerPos.copy(playerPos);
