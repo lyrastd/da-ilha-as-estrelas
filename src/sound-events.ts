@@ -40,6 +40,8 @@ export const SOUND_EVENTS = [
   'bicho-caranguejo', 'bicho-tartaruga', 'bicho-lagarto',
   'bicho-peixe', 'bicho-atingido', 'bicho-morto', 'bicho-fosso',
   'bicho-fuga',
+  // Subir em bicho maior (v11): peso, susto e queda do dorso
+  'bicho-subir', 'bicho-peso', 'bicho-cair',
   // Escavação e água na concha
   'cavar-pa', 'cavar-picareta', 'cavar-machado-raiz', 'cavar-falha',
   'monte-assentando', 'tampar-buraco', 'soterrado-revelado',

@@ -138,7 +138,7 @@ const player = new Player(
   renderer.domElement,
   [...vegetation.colliders, ...resources.colliders],
   (x, z, feetY) => resources.platformHeightAt(x, z, feetY),
-  () => resources.dynamicColliders(),
+  () => resources.playerColliders(),
   (x, z, feetY) => resources.brushSlowFactorAt(x, z, feetY),
   (x, z) => resources.groundHeightAt(x, z),
 );
@@ -479,6 +479,9 @@ function animate(): void {
     }
   }
   if (!mainMenuOpen) resources.update(dt, camera, player.position);
+  // Bicho carregando no dorso move o jogador dentro do
+  // resources: câmera reassenta no mesmo quadro (v11).
+  if (!mainMenuOpen) player.syncCamera();
   if (!mainMenuOpen) weatherVisual.update(
     dt, elapsed, climate, player.position,
     (x, z) => resources.groundHeightAt(x, z),

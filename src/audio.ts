@@ -936,6 +936,42 @@ class SoundEngine {
     }
   }
 
+  /**
+   * Subir em bicho maior (v11): baque macio do peso pousando
+   * no dorso + voz real do bicho assustado (porco/cabra) ou
+   * ruído grave do casco (tartaruga). Dispara no pouso em cima,
+   * nunca por temporizador.
+   */
+  rideMount(species: string, pos: SoundPos): void {
+    this.noise('bicho-subir', {
+      dur: 0.24, freq: species === 'tartaruga' ? 340 : 460,
+      sweepTo: 190, type: 'lowpass', gain: 0.3, pos, range: 30,
+    });
+    this.animal(species, 'alerta', pos);
+  }
+
+  /** Bicho sacudindo com o peso: corpo/roçando + voz urgente. */
+  rideWeight(species: string, pos: SoundPos, intensity = 1): void {
+    const k = Math.min(1, Math.max(0.25, intensity));
+    this.noise('bicho-peso', {
+      dur: 0.34, freq: species === 'tartaruga' ? 420 : 760,
+      sweepTo: 260, type: 'bandpass', q: 0.7,
+      gain: 0.16 + k * 0.16, pos, range: 35,
+    });
+    this.animal(species, 'fuga', pos);
+  }
+
+  /** Cair do dorso: escorregão curto; o baque no chão é a aterrissagem. */
+  rideFall(species: string, pos: SoundPos): void {
+    this.noise('bicho-cair', {
+      dur: 0.3, freq: 950, sweepTo: 320, type: 'bandpass',
+      gain: 0.2, pos, range: 30,
+    });
+    if (species === 'porco' || species === 'cabra') {
+      this.animal(species, 'fuga', pos);
+    }
+  }
+
   // --- Escavação e concha ------------------------------------------------------
 
   dig(tool: 'pa' | 'picareta' | 'machado', material: string, effective: boolean, pos?: SoundPos): void {

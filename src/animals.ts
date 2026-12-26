@@ -375,6 +375,226 @@ export function stepFlightPose(
 }
 
 /**
+ * Colisão e subida em bicho maior (Camada 5 · v11).
+ *
+ * Todo bicho vivo é corpo sólido: o topo abaixo é a altura
+ * física do corpo no modelo (antes da escala do indivíduo),
+ * usada para o jogador não atravessar nem ficar dentro dele.
+ * Porco, cabra e tartaruga têm dorso de verdade: uma elipse
+ * orientada pelo rumo do corpo, com topo abaulado — centro
+ * mais alto, borda descendo. É essa elipse que apoia o pé de
+ * quem pula/sobe em cima; fora dela, não há apoio e cai.
+ */
+const ANIMAL_BODY_TOP: Record<Species, number> = {
+  caranguejo: 0.38,
+  gaivota: 0.58,
+  tartaruga: 0.67,
+  porco: 1.16,
+  peixe: 0.3,
+  lagarto: 0.52,
+  cabra: 1.22,
+  garca: 1.08,
+  borboleta: 0.16,
+};
+
+export function animalBodyTopOffset(species: Species): number {
+  return ANIMAL_BODY_TOP[species];
+}
+
+export interface RideableSpec {
+  /** Meia-extensão do dorso ao longo do corpo (m, sem escala). */
+  halfLength: number;
+  /** Meia-extensão do dorso de lado a lado (m, sem escala). */
+  halfWidth: number;
+  /** Altura do centro do dorso sobre o apoio do bicho (m). */
+  backHeight: number;
+  /** Quanto o topo desce do centro até a borda da elipse (m). */
+  edgeDrop: number;
+  /**
+   * Folga de escalada: a lateral só empurra quem está abaixo
+   * deste tanto sob o topo. Quem pula (pulo ~1,13 m) ou vem de
+   * pedra/encosta entra sobre o dorso em vez de bater numa
+   * parede invisível; quem anda no chão continua barrado.
+   */
+  climbAllowance: number;
+  /** Equilíbrio inicial de um indivíduo médio (s de margem). */
+  balanceBase: number;
+  /** Força típica da sacudida para se livrar do peso (0..1). */
+  shakeStrength: number;
+  /** Quanto o peso freia o bicho (multiplicador de velocidade). */
+  burdenFactor: number;
+}
+
+export const RIDEABLE: Partial<Record<Species, RideableSpec>> = {
+  porco: {
+    halfLength: 0.78, halfWidth: 0.42, backHeight: 1.1,
+    edgeDrop: 0.24, climbAllowance: 0.62, balanceBase: 2.7,
+    shakeStrength: 0.9, burdenFactor: 0.82,
+  },
+  cabra: {
+    halfLength: 0.72, halfWidth: 0.38, backHeight: 1.14,
+    edgeDrop: 0.26, climbAllowance: 0.64, balanceBase: 2.45,
+    shakeStrength: 1, burdenFactor: 0.8,
+  },
+  tartaruga: {
+    halfLength: 0.62, halfWidth: 0.5, backHeight: 0.64,
+    edgeDrop: 0.2, climbAllowance: 0.34, balanceBase: 4.4,
+    shakeStrength: 0.5, burdenFactor: 0.62,
+  },
+};
+
+export function isRideable(species: Species): boolean {
+  return RIDEABLE[species] !== undefined;
+}
+
+export interface AnimalBackSupport {
+  /** Deslocamento no quadro do corpo: x lado, z frente/trás. */
+  localX: number;
+  localZ: number;
+  /** 0 no centro do dorso, 1 na borda da elipse. */
+  norm: number;
+  /** Altura do topo do dorso neste ponto (m no mundo). */
+  topY: number;
+}
+
+/**
+ * Apoio do dorso num ponto do mundo, ou null fora da elipse.
+ * O quadro local gira com o rumo do bicho: frente é +Z local
+ * (direção sin/cos do heading), lado é +X local.
+ */
+export function animalBackSupport(
+  species: Species,
+  scale: number,
+  animal: { x: number; y: number; z: number; heading: number },
+  point: { x: number; z: number },
+): AnimalBackSupport | null {
+  const spec = RIDEABLE[species];
+  if (!spec) return null;
+  const dx = point.x - animal.x;
+  const dz = point.z - animal.z;
+  const sin = Math.sin(animal.heading);
+  const cos = Math.cos(animal.heading);
+  const localX = dx * cos - dz * sin;
+  const localZ = dx * sin + dz * cos;
+  const nx = localX / (spec.halfWidth * scale);
+  const nz = localZ / (spec.halfLength * scale);
+  const norm = Math.hypot(nx, nz);
+  if (norm > 1) return null;
+  const topY = animal.y
+    + (spec.backHeight - spec.edgeDrop * norm * norm) * scale;
+  return { localX, localZ, norm, topY };
+}
+
+/**
+ * Transporte de quem está em cima: o deslocamento local no
+ * dorso é o mesmo antes e depois de o bicho andar/virar; o
+ * ponto do mundo é que acompanha. Preservar o local (em vez
+ * de somar só o delta de posição) faz a curva do bicho girar
+ * o passageiro junto, sem deslizar para fora do dorso.
+ */
+export function carriedRidePoint(
+  local: { x: number; z: number },
+  animal: { x: number; z: number; heading: number },
+): { x: number; z: number } {
+  const sin = Math.sin(animal.heading);
+  const cos = Math.cos(animal.heading);
+  return {
+    x: animal.x + local.x * cos + local.z * sin,
+    z: animal.z - local.x * sin + local.z * cos,
+  };
+}
+
+export function rideLocalOffset(
+  animal: { x: number; z: number; heading: number },
+  point: { x: number; z: number },
+): { x: number; z: number } {
+  const dx = point.x - animal.x;
+  const dz = point.z - animal.z;
+  const sin = Math.sin(animal.heading);
+  const cos = Math.cos(animal.heading);
+  return { x: dx * cos - dz * sin, z: dx * sin + dz * cos };
+}
+
+/**
+ * Tempo entre sentir o peso e responder: tato não depende do
+ * cone de visão — quem sobe é percebido pelo corpo. Mas a
+ * resposta continua do indivíduo: arisco sacode/dispara quase
+ * na hora, calmo demora, tartaruga é lenta por natureza.
+ */
+export function rideReactionDelay(
+  species: Species,
+  temperament: AnimalTemperament,
+): number {
+  if (species === 'tartaruga') {
+    return lerp(1.7, 0.85, temperament.reaction);
+  }
+  return Math.max(
+    0.16,
+    temperament.responseDelay * 0.55 + lerp(0.34, 0.05, temperament.reaction),
+  );
+}
+
+export function initialRideBalance(
+  species: Species,
+  temperament: AnimalTemperament,
+): number {
+  const spec = RIDEABLE[species];
+  if (!spec) return 0;
+  // Calmo aguenta mais tempo em cima; arisco se livra cedo.
+  return spec.balanceBase * lerp(1.25, 0.72, temperament.reaction);
+}
+
+export interface RideBalanceStep {
+  balance: number;
+  /** Equilíbrio acabou: o bicho disparou/sacudiu e derruba. */
+  throwOff: boolean;
+}
+
+/**
+ * Equilíbrio de quem está em cima, drenado pelo que o bicho
+ * faz: parado/andando devagar e passageiro centrado, quase
+ * não drena (e recupera um pouco); fugindo, virando e
+ * sacudindo, drena rápido até derrubar. Perto da borda do
+ * dorso ou andando sobre ele, drena mais. Tartaruga lenta
+ * tolera bem mais que porco/cabra disparados.
+ */
+export function stepRideBalance(
+  species: Species,
+  temperament: AnimalTemperament,
+  balance: number,
+  motion: {
+    speed: number;
+    turnRate: number;
+    shake: number;
+    offsetNorm: number;
+    playerMoveSpeed: number;
+  },
+  dt: number,
+): RideBalanceStep {
+  const spec = RIDEABLE[species];
+  if (!spec || dt <= 0) return { balance, throwOff: balance <= 0 };
+  const flee = SPECIES[species].fleeSpeed;
+  const speedRatio = clamp(motion.speed / Math.max(flee, 0.01), 0, 1.25);
+  let drain = 0.07
+    + speedRatio * speedRatio * 0.62
+    + clamp(Math.abs(motion.turnRate) / 2.4, 0, 1) * 0.34
+    + clamp(motion.shake, 0, 1) * spec.shakeStrength * 0.95
+    + Math.pow(clamp(motion.offsetNorm, 0, 1), 2) * 0.3
+    + clamp(motion.playerMoveSpeed / 4.6, 0, 1) * 0.22;
+  drain *= lerp(0.82, 1.3, temperament.reaction);
+  // Calmo, devagar e centrado: recupera fôlego, sem passar do
+  // teto inicial — ficar em cima para sempre, não.
+  const cap = initialRideBalance(species, temperament);
+  let next = balance - drain * dt;
+  if (motion.speed < SPECIES[species].walkSpeed * 1.15
+    && motion.shake < 0.08 && motion.offsetNorm < 0.55
+    && next < cap * 0.72) {
+    next = Math.min(cap, next + dt * 0.16);
+  }
+  return { balance: next, throwOff: next <= 0 };
+}
+
+/**
  * Atraso do alarme social: quem percebe alerta o grupo, mas
  * cada um reage no seu tempo — distância do companheiro,
  * temperamento e sorte do momento espalham as fugas.

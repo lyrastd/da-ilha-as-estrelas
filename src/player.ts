@@ -494,6 +494,15 @@ export class Player {
     this.applyCamera();
   }
 
+  /**
+   * Reassenta a câmera na posição atual: quem move o jogador
+   * depois do update (bicho carregando no dorso, v11) chama
+   * isto para a vista acompanhar no mesmo quadro, sem atraso.
+   */
+  syncCamera(): void {
+    this.applyCamera();
+  }
+
   private applyCamera(): void {
     this.camera.position.copy(this.position);
     let roll = 0;

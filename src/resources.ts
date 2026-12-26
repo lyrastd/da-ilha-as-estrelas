@@ -747,6 +747,8 @@ export class ResourceSystem {
   private prevFeetY = 0;
   private airApexY = 0;
   private landingSuppressT = 0;
+  /** Estava montado em bicho maior no quadro anterior (v11). */
+  private wasRiding = false;
 
   // --- Camada 5: troncos físicos e pátio do aparato ---
   private logs: PhysicalLog[] = [];
@@ -1140,7 +1142,23 @@ export class ResourceSystem {
       const top = log.y + spec.radius;
       if (top <= feetY + 0.68) candidates.push(top);
     }
+    // Dorso de bicho maior (v11): plataforma móvel elíptica.
+    const back = this.wildlife.animalPlatformHeightAt(x, z, feetY);
+    if (back !== null) candidates.push(back);
     return candidates.length > 0 ? Math.max(...candidates) : null;
+  }
+
+  /**
+   * Colisores do jogador: estruturas dinâmicas + corpos dos
+   * bichos (v11). Separado de dynamicColliders porque esse é
+   * também o ambiente dos bichos — bicho não vira obstáculo
+   * de si mesmo; corpo×corpo já se resolve na fauna.
+   */
+  playerColliders(): CircleCollider[] {
+    return [
+      ...this.dynamicColliders(),
+      ...this.wildlife.animalCollidersForPlayer(),
+    ];
   }
 
   /** Colisores dinâmicos: naufrágio e cabana (somem ao colher) e mesas. */
@@ -6488,8 +6506,14 @@ export class ResourceSystem {
         playerPos.x - this.prevPlayerPos.x,
         playerPos.z - this.prevPlayerPos.z,
       ) / dt;
-      this.lastSpeed = speed;
-      const target = Math.min(1, speed / 4.6);
+      // Montado, a velocidade que o mundo percebe soma a do
+      // bicho; o passo do jogador, não — quem anda é o bicho.
+      const rideNow = this.wildlife.rideState;
+      this.lastSpeed = rideNow
+        ? Math.hypot(speed, rideNow.speed) : speed;
+      const target = Math.min(
+        1, (rideNow ? rideNow.speed : speed) / 4.6,
+      );
       this.bobAmount += (target - this.bobAmount) * Math.min(1, dt * 6);
       // A fase do balanço avança pela distância do passo, no
       // bloco de som abaixo — mão e som no mesmo ciclo.
@@ -6542,7 +6566,10 @@ export class ResourceSystem {
           playerPos.z - this.prevPlayerPos.z,
         ) : 0;
       const inWater = ground < -0.35;
-      const airborne = !inWater && feetY - ground > 0.32;
+      const ride = this.wildlife.rideState;
+      // Em cima do dorso não é voo: sem passo fantasma, sem
+      // aterrissagem genérica — subir/cair têm som próprio.
+      const airborne = !ride && !inWater && feetY - ground > 0.32;
       const surface = ground < 0.12 ? 'agua' as const
         : this.wildlife.depressionAt(playerPos.x, playerPos.z) > 0.12
           ? 'terra' as const
@@ -6554,6 +6581,19 @@ export class ResourceSystem {
         sounds.splash(false);
       }
       this.landingSuppressT = Math.max(0, this.landingSuppressT - dt);
+      if (ride) {
+        this.wasAirborne = false;
+        this.airApexY = feetY;
+        this.stepAcc = 0;
+        this.landingSuppressT = 0.16;
+        // Mão balança com a passada do bicho, não com passo meu.
+        this.bobPhase += dt * ride.speed * 1.7;
+      } else if (this.wasRiding && airborne) {
+        // Saiu/foi derrubado do dorso: queda de verdade a
+        // partir da altura do dorso, sem som de pulo inventado.
+        this.wasAirborne = true;
+        this.airApexY = Math.max(feetY, this.prevFeetY);
+      }
       if (airborne) {
         if (!this.wasAirborne) {
           this.airApexY = Math.max(feetY, this.prevFeetY);
@@ -6576,8 +6616,9 @@ export class ResourceSystem {
       }
       this.wasInWater = inWater;
       this.wasAirborne = airborne;
+      this.wasRiding = !!ride;
       this.prevFeetY = feetY;
-      if (!airborne && moved > 0 && this.lastSpeed > 0.4) {
+      if (!ride && !airborne && moved > 0 && this.lastSpeed > 0.4) {
         const stride = footstepStride(inWater);
         this.stepAcc += moved;
         // Balanço da mão no mesmo ciclo do passo: π de fase por
@@ -6596,7 +6637,7 @@ export class ResourceSystem {
           }
           if (this.stepAcc >= stride) this.stepAcc = stride * 0.5;
         }
-      } else if (!airborne && this.lastSpeed <= 0.4) {
+      } else if (!ride && !airborne && this.lastSpeed <= 0.4) {
         // Parou: próximo arranque começa o ciclo, sem passo herdado.
         this.stepAcc = Math.min(this.stepAcc, footstepStride(inWater) * 0.35);
       }

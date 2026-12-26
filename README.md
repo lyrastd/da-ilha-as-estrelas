@@ -466,6 +466,42 @@ fugir sem ver. Sem evento novo, sem som órfão. Bancada
 pouso em `preview-mao/v62-*.png`; sensação no aparelho
 aguarda o olho do Thiago.
 
+
+Na Camada 5 · v11, bichos com colisão de verdade e subida em
+bicho maior (pedido do Thiago): todo bicho vivo é corpo
+sólido para o jogador e para outro bicho — jogador não
+atravessa nem fica dentro de bicho, bicho contorna o jogador
+no chão e companheiros continuam se separando sem sobrepor;
+ave voando e peixe são esfera no corpo, sem parede invisível
+no chão embaixo deles. Porco, cabra e tartaruga têm dorso
+elíptico orientado pelo rumo, com topo abaulado: pular ou
+subir de pedra/encosta pousa em cima, andar contra a lateral
+continua barrado, fora da elipse não há apoio e cai. Em cima,
+o jogador acompanha o bicho andando e virando (deslocamento
+local preservado), pode andar sobre o dorso e pular para
+sair. O peso é percebido pelo tato, fora do cone de visão,
+mas a resposta é do indivíduo: sai andando assustado no
+atraso de reação dele, sacode em rajadas conforme o
+temperamento, tenta fugir para a frente do corpo com o peso
+freando velocidade e curva, e o equilíbrio de quem está em
+cima drena com velocidade, curva, sacudida, borda do dorso e
+andar sobre ele — disparou/sacudiu demais, derruba para o
+lado; tartaruga lenta tolera bem mais. Cair também ao sair
+da elipse, ao bicho morrer, prender no fosso ou entrar em
+água funda. Sons novos amarrados ao evento, na mistura:
+`bicho-subir` (baque do peso + voz real de porco/cabra ou
+casco da tartaruga), `bicho-peso` (sacudida com voz urgente)
+e `bicho-cair` (escorregão do dorso; o baque no chão continua
+a aterrissagem pelo solo), sem passo fantasma enquanto
+carregado. Bancada `preview-mao/v63.mjs`: porco carregou
+4,25 s/16,8 m, cabra 3,68 s/15,0 m e tartaruga 15,7 s/8,7 m
+até derrubar, com sacudida máxima 0,9/1,0/0,5; colisão no
+chão distância mínima 1,115 m (necessário 1,085 m) e
+bicho×bicho 1,606 m (necessário 1,576 m), zero sobreposição;
+closes do dorso em `preview-mao/v63-*.png`. Sensação de subir,
+equilíbrio e leitura da sacudida no aparelho aguardam o olho
+do Thiago.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,

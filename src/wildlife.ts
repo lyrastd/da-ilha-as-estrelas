@@ -14,6 +14,9 @@ import {
   stepFlightReference,
   rootSoilLayer, rootZoneAtPoint, rootZoneRadius, soilLayerAt,
   stepPerception,
+  RIDEABLE, animalBackSupport, animalBodyTopOffset,
+  carriedRidePoint, initialRideBalance, isRideable,
+  rideLocalOffset, rideReactionDelay, stepRideBalance,
   type AnimalBody, type AnimalBrushZone, type AnimalObstacle,
   type AnimalTemperament,
   type AnimalWaterState, type BuriedSpot, type DigStroke,
@@ -193,6 +196,11 @@ interface Animal {
   fallVy: number;
   fallStartY: number;
   airborne: boolean;
+  /** Jogador em cima do dorso (v11): peso freia e assusta. */
+  carryingPlayer: boolean;
+  /** Envelope da sacudida para se livrar do peso (0..1). */
+  rideShake: number;
+  rideShakePhase: number;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -1142,6 +1150,22 @@ export class Wildlife {
   /** Casca visual de continuidade sobre monte/buraco (v19). */
   private earthShell = new EarthContinuityShell();
   private elapsed = 0;
+  /** Montaria (v11): bicho com o jogador em cima, se houver. */
+  private rideAnimal: Animal | null = null;
+  private rideBalance = 0;
+  private rideT = 0;
+  private rideReactionAt = 0;
+  private rideShakeT = 0;
+  private rideShakeDuration = 0;
+  private rideShakeCooldown = 0;
+  private rideCooldown = 0;
+  private ridePrevAnimal = { x: 0, z: 0, heading: 0 };
+  private ridePrevPlayer: { x: number; y: number; z: number } | null = null;
+  private playerMoveSpeed = 0;
+  /** Corpo do jogador como obstáculo sólido para os bichos. */
+  private lastPlayerBody: { x: number; z: number; feetY: number } | null = null;
+  /** Colisores de bicho para o jogador, reusados por quadro. */
+  private animalColliders: CircleCollider[] = [];
   /** Save antigo ganhou a população redistribuída ao carregar. */
   populationMigrated = false;
   private populationCheckT = 0;
@@ -1394,6 +1418,18 @@ export class Wildlife {
         feetY: this.animalFeetY(other),
         height: this.animalBodyHeight(other),
       });
+    }
+    // O jogador também é corpo sólido (v11): bicho contorna,
+    // não atravessa nem nasce sobreposto a ele. Quem carrega o
+    // jogador é a exceção — o peso está no dorso, não no chão.
+    if (this.lastPlayerBody && self !== this.rideAnimal) {
+      const body = this.lastPlayerBody;
+      if (Math.hypot(body.x - x, body.z - z) <= reach) {
+        out.push({
+          x: body.x, z: body.z, radius: 0.35,
+          feetY: body.feetY, height: 1.7,
+        });
+      }
     }
     return out;
   }
@@ -2423,6 +2459,7 @@ export class Wildlife {
       swimStamina: 1, brushFactor: 1, brushEffort: 0,
       avoidSide: rng() < 0.5 ? -1 : 1,
       fallVy: 0, fallStartY: 0, airborne: false,
+      carryingPlayer: false, rideShake: 0, rideShakePhase: rng() * 10,
     };
     this.placeOnGround(animal, 0, true);
     this.animateAnimal(animal, 0, flying ? SPECIES[species].walkSpeed : 0);
@@ -3113,6 +3150,7 @@ export class Wildlife {
       animal.hp = SPECIES[animal.species].hp;
       animal.wounded = false;
       animal.carcassParts = [];
+      this.clearRideAnimal(animal);
       this.restoreAliveVisual(animal);
       animal.group.visible = true;
       animal.speed = 0;
@@ -3182,6 +3220,7 @@ export class Wildlife {
     animal.speed = 0;
     animal.bank = 0;
     animal.carcassParts = [];
+    this.clearRideAnimal(animal);
     this.restoreAliveVisual(animal);
     animal.group.visible = true;
     this.resolveObstacleCollision(animal);
@@ -3449,7 +3488,12 @@ export class Wildlife {
       : animal.species === 'borboleta' ? 4.2
       : animal.species === 'lagarto' ? 3.6
       : 3.1) * (swimming && spec.swim !== 'bom' ? 0.62 : 1);
-    const appliedTurn = clamp(turn, -turnRate * dt, turnRate * dt);
+    const burden = animal.carryingPlayer
+      ? (RIDEABLE[animal.species]?.burdenFactor ?? 1) : 1;
+    const appliedTurn = clamp(
+      turn, -turnRate * (animal.carryingPlayer ? 0.78 : 1) * dt,
+      turnRate * (animal.carryingPlayer ? 0.78 : 1) * dt,
+    );
     animal.heading += appliedTurn;
     animal.bank = lerp(
       animal.bank,
@@ -3479,6 +3523,7 @@ export class Wildlife {
       : animal.heading;
     const alignment = Math.cos(velocityHeading - bestHeading);
     const targetSpeed = speed * clamp(alignment, 0.18, 1)
+      * burden
       * animal.brushFactor
       * (flying ? 1 : currentWater.speedFactor)
       * staminaFactor;
@@ -3528,6 +3573,420 @@ export class Wildlife {
     return traveled;
   }
 
+  // --- Colisão e subida em bicho maior (v11) -------------------------------
+
+  /** Estado da montaria para resources (som/balanço) e bancada. */
+  get rideState(): {
+    species: Species; balance: number; shake: number;
+    speed: number; state: AnimalState;
+  } | null {
+    if (!this.rideAnimal) return null;
+    return {
+      species: this.rideAnimal.species,
+      balance: this.rideBalance,
+      shake: this.rideAnimal.rideShake,
+      speed: this.rideAnimal.speed,
+      state: this.rideAnimal.state,
+    };
+  }
+
+  /**
+   * Colisores dos bichos para o jogador: corpo sólido de verdade.
+   * Bicho maior tem folga de escalada no topo (pular entra sobre
+   * o dorso, andar no chão bate na lateral); bicho menor barra
+   * até o topo do corpo; ave voando/peixe são esfera no corpo,
+   * sem parede invisível no chão embaixo deles. Cache reusado:
+   * os objetos são os mesmos, só posição/raio/topo mudam.
+   */
+  animalCollidersForPlayer(): CircleCollider[] {
+    if (this.animalColliders.length !== this.animals.length) {
+      this.animalColliders = this.animals.map(() => ({
+        x: 0, z: 0, radius: 0, topY: -999,
+      }));
+    }
+    for (let i = 0; i < this.animals.length; i++) {
+      const animal = this.animals[i];
+      const collider = this.animalColliders[i];
+      const pos = animal.group.position;
+      collider.x = pos.x;
+      collider.z = pos.z;
+      if (animal.state === 'morto' || animal.state === 'sumido'
+        || animal.species === 'borboleta') {
+        collider.radius = 0;
+        collider.topY = -999;
+        collider.centerY = undefined;
+        collider.verticalRadius = undefined;
+        continue;
+      }
+      const spec = SPECIES[animal.species];
+      const ride = RIDEABLE[animal.species];
+      collider.radius = ride
+        ? Math.max(
+          ride.halfWidth * animal.scale,
+          spec.bodyRadius * animal.scale * 0.94,
+        )
+        : spec.bodyRadius * animal.scale;
+      if (animal.state === 'voar' || animal.species === 'peixe') {
+        const top = animalBodyTopOffset(animal.species) * animal.scale;
+        collider.centerY = this.animalFeetY(animal) + top / 2;
+        collider.verticalRadius = Math.max(0.16, top / 2);
+        collider.topY = undefined;
+      } else if (ride) {
+        collider.centerY = undefined;
+        collider.verticalRadius = undefined;
+        collider.topY = pos.y
+          + (ride.backHeight - ride.climbAllowance) * animal.scale;
+      } else {
+        collider.centerY = undefined;
+        collider.verticalRadius = undefined;
+        collider.topY = pos.y
+          + animalBodyTopOffset(animal.species) * animal.scale;
+      }
+    }
+    return this.animalColliders;
+  }
+
+  /**
+   * Plataforma móvel: o dorso elíptico de porco/cabra/tartaruga.
+   * Só apoia quem já está perto do topo (pousando do pulo ou
+   * subindo de pedra/encosta) — andar contra a lateral continua
+   * barrado pelo colisor, sem teleporte para cima.
+   */
+  animalPlatformHeightAt(
+    x: number, z: number, feetY: number,
+  ): number | null {
+    let best: number | null = null;
+    for (const animal of this.animals) {
+      if (!isRideable(animal.species)) continue;
+      if (animal.state === 'morto' || animal.state === 'sumido'
+        || animal.state === 'preso' || animal.state === 'voar'
+        || animal.state === 'nadar') continue;
+      if (animal.waterState === 'nadar'
+        || animal.waterState === 'flutuar') continue;
+      const pos = animal.group.position;
+      if (Math.hypot(pos.x - x, pos.z - z) > 2.2) continue;
+      const support = animalBackSupport(
+        animal.species, animal.scale,
+        { x: pos.x, y: pos.y, z: pos.z, heading: animal.heading },
+        { x, z },
+      );
+      if (!support) continue;
+      if (support.topY > feetY + 0.68) continue;
+      if (best === null || support.topY > best) best = support.topY;
+    }
+    return best;
+  }
+
+  private rideSupportOf(
+    animal: Animal, playerPos: THREE.Vector3,
+  ): ReturnType<typeof animalBackSupport> {
+    const pos = animal.group.position;
+    return animalBackSupport(
+      animal.species, animal.scale,
+      { x: pos.x, y: pos.y, z: pos.z, heading: animal.heading },
+      playerPos,
+    );
+  }
+
+  private clearRideAnimal(animal: Animal): void {
+    animal.carryingPlayer = false;
+    animal.rideShake = 0;
+    if (this.rideAnimal === animal) this.rideAnimal = null;
+  }
+
+  private mountAnimal(animal: Animal, playerPos: THREE.Vector3): void {
+    this.rideAnimal = animal;
+    animal.carryingPlayer = true;
+    this.rideBalance = initialRideBalance(
+      animal.species, animal.temperament,
+    );
+    this.rideT = 0;
+    this.rideReactionAt = rideReactionDelay(
+      animal.species, animal.temperament,
+    );
+    this.rideShakeT = 0;
+    this.rideShakeCooldown = 0;
+    animal.rideShake = 0;
+    // Peso no dorso é percebido pelo tato, fora do cone de
+    // visão — mas a resposta é do indivíduo: reação com o
+    // atraso dele, grupo avisado com atraso de cada um.
+    animal.identified = true;
+    animal.suspicion = animal.temperament.threshold;
+    animal.distractedT = 0;
+    animal.vigilanceT = Math.max(animal.vigilanceT, 2.4);
+    animal.alertPose = Math.max(animal.alertPose, 0.7);
+    animal.reactionT = this.rideReactionAt;
+    animal.gazeTarget = Math.atan2(
+      playerPos.x - animal.group.position.x,
+      playerPos.z - animal.group.position.z,
+    );
+    this.alertGroup(animal, 1.2);
+    sounds.rideMount(animal.species, animal.group.position);
+    animal.soundState = 'alerta';
+    animal.soundAt = this.elapsed;
+    this.ridePrevAnimal = {
+      x: animal.group.position.x,
+      z: animal.group.position.z,
+      heading: animal.heading,
+    };
+    this.cb.popup(
+      `Você subiu no ${SPECIES[animal.species].label.toLowerCase()}`,
+      animal.species,
+    );
+  }
+
+  private detachRide(
+    playerPos: THREE.Vector3,
+    reason: 'saiu' | 'pulou' | 'derrubou' | 'bicho',
+  ): void {
+    const animal = this.rideAnimal;
+    if (!animal) return;
+    const support = this.rideSupportOf(animal, playerPos);
+    if (reason === 'derrubou') {
+      // Disparou/sacudiu e derruba para o lado: sai da elipse
+      // do dorso com um empurrão, cai no chão ao lado do bicho.
+      const ride = RIDEABLE[animal.species];
+      const local = rideLocalOffset(
+        {
+          x: animal.group.position.x,
+          z: animal.group.position.z,
+          heading: animal.heading,
+        },
+        playerPos,
+      );
+      const side = local.x >= 0 ? 1 : -1;
+      const thrown = carriedRidePoint(
+        {
+          x: side * ((ride?.halfWidth ?? 0.45) * animal.scale + 0.62),
+          z: clamp(local.z, -0.5, 0.5),
+        },
+        {
+          x: animal.group.position.x,
+          z: animal.group.position.z,
+          heading: animal.heading,
+        },
+      );
+      playerPos.x = thrown.x;
+      playerPos.z = thrown.z;
+      playerPos.y = (support?.topY ?? animal.group.position.y + 1)
+        + CONFIG.player.eyeHeight + 0.14;
+      this.rideCooldown = 1.15;
+    } else if (reason === 'saiu') {
+      this.rideCooldown = 0.35;
+    } else if (reason === 'bicho') {
+      this.rideCooldown = 0.8;
+    } else {
+      this.rideCooldown = 0.25;
+    }
+    if (reason !== 'pulou') {
+      sounds.rideFall(animal.species, animal.group.position);
+    }
+    this.clearRideAnimal(animal);
+  }
+
+  /**
+   * Começo do quadro da montaria: valida quem está em cima
+   * (saiu da elipse, pulou, bicho morreu/prendeu/entrou na
+   * água), agenda sacudida pelo temperamento e detecta pouso
+   * novo sobre dorso maior. O transporte em si fecha o quadro,
+   * depois de o bicho andar/virar.
+   */
+  private beginRideFrame(dt: number, playerPos: THREE.Vector3): void {
+    this.rideCooldown = Math.max(0, this.rideCooldown - dt);
+    const feetY = playerPos.y - CONFIG.player.eyeHeight;
+    this.playerMoveSpeed = this.ridePrevPlayer && dt > 0
+      ? Math.hypot(
+        playerPos.x - this.ridePrevPlayer.x,
+        playerPos.z - this.ridePrevPlayer.z,
+      ) / dt
+      : 0;
+    this.lastPlayerBody = { x: playerPos.x, z: playerPos.z, feetY };
+
+    const animal = this.rideAnimal;
+    if (animal) {
+      const support = this.rideSupportOf(animal, playerPos);
+      if (animal.state === 'morto' || animal.state === 'sumido'
+        || animal.state === 'preso' || animal.state === 'voar'
+        || animal.state === 'nadar'
+        || animal.waterState === 'nadar'
+        || animal.waterState === 'flutuar') {
+        this.detachRide(playerPos, 'bicho');
+      } else if (!support) {
+        this.detachRide(playerPos, 'saiu');
+      } else if (feetY > support.topY + 0.34) {
+        this.detachRide(playerPos, 'pulou');
+      } else if (feetY < support.topY - 0.26) {
+        this.detachRide(playerPos, 'saiu');
+      } else {
+        this.rideT += dt;
+        // Peso continua percebido: se a fuga cumpriu e o
+        // episódio zerou, o corpo sente de novo e responde
+        // outra vez — ninguém esquece gente em cima.
+        animal.identified = true;
+        animal.suspicion = Math.max(
+          animal.suspicion, animal.temperament.threshold,
+        );
+        animal.distractedT = 0;
+        const fleeing = animal.fleeDistance > 0 && animal.fleeT > 0;
+        if (!fleeing && animal.reactionT === null
+          && this.rideT >= this.rideReactionAt) {
+          animal.reactionT = Math.max(
+            0.14, this.rideReactionAt * 0.45,
+          );
+        }
+        // Sacudida em rajadas: começa com a reação, repete
+        // conforme o temperamento (arisco mais seguido).
+        this.rideShakeCooldown -= dt;
+        this.rideShakeT -= dt;
+        const ride = RIDEABLE[animal.species];
+        if (this.rideT >= this.rideReactionAt
+          && this.rideShakeCooldown <= 0) {
+          this.rideShakeT = animal.species === 'tartaruga' ? 0.55 : 0.42;
+          this.rideShakeDuration = this.rideShakeT;
+          this.rideShakeCooldown = lerp(
+            1.55, 0.78, animal.temperament.reaction,
+          ) + animal.rng() * 0.35;
+          sounds.rideWeight(
+            animal.species, animal.group.position,
+            ride?.shakeStrength ?? 0.7,
+          );
+          animal.soundState = 'fuga';
+          animal.soundAt = this.elapsed;
+        }
+        if (this.rideShakeT > 0 && this.rideShakeDuration > 0) {
+          const t = 1 - this.rideShakeT / this.rideShakeDuration;
+          animal.rideShake = Math.sin(Math.PI * clamp(t, 0, 1))
+            * (ride?.shakeStrength ?? 0.7);
+        } else {
+          animal.rideShake = Math.max(0, animal.rideShake - dt * 4);
+        }
+        this.ridePrevAnimal = {
+          x: animal.group.position.x,
+          z: animal.group.position.z,
+          heading: animal.heading,
+        };
+        return;
+      }
+    }
+
+    if (this.rideCooldown > 0) return;
+    // Pouso sobre dorso maior: pé perto do topo, dentro da
+    // elipse. Andar no chão ao lado nunca monta — o colisor
+    // mantém o centro fora da elipse e o pé longe do topo.
+    let best: Animal | null = null;
+    let bestNorm = Infinity;
+    for (const candidate of this.animals) {
+      if (!isRideable(candidate.species)) continue;
+      if (candidate.state === 'morto' || candidate.state === 'sumido'
+        || candidate.state === 'preso' || candidate.state === 'voar'
+        || candidate.state === 'nadar') continue;
+      if (candidate.waterState === 'nadar'
+        || candidate.waterState === 'flutuar') continue;
+      const pos = candidate.group.position;
+      if (Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z) > 2.2) {
+        continue;
+      }
+      const support = this.rideSupportOf(candidate, playerPos);
+      if (!support) continue;
+      if (feetY < support.topY - 0.18
+        || feetY > support.topY + 0.3) continue;
+      if (support.norm < bestNorm) {
+        bestNorm = support.norm;
+        best = candidate;
+      }
+    }
+    if (best) this.mountAnimal(best, playerPos);
+  }
+
+  /**
+   * Fim do quadro: quem está em cima acompanha o bicho —
+   * deslocamento local preservado através de andar e virar,
+   * olho no topo do dorso com o balanço da passada/sacudida.
+   * Equilíbrio drena com velocidade, curva, sacudida, borda do
+   * dorso e andar sobre ele; acabou, o bicho derruba.
+   */
+  private finishRideFrame(dt: number, playerPos: THREE.Vector3): void {
+    const animal = this.rideAnimal;
+    if (animal && dt > 0) {
+      const local = rideLocalOffset(this.ridePrevAnimal, playerPos);
+      const carried = carriedRidePoint(local, {
+        x: animal.group.position.x,
+        z: animal.group.position.z,
+        heading: animal.heading,
+      });
+      playerPos.x = carried.x;
+      playerPos.z = carried.z;
+      const support = this.rideSupportOf(animal, playerPos);
+      if (!support) {
+        this.detachRide(playerPos, 'saiu');
+      } else {
+        const turnRate = this.angleDelta(
+          this.ridePrevAnimal.heading, animal.heading,
+        ) / dt;
+        const step = stepRideBalance(
+          animal.species, animal.temperament, this.rideBalance,
+          {
+            speed: animal.speed,
+            turnRate,
+            shake: animal.rideShake,
+            offsetNorm: support.norm,
+            playerMoveSpeed: this.playerMoveSpeed,
+          },
+          dt,
+        );
+        this.rideBalance = step.balance;
+        const bob = Math.sin(animal.phase) * 0.018
+          * clamp(animal.speed / 3, 0, 1)
+          + Math.sin(this.elapsed * 31 + animal.rideShakePhase)
+            * 0.035 * animal.rideShake;
+        playerPos.y = support.topY + CONFIG.player.eyeHeight + bob;
+        if (step.throwOff) this.detachRide(playerPos, 'derrubou');
+      }
+    }
+    this.resolvePlayerAnimalOverlap(playerPos);
+    this.ridePrevPlayer = {
+      x: playerPos.x, y: playerPos.y, z: playerPos.z,
+    };
+    this.lastPlayerBody = {
+      x: playerPos.x, z: playerPos.z,
+      feetY: playerPos.y - CONFIG.player.eyeHeight,
+    };
+  }
+
+  /**
+   * Rede de segurança do corpo sólido: se um bicho encostou no
+   * jogador (separação empurrou, pouso sobre bicho menor, ave
+   * baixa), ninguém fica dentro de ninguém — o jogador desliza
+   * para fora do corpo e cai ao lado. Quem está montado é a
+   * exceção: o dorso é apoio, não sobreposição.
+   */
+  private resolvePlayerAnimalOverlap(playerPos: THREE.Vector3): void {
+    const feetY = playerPos.y - CONFIG.player.eyeHeight;
+    for (const animal of this.animals) {
+      if (animal === this.rideAnimal) continue;
+      if (animal.state === 'morto' || animal.state === 'sumido'
+        || animal.species === 'borboleta') continue;
+      const pos = animal.group.position;
+      const top = this.animalFeetY(animal)
+        + animalBodyTopOffset(animal.species) * animal.scale;
+      if (feetY >= top - 0.03) continue;
+      if (feetY + 1.7 <= this.animalFeetY(animal) + 0.05) continue;
+      const radius = SPECIES[animal.species].bodyRadius * animal.scale
+        + 0.35;
+      let dx = playerPos.x - pos.x;
+      let dz = playerPos.z - pos.z;
+      let dist = Math.hypot(dx, dz);
+      if (dist >= radius) continue;
+      if (dist < 0.001) {
+        dx = Math.sin(animal.heading + Math.PI / 2);
+        dz = Math.cos(animal.heading + Math.PI / 2);
+        dist = 1;
+      }
+      playerPos.x = pos.x + (dx / dist) * radius;
+      playerPos.z = pos.z + (dz / dist) * radius;
+    }
+  }
+
   update(
     dt: number,
     playerPos: THREE.Vector3,
@@ -3535,6 +3994,7 @@ export class Wildlife {
     playerSpeed: number,
   ): void {
     this.elapsed += dt;
+    this.beginRideFrame(dt, playerPos);
     this.updateDigParticles(dt);
     this.updateBuriedFalls(dt);
     // Rebrota: de tempos em tempos a cor da terra mexida é
@@ -3647,7 +4107,8 @@ export class Wildlife {
         || this.simScheduler.dist.length !== this.animals.length) {
         this.simScheduler = new SimScheduler(this.animals.length);
       }
-      const urgent = animal.identified || animal.reactionT !== null
+      const urgent = animal.carryingPlayer
+        || animal.identified || animal.reactionT !== null
         || animal.state === 'preso' || animal.state === 'fugir'
         || animal.airborne
         // Ave com o jogador se aproximando reage em tempo real,
@@ -3938,7 +4399,18 @@ export class Wildlife {
       if (fleeing) {
         animal.state = waterNow.state === 'nadar' || waterNow.state === 'flutuar'
           ? 'nadar' : 'fugir';
-        const dir = this.fleeDirection(animal, playerPos);
+        // Com gente em cima, foge para a frente do corpo (o
+        // peso está no dorso, não num ponto do chão): rumo
+        // atual misturado ao desvio da água/mata de sempre.
+        const baseDir = this.fleeDirection(animal, playerPos);
+        const dir = animal.carryingPlayer
+          ? (() => {
+            const x = Math.sin(animal.heading) * 1.15 + baseDir.x * 0.45;
+            const z = Math.cos(animal.heading) * 1.15 + baseDir.z * 0.45;
+            const l = Math.hypot(x, z) || 1;
+            return { x: x / l, z: z / l };
+          })()
+          : baseDir;
         const speed = spec.fleeSpeed * (animal.wounded ? 1.12 : 1);
         // Fugindo junto, sem colar um no outro. A distância
         // realmente percorrida (arbusto/água/obstáculo seguram)
@@ -3959,7 +4431,7 @@ export class Wildlife {
         // cone): congela tenso olhando ao redor, sem virar o
         // corpo nem a cabeça para o jogador.
         animal.state = 'alerta';
-        if (visualAlert) {
+        if (visualAlert && !animal.carryingPlayer) {
           const bearing = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
           const bodyTurn = this.angleDelta(animal.heading, bearing);
           const headReach = animal.species === 'caranguejo' ? 0.55 : 1.05;
@@ -3970,11 +4442,24 @@ export class Wildlife {
             animal.heading += clamp(bodyTurn, -turnRate * dtTick, turnRate * dtTick);
           }
         }
-        const calmBacking = visualAlert && !animal.identified
+        const calmBacking = visualAlert && !animal.carryingPlayer
+          && !animal.identified
           && animal.temperament.reaction < 0.55
           && distPlayer < spec.visionRange * 0.55
           && playerSpeed < 6;
-        if (calmBacking) {
+        if (animal.carryingPlayer) {
+          // Sentiu o peso e ainda está no atraso de resposta:
+          // sai andando assustado com o passageiro em cima,
+          // antes de sacudir/disparar — não congela debaixo dele.
+          const dir = {
+            x: Math.sin(animal.heading), z: Math.cos(animal.heading),
+          };
+          this.moveAnimal(
+            animal, dir,
+            spec.walkSpeed * (animal.species === 'tartaruga' ? 1.15 : 0.8),
+            dtTick,
+          );
+        } else if (calmBacking) {
           const dir = this.fleeDirection(animal, playerPos);
           this.moveAnimal(animal, dir, spec.walkSpeed * 0.5, dtTick);
         } else {
@@ -4061,8 +4546,8 @@ export class Wildlife {
         this.animateAnimal(animal, dtTick, 0);
       }
     }
+    this.finishRideFrame(dt, playerPos);
   }
-
   /**
    * Animação procedural por espécie, presa à passada real:
    * pernas alternando em ciclo coerente com a velocidade, corpo
@@ -4369,8 +4854,25 @@ export class Wildlife {
       if (p.finL) p.finL.rotation.z = Math.sin(phase * 1.5) * (moving ? 0.45 : 0.18) - alert * 0.3;
       if (p.finR) p.finR.rotation.z = -Math.sin(phase * 1.5) * (moving ? 0.45 : 0.18) + alert * 0.3;
     }
+    // Sacudida com gente em cima (v11): corpo rola e torce,
+    // cabeça joga de lado — o jogador lê o bicho tentando se
+    // livrar do peso antes de cair.
+    if (animal.rideShake > 0.01 && animal.state !== 'morto') {
+      const shake = animal.rideShake;
+      const w = Math.sin(this.elapsed * 27 + animal.rideShakePhase);
+      const w2 = Math.cos(this.elapsed * 23 + animal.rideShakePhase);
+      if (p.body) {
+        p.body.rotation.z += w * 0.16 * shake;
+        p.body.rotation.x += w2 * 0.09 * shake;
+        p.body.position.y += Math.abs(w) * 0.035 * shake;
+      }
+      if (p.head) {
+        p.head.rotation.y += w * 0.38 * shake;
+        p.head.rotation.x += w2 * 0.16 * shake;
+      }
+      if (p.tail) p.tail.rotation.y += w * 0.5 * shake;
+    }
   }
-
   // --- Caça e coleta ---------------------------------------------------------
 
   /**
@@ -4806,6 +5308,7 @@ export class Wildlife {
     identified: boolean; distracted: boolean; alertPose: number;
     heading: number; gazeHeading: number;
     waterState: AnimalWaterState; brushFactor: number; swimStamina: number;
+    carryingPlayer: boolean; rideShake: number; speed: number;
   }> {
     return this.animals.map((a) => ({
       species: a.species,
@@ -4827,6 +5330,9 @@ export class Wildlife {
       waterState: a.waterState,
       brushFactor: a.brushFactor,
       swimStamina: a.swimStamina,
+      carryingPlayer: a.carryingPlayer,
+      rideShake: a.rideShake,
+      speed: a.speed,
     }));
   }
 
