@@ -233,6 +233,46 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v19, filtro de nitidez estilo CAS na ampliação da resolução
+interna (`src/sharpen.ts`): o mundo renderiza direto como sempre,
+o quadro pronto é copiado para uma textura e uma passada de tela
+cheia realça só a borda, com peso adaptativo pelo contraste local
+e resultado preso entre o menor e o maior vizinho, sem halo.
+Copiar o quadro pronto preserva exatamente tone mapping, cor do
+céu/oceano e antialias; intensidade zero nem entra e o caminho
+direto continua intacto. HUD, mochila e livro são DOM e ficam fora do
+filtro, sempre nítidos. No menu, chave liga/desliga e deslizador
+fino de intensidade (padrão ligado, 65%), persistidos no save.
+Com o Ajuste dinâmico automático ligado, a intensidade efetiva
+acompanha sozinha o degrau de resolução: cheia sem realce e
+quanto menor a resolução interna, maior a fração da intensidade
+configurada, em curva suave entre degraus. Dinâmico desligado,
+vale exatamente a intensidade configurada em qualquer resolução.
+Custo medido da passada isolada em 640×400 (cópia do quadro +
+CAS, bancada em Chromium/SwiftShader): ~0,17 ms por quadro, uma
+chamada de desenho sobre 256 mil pixels; no jogo inteiro a
+medição por quadro da bancada é relativa ao render em software.
+Closes baixa sem filtro × baixa com filtro × cheia em
+`preview-mao/v44-*.png`.
+
+Na mesma v19, superfície de continuidade visual sobre monte e
+buraco (`EarthContinuityShell` em `src/island.ts`): geometria
+nova apenas visual, malha fina de passo ~0,34 m só nos blocos de
+~6,8 m onde a terra foi mexida, amostrada da mesma curva do
+campo de alturas e escondendo pontas, quinas, vértices e arestas
+das faces originais, inclusive na silhueta. A malha original
+afunda só no visual embaixo da casca, porque a interpolação
+grossa desvia mais de 1 m da curva na parede do buraco e furaria
+a superfície; a casca fica 1,2 cm acima da curva, então objeto
+pousado pela altura do campo não flutua nem afunda. Cavar,
+colidir, pousar e volume continuam lendo o campo de alturas
+como hoje, sem mudar nenhuma conta. Atualização localizada por
+bloco, altura-base e cor-base do bloco guardadas; bancada v45
+mediu 4 blocos/3.200 triângulos e atualização localizada na casa
+de 1–3 ms em CPU de bancada, com pedra pousada na encosta do
+monte conferida de cima, de dentro e de perfil em
+`preview-mao/v45-*.png`.
+
 Na v18, menu de opções gráficas bem personalizável dentro do
 jogo (botão Opções, tecla O ou pela mochila), porque o embaço
 da resolução dinâmica foi percebido. Cada opção perceptível tem

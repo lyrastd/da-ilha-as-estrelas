@@ -24,7 +24,7 @@ import {
 import { coastMetrics } from './density';
 import { mergeGeometries } from './geometry';
 import {
-  deformTerrain, grassyAt, groundAlignQuaternion, terrainHeight, terrainSlope,
+  deformTerrain, EarthContinuityShell, grassyAt, groundAlignQuaternion, terrainHeight, terrainSlope,
   type CircleCollider,
 } from './island';
 import { ITEM_META, type ItemId, type ToolKind } from './items';
@@ -742,6 +742,8 @@ export class Wildlife {
   private buriedRevealed = new Set<number>();
   private buriedGroup = new THREE.Group();
   private terrain: THREE.Object3D | null = null;
+  /** Casca visual de continuidade sobre monte/buraco (v19). */
+  private earthShell = new EarthContinuityShell();
   private elapsed = 0;
   /** Save antigo ganhou a população redistribuída ao carregar. */
   populationMigrated = false;
@@ -786,6 +788,7 @@ export class Wildlife {
 
   attachTerrain(mesh: THREE.Object3D): void {
     this.terrain = mesh;
+    mesh.add(this.earthShell.group);
     this.deform();
   }
 
@@ -954,11 +957,9 @@ export class Wildlife {
       // só onde o solo original tinha textura de grama.
       const colorCache = new Map<string, { color: THREE.Color; amount: number }>();
       const grassGreen = new THREE.Color(0x5d9c46);
-      deformTerrain(
-        this.terrain,
-        (x, z) => this.earth.moundAt(x, z) - this.depressionAt(x, z),
-        region,
-        (x, z, depth, mound) => {
+      const offsetAt = (x: number, z: number) =>
+        this.earth.moundAt(x, z) - this.depressionAt(x, z);
+      const exposedColorAt = (x: number, z: number, depth: number, mound: number) => {
           const key = `${Math.round(x / 2)},${Math.round(z / 2)},${Math.round(depth * 4)},${Math.round(mound * 4)},${Math.floor(this.gameHours / 6)}`;
           let entry = colorCache.get(key);
           if (!entry) {
@@ -996,8 +997,28 @@ export class Wildlife {
             colorCache.set(key, entry);
           }
           return entry;
-        },
-      );
+      };
+      deformTerrain(this.terrain, offsetAt, region, exposedColorAt, true);
+      // Casca fina só visual sobre a terra mexida; interação
+      // continua lendo o campo de alturas, sem mudar conta.
+      const bounds: { x: number; z: number; r: number }[] = [];
+      for (let i = 0; i < this.earth.digCount; i++) {
+        if (this.earth.digDepth[i] > 0.005) {
+          bounds.push({
+            x: this.earth.digX[i], z: this.earth.digZ[i],
+            r: this.earth.digR[i],
+          });
+        }
+      }
+      for (let i = 0; i < this.earth.moundCount; i++) {
+        if (this.earth.moundH[i] > 0.005) {
+          bounds.push({
+            x: this.earth.moundX[i], z: this.earth.moundZ[i],
+            r: this.earth.moundR[i],
+          });
+        }
+      }
+      this.earthShell.update(region, bounds, offsetAt, exposedColorAt);
     }
     this.updateCrackVisual();
   }

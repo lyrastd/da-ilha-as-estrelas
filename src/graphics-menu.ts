@@ -5,7 +5,7 @@ import {
 } from './graphics';
 
 /**
- * Menu de opções gráficas (v18): controle fino próprio para cada
+ * Menu de opções gráficas (v19): controle fino próprio para cada
  * opção perceptível. Predefinição só preenche os controles; a
  * chave do ajuste dinâmico fica separada e explícita.
  */
@@ -43,6 +43,17 @@ const CONTROLS: ControlDef[] = [
     toSlider: (s) => s.pixelDensityCap,
     fromSlider: (s, v) => { s.pixelDensityCap = v; },
     format: (s) => `${s.pixelDensityCap.toFixed(2).replace('.', ',')}×`,
+  },
+  {
+    key: 'sharpnessIntensity', group: 'Qualidade da imagem',
+    label: 'Intensidade da nitidez',
+    note: 'Realce de borda na ampliação. Com o dinâmico ligado, ele acompanha o degrau de resolução e some em cheia; desligado, vale exatamente este valor.',
+    min: 0, max: 100, step: 1,
+    toSlider: (s) => s.sharpnessIntensity * 100,
+    fromSlider: (s, v) => { s.sharpnessIntensity = v / 100; },
+    format: (s) => s.sharpnessIntensity === 0
+      ? 'Sem realce'
+      : percent(s.sharpnessIntensity),
   },
   {
     key: 'brightness', group: 'Qualidade da imagem',
@@ -180,6 +191,8 @@ export class GraphicsMenu {
   private readonly root: HTMLElement | null;
   private readonly dynamicInput: HTMLInputElement | null;
   private readonly dynamicNote: HTMLElement | null;
+  private readonly sharpnessInput: HTMLInputElement | null;
+  private readonly sharpnessNote: HTMLElement | null;
   private readonly rows = new Map<keyof GraphicsSettings, {
     def: ControlDef;
     input: HTMLInputElement;
@@ -197,6 +210,8 @@ export class GraphicsMenu {
     this.root = document.getElementById('graphics-menu');
     this.dynamicInput = document.getElementById('graphics-dynamic') as HTMLInputElement | null;
     this.dynamicNote = document.getElementById('graphics-dynamic-note');
+    this.sharpnessInput = document.getElementById('graphics-sharpness') as HTMLInputElement | null;
+    this.sharpnessNote = document.getElementById('graphics-sharpness-note');
     this.buildControls();
     this.wire();
     this.refresh();
@@ -309,6 +324,11 @@ export class GraphicsMenu {
       this.refresh();
       this.onChange({ ...this.settings }, true);
     });
+    this.sharpnessInput?.addEventListener('change', () => {
+      this.settings.sharpnessEnabled = this.sharpnessInput!.checked;
+      this.refresh();
+      this.onChange({ ...this.settings }, true);
+    });
     this.root?.addEventListener('pointerdown', (event) => {
       if (event.target === this.root) this.close();
     });
@@ -320,10 +340,20 @@ export class GraphicsMenu {
     }
     if (this.dynamicNote) {
       this.dynamicNote.textContent = this.settings.dynamicResolution
-        ? 'Ligado: a resolução interna pode descer sozinha para manter a fluidez — é isso que pode embaçar. Ela volta ao valor escolhido quando sobra folga.'
+        ? 'Ligado: a resolução interna pode descer sozinha para manter a fluidez — é isso que pode embaçar. Ela volta ao valor escolhido quando sobra folga, e a nitidez acompanha o degrau.'
         : 'Desligado: vale exatamente o que você configurou abaixo, sem o jogo mexer sozinho. Para travar nítido, deixe a resolução interna em 100%.';
     }
+    if (this.sharpnessInput) {
+      this.sharpnessInput.checked = this.settings.sharpnessEnabled;
+    }
+    if (this.sharpnessNote) {
+      this.sharpnessNote.textContent = this.settings.sharpnessEnabled
+        ? 'Ligado: realça a borda na ampliação e ameniza o embaçado, só no mundo 3D. A intensidade fica no controle abaixo.'
+        : 'Desligado: nenhuma passada de nitidez; a ampliação fica suave como antes.';
+    }
     for (const { def, input, value } of this.rows.values()) {
+      input.disabled = def.key === 'sharpnessIntensity'
+        && !this.settings.sharpnessEnabled;
       input.value = String(def.toSlider(this.settings));
       value.textContent = def.format(this.settings);
       input.setAttribute('aria-valuetext', def.format(this.settings));

@@ -8,8 +8,9 @@ import { skyPalette } from './daynight';
 import { Player } from './player';
 import { ResourceSystem } from './resources';
 import { DynamicResolution } from './resolution';
+import { SharpenPass } from './sharpen';
 import {
-  loadGraphicsSettings, normalizeGraphicsSettings,
+  effectiveSharpness, loadGraphicsSettings, normalizeGraphicsSettings,
   type GraphicsSettings,
 } from './graphics';
 import { GraphicsMenu } from './graphics-menu';
@@ -39,6 +40,9 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'hi
 // degraus para manter a fluidez; desligado, vale exatamente a
 // escala configurada. HUD/livro são DOM e ficam sempre nítidos.
 const dynamicRes = new DynamicResolution();
+// Filtro de nitidez estilo CAS (v19): passada de tela cheia só no
+// mundo 3D; HUD/livro são DOM e continuam fora, sempre nítidos.
+const sharpenPass = new SharpenPass();
 dynamicRes.setCeilingScale(graphics.resolutionScale);
 function currentResolutionScale(): number {
   return graphics.dynamicResolution ? dynamicRes.scale : graphics.resolutionScale;
@@ -47,6 +51,8 @@ function applyResolution(): void {
   const base = Math.min(window.devicePixelRatio, graphics.pixelDensityCap);
   renderer.setPixelRatio(base * currentResolutionScale());
   renderer.setSize(window.innerWidth, window.innerHeight);
+  const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());
+  sharpenPass.setSize(buffer.x, buffer.y);
 }
 applyResolution();
 renderer.shadowMap.enabled = graphics.shadowMapSize > 0;
@@ -255,6 +261,11 @@ function animate(): void {
   fog.color.copy(fogAbove.color).lerp(fogBelow.color, player.submersion);
   fog.near = fogAbove.near + (fogBelow.near - fogAbove.near) * player.submersion;
   fog.far = fogAbove.far + (fogBelow.far - fogAbove.far) * player.submersion;
-  renderer.render(scene, camera);
+  // Nitidez efetiva: dinâmico ligado acompanha o degrau atual de
+  // resolução; desligado vale a intensidade configurada.
+  sharpenPass.render(
+    renderer, scene, camera,
+    effectiveSharpness(graphics, currentResolutionScale()),
+  );
 }
 animate();

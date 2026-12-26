@@ -343,6 +343,10 @@ export function deformTerrain(
   exposedColorAt?: (
     x: number, z: number, depth: number, mound: number,
   ) => { color: THREE.Color; amount: number } | null,
+  // Casca de continuidade (v19): a malha original afunda só no
+  // visual embaixo da casca fina, para nenhuma face grossa furar
+  // a superfície arredondada. Interação lê o campo, não a malha.
+  visualSink = false,
 ): void {
   // Pedaços do terreno (v16): deforma só quem cruza a região do
   // golpe; sem região (carregar save), deforma todos uma vez.
@@ -355,7 +359,7 @@ export function deformTerrain(
           || region.x - region.radius > bounds.maxX
           || region.z + region.radius < bounds.minZ
           || region.z - region.radius > bounds.maxZ)) continue;
-      deformTerrain(child, offsetAt, region, exposedColorAt);
+      deformTerrain(child, offsetAt, region, exposedColorAt, visualSink);
     }
     return;
   }
@@ -484,8 +488,13 @@ export function deformTerrain(
       const amount = rawAmount * rawAmount * (3 - 2 * rawAmount);
       tmp.lerp(exposed?.color ?? soil, amount);
     }
+    const visualY = visualSink
+      ? y - 1.3 * earthShellInfluence(
+        offset, Math.hypot(offsetGradX, offsetGradZ),
+      )
+      : y;
     for (const i of vertex.indices) {
-      pos.setY(i, y);
+      pos.setY(i, visualY);
       colors.setXYZ(i, tmp.r, tmp.g, tmp.b);
       touched.set(i, vertex);
     }
@@ -529,6 +538,293 @@ export function deformTerrain(
   colors.needsUpdate = true;
   normals.needsUpdate = true;
   if (!region) geo.computeBoundingSphere();
+}
+
+
+/**
+ * Quanto a casca de continuidade manda num ponto (v19): 0 fora da
+ * terra mexida, 1 onde buraco/monte já têm forma. O gradiente
+ * entra para a borda do monte/buraco também ser coberta, onde o
+ * deslocamento ainda é pequeno mas a face grossa já desvia.
+ */
+export function earthShellInfluence(offset: number, gradient = 0): number {
+  const raw = clamp(Math.abs(offset) / 0.09 + gradient * 0.45, 0, 1);
+  return raw * raw * (3 - 2 * raw);
+}
+
+/**
+ * Superfície de continuidade visual (v19) sobre monte e buraco.
+ *
+ * Geometria NOVA apenas visual: malha fina (passo ~0,34 m, quatro
+ * vezes a malha do terreno) só nos blocos onde a terra foi mexida,
+ * amostrada da mesma curva do campo de alturas — esconde pontas,
+ * quinas, vértices e arestas das faces originais e arredonda a
+ * silhueta. A malha original afunda só no visual embaixo dela
+ * (deformTerrain com visualSink), porque a interpolação grossa
+ * desvia mais de 1 m da curva na parede do buraco e furaria a
+ * casca. Cavar, colidir, pousar e volume continuam lendo o campo
+ * de alturas como hoje: nenhuma conta de interação muda.
+ *
+ * Custo localizado: blocos de ~6,8 m refeitos só onde o golpe
+ * tocou; bloco sem terra mexida some. A casca fica 1,2 cm acima
+ * da curva — objeto pousado no campo não flutua nem afunda.
+ */
+export class EarthContinuityShell {
+  readonly group = new THREE.Group();
+  /** Custo da última atualização localizada (ms) e tamanho dela. */
+  lastUpdateMs = 0;
+  lastTilesUpdated = 0;
+  private readonly tiles = new Map<string, THREE.Mesh>();
+  private readonly material = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 1,
+    // Opaca acima do limiar: transparência deixava a malha
+    // afundada aparecer como fantasma na borda da casca.
+    alphaTest: 0.32,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  private static readonly TILE =
+    (CONFIG.island.terrainSize / CONFIG.island.terrainSegments) * 5;
+  private static readonly DIV = 20;
+
+  constructor() {
+    this.group.name = 'casca-continuidade-terra';
+  }
+
+  /** Blocos visíveis e triângulos da casca (conferência de custo). */
+  get stats(): { tiles: number; triangles: number } {
+    let tiles = 0;
+    for (const mesh of this.tiles.values()) if (mesh.visible) tiles++;
+    const div = EarthContinuityShell.DIV;
+    return { tiles, triangles: tiles * div * div * 2 };
+  }
+
+  update(
+    region: { x: number; z: number; radius: number } | undefined,
+    bounds: readonly { x: number; z: number; r: number }[],
+    offsetAt: (x: number, z: number) => number,
+    exposedColorAt?: (
+      x: number, z: number, depth: number, mound: number,
+    ) => { color: THREE.Color; amount: number } | null,
+  ): void {
+    const started = performance.now();
+    const tile = EarthContinuityShell.TILE;
+    const keys = new Set<string>();
+    const addCircle = (x: number, z: number, r: number) => {
+      const minTx = Math.floor((x - r) / tile);
+      const maxTx = Math.floor((x + r) / tile);
+      const minTz = Math.floor((z - r) / tile);
+      const maxTz = Math.floor((z + r) / tile);
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        for (let tz = minTz; tz <= maxTz; tz++) keys.add(`${tx},${tz}`);
+      }
+    };
+    if (region) {
+      addCircle(region.x, region.z, region.radius);
+    } else {
+      // Sem região (carregar save/rebrota): blocos das entradas e
+      // os que já existem, para a cor acompanhar sem varrer a ilha.
+      for (const bound of bounds) addCircle(bound.x, bound.z, bound.r);
+      for (const key of this.tiles.keys()) keys.add(key);
+    }
+    for (const key of keys) {
+      const [tx, tz] = key.split(',').map(Number);
+      this.updateTile(tx, tz, offsetAt, exposedColorAt);
+    }
+    this.lastTilesUpdated = keys.size;
+    this.lastUpdateMs = performance.now() - started;
+  }
+
+  private tileMesh(tx: number, tz: number): THREE.Mesh {
+    const key = `${tx},${tz}`;
+    let mesh = this.tiles.get(key);
+    if (mesh) return mesh;
+    const div = EarthContinuityShell.DIV;
+    const verts = (div + 1) * (div + 1);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position',
+      new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
+    geometry.setAttribute('color',
+      new THREE.BufferAttribute(new Float32Array(verts * 4), 4));
+    geometry.setAttribute('normal',
+      new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
+    const indices: number[] = [];
+    for (let iz = 0; iz < div; iz++) {
+      for (let ix = 0; ix < div; ix++) {
+        const a = iz * (div + 1) + ix;
+        const b = a + 1;
+        const c = a + div + 1;
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    geometry.setIndex(indices);
+    mesh = new THREE.Mesh(geometry, this.material);
+    mesh.name = 'casca-terra-mexida';
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 1;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    this.tiles.set(key, mesh);
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  private updateTile(
+    tx: number,
+    tz: number,
+    offsetAt: (x: number, z: number) => number,
+    exposedColorAt?: (
+      x: number, z: number, depth: number, mound: number,
+    ) => { color: THREE.Color; amount: number } | null,
+  ): void {
+    const tile = EarthContinuityShell.TILE;
+    const div = EarthContinuityShell.DIV;
+    const step = tile / div;
+    const originX = tx * tile;
+    const originZ = tz * tile;
+    // Grade estendida de um passo: gradiente e influência da borda
+    // leem o vizinho de fora, sem costura entre blocos.
+    const ext = div + 3;
+    const offsets = new Float32Array(ext * ext);
+    const heights = new Float32Array(ext * ext);
+    let maxInfluence = 0;
+    const mesh = this.tileMesh(tx, tz);
+    // Altura-base e cor-base do bloco são fixas: calculadas uma
+    // vez e guardadas; golpe novo só reamostra o deslocamento.
+    let baseHeights = mesh.userData.shellBaseHeights as Float32Array | undefined;
+    if (!baseHeights) {
+      baseHeights = new Float32Array(ext * ext);
+      for (let iz = 0; iz < ext; iz++) {
+        for (let ix = 0; ix < ext; ix++) {
+          baseHeights[iz * ext + ix] = terrainHeight(
+            originX + (ix - 1) * step, originZ + (iz - 1) * step,
+          );
+        }
+      }
+      mesh.userData.shellBaseHeights = baseHeights;
+    }
+    for (let iz = 0; iz < ext; iz++) {
+      for (let ix = 0; ix < ext; ix++) {
+        const x = originX + (ix - 1) * step;
+        const z = originZ + (iz - 1) * step;
+        const offset = offsetAt(x, z);
+        offsets[iz * ext + ix] = offset;
+        heights[iz * ext + ix] = baseHeights[iz * ext + ix] + offset;
+      }
+    }
+    const geo = mesh.geometry as THREE.BufferGeometry;
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colors = geo.attributes.color as THREE.BufferAttribute;
+    const normals = geo.attributes.normal as THREE.BufferAttribute;
+    const soil = new THREE.Color(0x6e5233);
+    const tmp = new THREE.Color();
+    for (let iz = 0; iz <= div; iz++) {
+      for (let ix = 0; ix <= div; ix++) {
+        const x = originX + ix * step;
+        const z = originZ + iz * step;
+        const ei = (iz + 1) * ext + (ix + 1);
+        const offset = offsets[ei];
+        const gradX = (offsets[ei + 1] - offsets[ei - 1]) / (2 * step);
+        const gradZ = (offsets[ei + ext] - offsets[ei - ext]) / (2 * step);
+        const alpha = earthShellInfluence(
+          offset, Math.hypot(gradX, gradZ),
+        );
+        if (alpha > maxInfluence) maxInfluence = alpha;
+        const i = iz * (div + 1) + ix;
+        // 1,2 cm acima da curva: cobre a malha afundada sem o
+        // objeto pousado no campo flutuar ou afundar visível.
+        pos.setXYZ(i, x, heights[ei] + 0.012, z);
+        const hGradX = (heights[ei + 1] - heights[ei - 1]) / (2 * step);
+        const hGradZ = (heights[ei + ext] - heights[ei - ext]) / (2 * step);
+        const inv = 1 / Math.hypot(hGradX, 1, hGradZ);
+        normals.setXYZ(i, -hGradX * inv, inv, -hGradZ * inv);
+        // Cor: base do terreno (guardada por bloco, grade grossa
+        // interpolada) misturada à camada/material exposto,
+        // mesma conta da deformação da malha original.
+        tmp.copy(this.baseColorAt(mesh, tx, tz, ix, iz, baseHeights));
+        const depth = Math.max(0, -offset);
+        const mound = Math.max(0, offset);
+        if (depth > 0.015 || mound > 0.015) {
+          const exposed = exposedColorAt?.(x, z, depth, mound);
+          const rawAmount = exposed
+            ? clamp(exposed.amount, 0, 0.97)
+            : Math.min(0.97, Math.max(depth, mound) * 2.2);
+          const amount = rawAmount * rawAmount * (3 - 2 * rawAmount);
+          tmp.lerp(exposed?.color ?? soil, amount);
+        }
+        colors.setXYZW(i, tmp.r, tmp.g, tmp.b, alpha);
+      }
+    }
+    mesh.visible = maxInfluence > 0.01;
+    if (mesh.visible) {
+      pos.needsUpdate = true;
+      colors.needsUpdate = true;
+      normals.needsUpdate = true;
+      geo.computeBoundingSphere();
+    }
+  }
+  /** Cor-base do terreno no bloco, grade grossa interpolada e guardada. */
+  private baseColorAt(
+    mesh: THREE.Mesh,
+    tx: number,
+    tz: number,
+    ix: number,
+    iz: number,
+    baseHeights: Float32Array,
+  ): THREE.Color {
+    const tile = EarthContinuityShell.TILE;
+    const div = EarthContinuityShell.DIV;
+    const step = tile / div;
+    const ext = div + 3;
+    const coarse = div / 2 + 2; // amostras a cada 2 passos, com borda
+    let cache = mesh.userData.shellBaseColors as Float32Array | undefined;
+    if (!cache) {
+      cache = new Float32Array(coarse * coarse * 3);
+      for (let gz = 0; gz < coarse; gz++) {
+        for (let gx = 0; gx < coarse; gx++) {
+          const x = tx * tile + (gx * 2 - 1) * step;
+          const z = tz * tile + (gz * 2 - 1) * step;
+          const ei = Math.min(ext - 1, gz * 2) * ext
+            + Math.min(ext - 1, gx * 2);
+          const variation = 0.5 + 0.5 * Math.sin(
+            Math.floor(x * 2.3) * 12.9898 + Math.floor(z * 2.3) * 78.233,
+          );
+          const color = terrainColor(
+            x, z, baseHeights[ei], terrainSlope(x, z), variation,
+          );
+          const ci = (gz * coarse + gx) * 3;
+          cache[ci] = color.r;
+          cache[ci + 1] = color.g;
+          cache[ci + 2] = color.b;
+        }
+      }
+      mesh.userData.shellBaseColors = cache;
+    }
+    const fx = (ix + 1) / 2;
+    const fz = (iz + 1) / 2;
+    const gx = Math.min(coarse - 2, Math.floor(fx));
+    const gz = Math.min(coarse - 2, Math.floor(fz));
+    const ax = fx - gx;
+    const az = fz - gz;
+    const sample = (cx: number, cz: number, channel: number) =>
+      cache[((cz * coarse + cx) * 3) + channel];
+    const out = new THREE.Color();
+    for (let channel = 0; channel < 3; channel++) {
+      const top = sample(gx, gz, channel) * (1 - ax)
+        + sample(gx + 1, gz, channel) * ax;
+      const bottom = sample(gx, gz + 1, channel) * (1 - ax)
+        + sample(gx + 1, gz + 1, channel) * ax;
+      const value = top * (1 - az) + bottom * az;
+      if (channel === 0) out.r = value;
+      else if (channel === 1) out.g = value;
+      else out.b = value;
+    }
+    return out;
+  }
 }
 
 /** Colisor circular no plano XZ (troncos e pedras grandes). */

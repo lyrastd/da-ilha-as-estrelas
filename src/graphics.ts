@@ -1,5 +1,5 @@
 /**
- * Opções gráficas perceptíveis (Camada 4 · v18).
+ * Opções gráficas perceptíveis (Camada 4 · v19).
  *
  * O Thiago notou o embaço da resolução dinâmica e pediu o menu bem
  * personalizável: cada opção que se vê tem controle fino próprio,
@@ -20,6 +20,14 @@ export interface GraphicsSettings {
   resolutionScale: number;
   /** Teto de densidade de pixels sobre a tela (1,75 = padrão atual). */
   pixelDensityCap: number;
+  /** Filtro de nitidez estilo CAS na ampliação do mundo 3D. */
+  sharpnessEnabled: boolean;
+  /**
+   * Intensidade manual da nitidez (0–1). Com o dinâmico ligado ela
+   * é o teto: a intensidade efetiva acompanha o degrau de resolução
+   * e some em resolução cheia. Desligado, vale exatamente ela.
+   */
+  sharpnessIntensity: number;
   /** Mapa de sombra: 0 desliga; 256/512/1024/2048/4096. */
   shadowMapSize: number;
   /** Borda da sombra: 0 nítida, 1 suave (padrão atual), até 10 bem borrada. */
@@ -60,6 +68,8 @@ export function defaultGraphicsSettings(smallScreen: boolean): GraphicsSettings 
     dynamicResolution: true,
     resolutionScale: 1,
     pixelDensityCap: 1.75,
+    sharpnessEnabled: true,
+    sharpnessIntensity: 0.65,
     shadowMapSize: smallScreen ? 512 : 1024,
     shadowBlur: 1,
     shadowDistance: 70,
@@ -107,6 +117,12 @@ export function normalizeGraphicsSettings(
       : base.dynamicResolution,
     resolutionScale: clamp(numberOr(data.resolutionScale, base.resolutionScale), 0.5, 1),
     pixelDensityCap: clamp(numberOr(data.pixelDensityCap, base.pixelDensityCap), 0.75, 3),
+    sharpnessEnabled: typeof data.sharpnessEnabled === 'boolean'
+      ? data.sharpnessEnabled
+      : base.sharpnessEnabled,
+    sharpnessIntensity: clamp(
+      numberOr(data.sharpnessIntensity, base.sharpnessIntensity), 0, 1,
+    ),
     shadowMapSize,
     shadowBlur: clamp(numberOr(data.shadowBlur, base.shadowBlur), 0, 10),
     shadowDistance: clamp(numberOr(data.shadowDistance, base.shadowDistance), 30, 140),
@@ -144,6 +160,7 @@ export function graphicsPreset(
   const base = defaultGraphicsSettings(smallScreen);
   const keep = {
     dynamicResolution: current.dynamicResolution,
+    sharpnessEnabled: current.sharpnessEnabled,
     fieldOfView: current.fieldOfView,
     brightness: current.brightness,
     cloudAmount: current.cloudAmount,
@@ -156,6 +173,7 @@ export function graphicsPreset(
         ...base, ...keep,
         resolutionScale: 0.72,
         pixelDensityCap: 1.25,
+        sharpnessIntensity: 0.85,
         shadowMapSize: smallScreen ? 256 : 512,
         shadowBlur: 2,
         shadowDistance: 52,
@@ -170,6 +188,7 @@ export function graphicsPreset(
         ...base, ...keep,
         resolutionScale: 1,
         pixelDensityCap: 2.25,
+        sharpnessIntensity: 0.45,
         shadowMapSize: smallScreen ? 1024 : 2048,
         shadowBlur: 1,
         shadowDistance: 88,
@@ -184,6 +203,7 @@ export function graphicsPreset(
         ...base, ...keep,
         resolutionScale: 1,
         pixelDensityCap: 3,
+        sharpnessIntensity: 0.3,
         shadowMapSize: smallScreen ? 2048 : 4096,
         shadowBlur: 1,
         shadowDistance: 112,
@@ -214,4 +234,24 @@ export function loadGraphicsSettings(smallScreen: boolean): GraphicsSettings {
   } catch {
     return defaultGraphicsSettings(smallScreen);
   }
+}
+
+/**
+ * Intensidade efetiva do filtro de nitidez (v19).
+ *
+ * Dinâmico ligado: acompanha sozinha o degrau de resolução —
+ * cheia não precisa de realce (0), e quanto menor a resolução
+ * interna, maior a fração da intensidade configurada, em curva
+ * suave para não saltar entre degraus. Dinâmico desligado: vale
+ * exatamente a intensidade que o jogador configurou, em qualquer
+ * resolução. Filtro desligado ou intensidade zero: sem passada.
+ */
+export function effectiveSharpness(
+  settings: GraphicsSettings,
+  resolutionScale: number,
+): number {
+  if (!settings.sharpnessEnabled || settings.sharpnessIntensity <= 0) return 0;
+  if (!settings.dynamicResolution) return settings.sharpnessIntensity;
+  const t = clamp((1 - resolutionScale) / 0.5, 0, 1);
+  return settings.sharpnessIntensity * t * t * (3 - 2 * t);
 }
