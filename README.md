@@ -1,4 +1,4 @@
-# Da Ilha às Estrelas — Camada 4
+# Da Ilha às Estrelas — Camada 5
 
 Ilha procedural determinística (seed fixa) em primeira pessoa, com oceano,
 céu com dia e noite pela hora do jogo, vegetação instanciada, nado, coleta de recursos e —
@@ -232,6 +232,52 @@ Custo medido na bancada v38 com 200 marcas abertas: golpe
 mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
+
+Na Camada 5 · v1 (Parte 1 do aparato fixo evolutivo aprovado
+pelo Thiago), entram troncos físicos e o pátio. Tronco em três
+tamanhos com peso: galho comprido (1,7 m, 3 kg) carregável na
+mão, tronco médio (3,2 m, 18 kg) no ombro andando devagar
+(fator 0,55) e tronco grande (5,2 m, 55 kg) arrastado pelo chão
+(fator 0,38, ponta riscando a terra). Mãos ocupadas guardam
+ferramenta/concha. Árvore derrubada deixa troncos de verdade no
+chão (grande + médio, ou médio + galho), além de troncos caídos
+determinísticos pela mata; machado corta tronco em pedaços
+menores (grande → dois médios, médio → dois galhos, galho → 2
+madeiras; progresso do corte persiste). Tronco pousa no terreno
+e na terra mexida (cai se escavar embaixo, acompanha aterro),
+é sólido para jogador e bicho e serve de degrau/plataforma. O
+pátio do aparato é a base fixa: kit de 4 estruturas + 2 pedras + 1 corda
+na mochila, lugar escolhido com prévia verde/vermelha em chão
+firme e nivelado fora de água/mato/buraco (raio 4,2 m, terra
+batida, pedras, estacas com corda e trilhos da pilha); dentro
+dele, E empilha (25 vagas em fileiras/camadas) e da pilha só
+sai o tronco do topo. Sons novos amarrados ao evento real, na
+mistura aprovada: pegar, arrastar pela distância, pousar,
+cortar, empilhar e armar o pátio. Tudo persiste no save
+(`layer5`); save antigo ganha os troncos iniciais uma vez.
+Estrutura de elevação, roldana, cobertura e experimento de
+encaixe livre são as partes seguintes — sem fome/sede nesta
+camada.
+
+Na Camada 5 · v2, as duas abordagens juntas: a ilha reduz da
+triplicada para o dobro da original (raio 285 → 190 m, costa
+124–180 m, terreno 520 m, área ~4× a original; 688 árvores, 373
+pedras, 583 fontes, fauna de 62) e entra streaming por raio de
+verdade — bloco de vegetação/fonte fora do raio sai da cena,
+dentro desvanesce por dissolução estável na faixa final do raio
+(árvore/pedra marco 340 m, galhos 150 m, grama 78 m, mato 68 m,
+flores 85 m, fontes 68–105 m conforme o tipo); bicho fora de
+175 m dorme sem simular/desenhar e acorda a 165 m, preso e
+carcaça nunca dormem. Névoa discreta de tempo limpo no padrão
+(160/460 m): só ofusca o distante, sem parecer neblina, e o
+desvanecimento cabe nela sem nascimento visível. Alteração do
+jogador (buraco, monte, construção, pilha, carcaça) continua
+salva inteira e reconstruída ao voltar de qualquer distância.
+Save da triplicada acompanha ×2/3 e o da original ×2, mesmo lugar
+relativo, incluindo troncos e pátio. Bancada SwiftShader no
+spawn olhando a mata (relativa): 0,72 → 0,88 fps; depois,
+241.070 triângulos/953 chamadas no quadro medido. Close em
+`preview-mao/v54-depois.png`; bancada `preview-mao/v54.mjs`.
 
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
@@ -891,6 +937,9 @@ cisalhamento/rajadas.
 - `src/icons.ts` — ícones desenhados da interface (SVG inline por
   item/ferramenta/símbolo). Nenhum emoji na interface: emoji novo
   (galho/pedra) nem glifo tinha em aparelho antigo.
+- `src/logs.ts` — lógica pura da Camada 5: tamanhos/peso dos
+  troncos, corte em pedaços, vagas da pilha, veredito do pátio,
+  repouso no chão e normalização do save.
 - `src/campfire.ts` — lógica pura da fogueira como sistema:
   combustível por material, queima/cinzas, acender/abafar,
   região de armar, migração do save antigo.

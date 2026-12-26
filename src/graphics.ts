@@ -80,8 +80,9 @@ export function defaultGraphicsSettings(smallScreen: boolean): GraphicsSettings 
     vegetationDistance: 1,
     animalDetailDistance: 55,
     animalDrawDistance: 160,
-    fogNear: 120,
-    fogFar: 520,
+    // Névoa discreta de tempo limpo (Camada 5 · v2).
+    fogNear: 160,
+    fogFar: 460,
     fieldOfView: 72,
     brightness: 1.08,
     cloudAmount: 1,
@@ -192,7 +193,7 @@ export function graphicsPreset(
         vegetationDistance: 0.62,
         animalDetailDistance: 34,
         animalDrawDistance: 88,
-        fogNear: 90,
+        fogNear: 110,
         fogFar: 360,
       };
     case 'qualidade':
@@ -207,8 +208,8 @@ export function graphicsPreset(
         vegetationDistance: 1.35,
         animalDetailDistance: 82,
         animalDrawDistance: 180,
-        fogNear: 150,
-        fogFar: 620,
+        fogNear: 180,
+        fogFar: 560,
       };
     case 'maxima':
       return {
@@ -222,8 +223,8 @@ export function graphicsPreset(
         vegetationDistance: 1.8,
         animalDetailDistance: 130,
         animalDrawDistance: 280,
-        fogNear: 145,
-        fogFar: 820,
+        fogNear: 200,
+        fogFar: 700,
       };
     case 'equilibrado':
     default:

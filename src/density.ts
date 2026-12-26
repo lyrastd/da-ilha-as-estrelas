@@ -19,7 +19,7 @@ import { cachedGrid } from './spatial';
  * animais e colisão enxergam a mesma costa.
  *
  * A densidade combina a distância real da costa/arenosidade com
- * ruído de baixa frequência (manchas de ~90–130 m): onde o ruído
+ * ruído de baixa frequência (manchas de ~60–90 m): onde o ruído
  * sobe vira mata fechada, onde desce vira clareira. Dois ruídos
  * deslocados — um para árvores, outro para mato — fazem regiões
  * com pouca árvore mas com mato, e regiões sem quase nada.
@@ -39,18 +39,18 @@ interface CoastControl {
 }
 
 const COAST_CONTROLS: CoastControl[] = [
-  { angle: -180, radius: 186, sandiness: 0.75 }, // enseada oeste
-  { angle: -150, radius: 246, sandiness: 0.25 }, // lóbulo noroeste
-  { angle: -120, radius: 258, sandiness: 0.45 },
-  { angle: -90, radius: 234, sandiness: 0.8 }, // praia do norte
-  { angle: -60, radius: 270, sandiness: 0.05 }, // ponta nordeste rochosa
-  { angle: -30, radius: 252, sandiness: 0.15 },
-  { angle: 0, radius: 216, sandiness: 0.55 }, // leste misto
-  { angle: 30, radius: 198, sandiness: 0.95 }, // baía sudeste
-  { angle: 60, radius: 228, sandiness: 1 },
-  { angle: 90, radius: 222, sandiness: 1 }, // praia larga do spawn
-  { angle: 120, radius: 246, sandiness: 0.35 },
-  { angle: 150, radius: 228, sandiness: 0.1 }, // sudoeste rochoso
+  { angle: -180, radius: 124, sandiness: 0.75 }, // enseada oeste
+  { angle: -150, radius: 164, sandiness: 0.25 }, // lóbulo noroeste
+  { angle: -120, radius: 172, sandiness: 0.45 },
+  { angle: -90, radius: 156, sandiness: 0.8 }, // praia do norte
+  { angle: -60, radius: 180, sandiness: 0.05 }, // ponta nordeste rochosa
+  { angle: -30, radius: 168, sandiness: 0.15 },
+  { angle: 0, radius: 144, sandiness: 0.55 }, // leste misto
+  { angle: 30, radius: 132, sandiness: 0.95 }, // baía sudeste
+  { angle: 60, radius: 152, sandiness: 1 },
+  { angle: 90, radius: 148, sandiness: 1 }, // praia larga do spawn
+  { angle: 120, radius: 164, sandiness: 0.35 },
+  { angle: 150, radius: 152, sandiness: 0.1 }, // sudoeste rochoso
 ];
 
 /** Interpola um campo dos controles da costa (Catmull-Rom periódico). */
@@ -94,12 +94,12 @@ export function coastSandinessAtAngle(angle: number): number {
 
 /**
  * Largura da faixa de areia nessa direção (m a partir da linha
- * d'água): costa rochosa não tem areia; praia larga chega a ~27 m.
+ * d'água): costa rochosa não tem areia; praia larga chega a ~18 m.
  */
 export function sandWidthAtAngle(angle: number): number {
   const sandiness = coastSandinessAtAngle(angle);
   if (sandiness < 0.18) return 0;
-  return lerp(3, 27, smoothstep(0.18, 1, sandiness));
+  return lerp(2, 18, smoothstep(0.18, 1, sandiness));
 }
 
 export interface CoastMetrics {
@@ -161,7 +161,7 @@ export function shoreFactor(height: number, x?: number, z?: number): number {
  * Fator de interior pela distância normalizada da costa assimétrica:
  * perto do centro vale ~1,3, na faixa da costa ~0,45, em qualquer
  * direção — a enseada oeste não vira "interior" só por estar a
- * 180 m do centro, nem a ponta nordeste vira perímetro vazio.
+ * 120 m do centro, nem a ponta nordeste vira perímetro vazio.
  * A orla continua limpa pelo shoreFactor.
  */
 export function interiorFactor(x: number, z: number): number {
@@ -194,13 +194,13 @@ export function clearOfTrees(
  * lerem como regiões, não como salpico uniforme.
  */
 export function forestPatch(x: number, z: number): number {
-  const n = fbm(x * 0.0077 + 13.7, z * 0.0077 - 4.2, CONFIG.seed ^ 0xde51, 3);
+  const n = fbm(x * 0.0116 + 13.7, z * 0.0116 - 4.2, CONFIG.seed ^ 0xde51, 3);
   return smoothstep(0.34, 0.68, n);
 }
 
 /** Mancha de mato: ruído próprio, deslocado do das árvores. */
 export function brushPatch(x: number, z: number): number {
-  const n = fbm(x * 0.0095 - 8.4, z * 0.0095 + 11.9, CONFIG.seed ^ 0xb705, 3);
+  const n = fbm(x * 0.0143 - 8.4, z * 0.0143 + 11.9, CONFIG.seed ^ 0xb705, 3);
   return smoothstep(0.3, 0.7, n);
 }
 

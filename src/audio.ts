@@ -966,6 +966,74 @@ class SoundEngine {
     });
   }
 
+  // --- Camada 5: troncos físicos e pátio do aparato ----------------------
+  // Gerados por código (impacto/interface na mistura aprovada),
+  // cada um disparado pelo gesto real: pegar, arrastar pela
+  // distância percorrida, pousar, cortar, empilhar, armar o pátio.
+
+  logPickup(size: 'galho' | 'medio' | 'grande', pos?: SoundPos): void {
+    const heavy = size === 'grande' ? 1 : size === 'medio' ? 0.6 : 0.25;
+    this.noise('tronco-pegar', {
+      dur: 0.22 + heavy * 0.18, freq: 520 - heavy * 240, sweepTo: 220,
+      type: 'lowpass', gain: 0.14 + heavy * 0.14, pos, range: 25,
+    });
+  }
+
+  logDrag(pos?: SoundPos): void {
+    const v = this.variant('tronco-arrastar', 4);
+    this.noise('tronco-arrastar', {
+      dur: 0.3, freq: 340 * (0.88 + v * 0.1), sweepTo: 180,
+      type: 'lowpass', gain: 0.16, pos, range: 25,
+    });
+  }
+
+  logLand(size: 'galho' | 'medio' | 'grande', pos?: SoundPos): void {
+    const heavy = size === 'grande' ? 1 : size === 'medio' ? 0.6 : 0.25;
+    this.noise('tronco-pousar', {
+      dur: 0.2 + heavy * 0.22, freq: 420 - heavy * 200, sweepTo: 120,
+      type: 'lowpass', gain: 0.18 + heavy * 0.2, pos, range: 30,
+    });
+    this.tone('tronco-pousar', {
+      freq: 150 - heavy * 55, dur: 0.16, gain: 0.1, type: 'triangle',
+      pos, range: 30,
+    });
+  }
+
+  logCut(split: boolean, pos?: SoundPos): void {
+    this.noise('tronco-cortar', {
+      dur: split ? 0.42 : 0.18, freq: split ? 700 : 460,
+      sweepTo: split ? 160 : 240, type: 'lowpass',
+      gain: split ? 0.34 : 0.3, pos, range: 30,
+    });
+    if (split) {
+      this.tone('tronco-cortar', {
+        freq: 130, dur: 0.2, gain: 0.1, type: 'triangle', pos, range: 30,
+      });
+    }
+  }
+
+  logStack(pos?: SoundPos): void {
+    this.noise('tronco-empilhar', {
+      dur: 0.28, freq: 380, sweepTo: 150, type: 'lowpass',
+      gain: 0.3, pos, range: 30,
+    });
+    this.tone('tronco-empilhar', {
+      freq: 210, dur: 0.14, gain: 0.09, type: 'triangle', delay: 0.05,
+      pos, range: 30,
+    });
+  }
+
+  yardArm(pos?: SoundPos): void {
+    this.noise('patio-armar', {
+      dur: 0.4, freq: 600, sweepTo: 280, type: 'lowpass',
+      gain: 0.24, pos, range: 30,
+    });
+    this.tone('patio-armar', {
+      freq: 392, dur: 0.25, gain: 0.07, type: 'triangle', delay: 0.12,
+      pos, range: 30,
+    });
+  }
+
   ui(kind: 'confirmar' | 'voltar'): void {
     this.tone(kind === 'confirmar' ? 'interface-confirmar' : 'interface-voltar', {
       freq: kind === 'confirmar' ? 700 : 480,

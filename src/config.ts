@@ -7,24 +7,26 @@ export const CONFIG = {
   seed: 20261223,
   island: {
     /**
-     * Ilha triplicada (v25): dimensões lineares ×3 em relação à
-     * v24 (costa de 62–90 m para 186–270 m; área ~×9). Vegetação
-     * e recursos crescem ×5–×6, não ×9: densidade local continua
-     * legível e o culling por distância segura o custo visível.
+     * Ilha no dobro (Camada 5 · v2): dimensões lineares ×2 em
+     * relação à original (costa de 62–90 m para 124–180 m; área
+     * ~×4). A triplicada da v25 travava no aparelho do Thiago;
+     * o dobro + streaming por raio mantém ilha grande com folga.
+     * Contagens proporcionais à área da triplicada (×4/9), mesma
+     * densidade local legível.
      */
-    radius: 285,
+    radius: 190,
     /** Tamanho do plano de terreno gerado. */
-    terrainSize: 780,
+    terrainSize: 520,
     /** Resolução da malha (segmentos por lado; passo ~2,03 m). */
-    terrainSegments: 384,
-    trees: 1548,
-    rocks: 840,
-    /** Tufos de grama instanciados, cortados por distância. */
-    grassTufts: 8970,
-    /** Mato baixo rasteiro instanciado, cortado por distância. */
-    groundCover: 10200,
+    terrainSegments: 256,
+    trees: 688,
+    rocks: 373,
+    /** Tufos de grama instanciados, em streaming por raio. */
+    grassTufts: 3987,
+    /** Mato baixo rasteiro instanciado, em streaming por raio. */
+    groundCover: 4533,
     /** Flores decorativas não coletáveis (caule + cabeça, instanciadas). */
-    decorativeFlowers: 1440,
+    decorativeFlowers: 640,
   },
   player: {
     eyeHeight: 1.7,
@@ -41,17 +43,17 @@ export const CONFIG = {
     /** Velocidade vertical ao subir/mergulhar. */
     diveSpeed: 2.4,
     /** Raio onde a corrente do mar aberto começa a empurrar de volta. */
-    seaCurrentRadius: 400,
+    seaCurrentRadius: 270,
     /** Limite absoluto no mar (a corrente impede chegar seco aqui). */
-    seaLimitRadius: 470,
+    seaLimitRadius: 320,
     /** Nasce na praia sul, olhando para o centro da ilha (-Z). */
-    spawn: { x: 12, z: 204 },
+    spawn: { x: 8, z: 136 },
   },
   resources: {
     /** Quantidade por tipo espalhada pela ilha. */
     counts: {
-      galho: 180, pedra: 170, fibra: 190, fruta: 150, concha: 160,
-      fruta_dourada: 70, erva: 110, bambu: 60, flor: 90, galho_seco: 130,
+      galho: 80, pedra: 76, fibra: 84, fruta: 67, concha: 71,
+      fruta_dourada: 31, erva: 49, bambu: 27, flor: 40, galho_seco: 58,
     },
     /** Alcance da coleta (m). Diminuído de 3,4 para 2,7 (mira precisa). */
     interactRadius: 2.7,
@@ -61,7 +63,8 @@ export const CONFIG = {
   },
   render: {
     maxPixelRatio: 1.75,
-    fogNear: 120,
-    fogFar: 520,
+    // Névoa discreta de tempo limpo: só ofusca o distante.
+    fogNear: 160,
+    fogFar: 460,
   },
 } as const;

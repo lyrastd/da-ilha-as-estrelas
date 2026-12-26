@@ -72,6 +72,8 @@ const PATHS: Record<string, string> = {
     '<path d="M32 8 L12 56 M32 8 L52 56 M32 8 L32 56" stroke="#7a5230" stroke-width="5.4"/><path d="M25 15 L39 15" stroke="#c2a878" stroke-width="5"/><path d="M32 18 L32 30" stroke="#8a7a68" stroke-width="3.4"/><path d="M23 42 C21 33 29 28 36 30 C44 32 46 40 41 46 C36 52 26 50 23 42 Z" fill="#9a5a30"/><path d="M18 58 L46 58" stroke="#e87a2e" stroke-width="4"/>',
   carne_queimada:
     '<path d="M14 38 C10 24 24 10 38 13 C52 16 57 30 50 42 C43 54 26 57 18 49 Z" fill="#2e2622"/><path d="M20 28 l10 8 M32 20 l10 8 M24 42 l10 -6" stroke="#120e0c" stroke-width="3.4"/><path d="M28 12 C25 7 30 5 28 1 M40 13 C37 8 42 6 40 2" stroke="#a9a29a" stroke-width="3" fill="none"/><circle cx="20" cy="48" r="5" fill="#d8cbb0"/>',
+  patio:
+    '<ellipse cx="32" cy="42" rx="26" ry="13" fill="#c9b18a"/><ellipse cx="32" cy="42" rx="26" ry="13" fill="none" stroke="#8a7a68" stroke-width="3" stroke-dasharray="5 5"/><path d="M14 48 L50 36" stroke="#7a5230" stroke-width="7"/><path d="M16 40 L48 29" stroke="#8a6238" stroke-width="7"/><ellipse cx="50" cy="36" rx="4.4" ry="3.6" fill="#c9a06a"/><ellipse cx="48" cy="29" rx="4.4" ry="3.6" fill="#d8b47e"/><path d="M10 30 L10 16 M54 30 L54 16" stroke="#6e4c28" stroke-width="4.4"/>',
   caranguejo:
     '<ellipse cx="32" cy="36" rx="15" ry="10" fill="#d95f3d"/><circle cx="26" cy="26" r="3" fill="#8a3420"/><circle cx="38" cy="26" r="3" fill="#8a3420"/><circle cx="12" cy="24" r="8" fill="#e87a4e"/><circle cx="52" cy="24" r="8" fill="#e87a4e"/><path d="M18 44 L8 52 M22 47 L14 57 M46 44 L56 52 M42 47 L50 57" stroke="#c24e30" stroke-width="4"/>',
   gaivota:

@@ -250,12 +250,12 @@ function findSpot(
   const { spawn } = CONFIG.player;
   // Relaxa separação/distância do spawn se o bioma for apertado,
   // mas nunca coloca ponto de exploração de cara no nascimento.
-  for (const [sepWanted, spawnWanted] of [[minSep, 96], [minSep * 0.6, 78], [36, 66]] as const) {
+  for (const [sepWanted, spawnWanted] of [[minSep, 64], [minSep * 0.6, 52], [36, 44]] as const) {
   let best: { x: number; z: number } | null = null;
   let bestScore = -Infinity;
   for (let i = 0; i < 6000; i++) {
     const angle = rng() * Math.PI * 2;
-    const dist = 42 + Math.sqrt(rng()) * 276;
+    const dist = 28 + Math.sqrt(rng()) * 184;
     const x = Math.cos(angle) * dist;
     const z = Math.sin(angle) * dist;
     const h = terrainHeight(x, z);
@@ -265,7 +265,7 @@ function findSpot(
     if (fromSpawn < spawnWanted) continue; // nunca de cara
     const sep = Math.min(...others.map((o) => Math.hypot(o.x - x, o.z - z)), 999);
     if (sep < sepWanted) continue;
-    const score = Math.min(fromSpawn, 210) + Math.min(sep, 150);
+    const score = Math.min(fromSpawn, 140) + Math.min(sep, 100);
     if (score > bestScore) {
       bestScore = score;
       best = { x, z };
@@ -293,12 +293,12 @@ export function explorationSpots(): Record<BookSpot, { x: number; z: number }> {
   }, [], 0);
   const cabin = findSpot(rng, (x, z, h, s) => {
     const coast = coastMetrics(x, z);
-    return coast.inland > 48 && h > 2 && h < 11 && s < 0.38;
-  }, [wreck], 90);
+    return coast.inland > 32 && h > 2 && h < 11 && s < 0.38;
+  }, [wreck], 60);
   const cave = findSpot(rng, (x, z, h, s) => {
     const coast = coastMetrics(x, z);
-    return coast.inland > 36 && h > 5 && s > 0.22 && s < 0.62;
-  }, [wreck, cabin], 84);
+    return coast.inland > 24 && h > 5 && s > 0.22 && s < 0.62;
+  }, [wreck, cabin], 56);
   return { naufragio: wreck, cabana: cabin, caverna: cave };
 }
 

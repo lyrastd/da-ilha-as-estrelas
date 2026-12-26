@@ -270,4 +270,13 @@ function animate(): void {
     effectiveSharpness(graphics, currentResolutionScale()),
   );
 }
+// Bancada de desempenho: triângulos/chamadas do último quadro.
+(window as unknown as { __ilhaStats?: () => unknown }).__ilhaStats = () => ({
+  triangles: renderer.info.render.triangles,
+  calls: renderer.info.render.calls,
+  geometries: renderer.info.memory.geometries,
+  fog: [graphics.fogNear, graphics.fogFar],
+  spawn: CONFIG.player.spawn,
+  radius: CONFIG.island.radius,
+});
 animate();

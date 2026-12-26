@@ -44,6 +44,9 @@ export const SOUND_EVENTS = [
   'monte-assentando', 'tampar-buraco', 'soterrado-revelado',
   'concha-encher', 'concha-beber',
   // Descoberta e interface mínima
+  // Camada 5: troncos físicos e pátio do aparato
+  'tronco-pegar', 'tronco-arrastar', 'tronco-pousar',
+  'tronco-cortar', 'tronco-empilhar', 'patio-armar',
   'livro-encontrado', 'pagina-encontrada', 'interface-confirmar',
   'interface-voltar',
 ] as const;

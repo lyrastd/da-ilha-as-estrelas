@@ -153,6 +153,8 @@ interface Animal {
   /** Último estado sonorizado (som só em mudança de estado, v24). */
   soundState?: string;
   soundAt?: number;
+  /** Streaming: acordado simula/desenha; dormente só existe no registro. */
+  streamAwake?: boolean;
   respawnAt: number;
   carcassParts: ItemId[];
   expiresAt: number;
@@ -2216,7 +2218,7 @@ export class Wildlife {
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
       const radius = species === 'porco' || species === 'cabra' || species === 'borboleta'
-        ? rng() * 204 : species === 'lagarto' ? 72 + rng() * 216 : 126 + rng() * 192;
+        ? rng() * 136 : species === 'lagarto' ? 48 + rng() * 144 : 84 + rng() * 128;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;
@@ -3434,10 +3436,28 @@ export class Wildlife {
         }
         continue;
       }
-      // Longe demais: recicla para habitat fora da vista (como nuvem).
-      // Só recicla de muito longe: com poucos bichos espalhados,
-      // reciclar a 125 m trazia presa nova para perto toda hora.
-      if (distPlayer > 165 && animal.state !== 'preso') {
+      // Streaming do bicho (Camada 5 · v2): fora do raio ele
+      // dorme — sem simulação, sem desenho, posição guardada no
+      // registro; acorda a 165 m, já dentro da névoa leve e
+      // além da distância de desenho, sem nascimento visível.
+      // Histerese 165/175 evita acordar/dormir na fronteira.
+      // Preso no fosso e carcaça nunca dormem: são alteração do
+      // jogador e voltam exatamente como ficaram.
+      if (animal.state !== 'preso') {
+        if (animal.streamAwake === false && distPlayer > 165) {
+          animal.group.visible = false;
+          continue;
+        }
+        if (distPlayer > 175) {
+          animal.streamAwake = false;
+          animal.group.visible = false;
+          continue;
+        }
+        animal.streamAwake = true;
+      }
+      // Longe demais de verdade: recicla para habitat fora da
+      // vista (como nuvem), sem exilar a população.
+      if (distPlayer > 240 && animal.state !== 'preso') {
         this.recycle(animal, playerPos, camDir);
         continue;
       }
@@ -3517,10 +3537,10 @@ export class Wildlife {
           part.visible = detailVisible;
         }
       }
-      // Bicho terrestre longe demais (v16): além da distância do
-      // menu (125 m no padrão) é meia dúzia de pixels na névoa —
-      // o grupo inteiro sai do desenho (a simulação continua;
-      // ave voando fica, é silhueta no céu).
+      // Bicho terrestre longe demais: além da distância do menu
+      // (160 m no padrão) é meia dúzia de pixels na névoa leve —
+      // o grupo inteiro sai do desenho (ave voando fica, é
+      // silhueta no céu, até dormir no streaming).
       if (animal.state !== 'voar') {
         animal.group.visible = distPlayer < this.animalDrawDistance;
       }

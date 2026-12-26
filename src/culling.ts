@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 
 /**
- * Corte de desenho por blocos espaciais (Camada 4 · v16).
+ * Streaming por raio em blocos espaciais (Camada 4 · v16;
+ * Camada 5 · v2 vira streaming de verdade).
+ *
+ * Bloco fora do raio do tipo SAI da cena (não só invisível):
+ * o motor nem atravessa nem tenta desenhar/sombrear o que está
+ * longe. Dentro do raio, a instância desvanesce por dissolução
+ * estável na faixa final do raio — nascimento dentro da névoa
+ * leve, nunca objeto aparecendo de repente na tela. Histerese
+ * de saída evita bloco ligando/desligando na fronteira.
  *
  * O problema medido na bancada v40: cada tipo de vegetação/recurso
  * era UM InstancedMesh da ilha inteira — a esfera envolvente cobre
@@ -10,7 +18,7 @@ import * as THREE from 'three';
  * inclusive dentro da cabana e de costas para a ilha.
  *
  * A abordagem que acumulou ganho sem perda perceptível: partir as
- * instâncias em blocos de 40 m (v25, ilha triplicada). Cada bloco tem esfera envolvente
+ * instâncias em blocos de 40 m. Cada bloco tem esfera envolvente
  * própria (o motor descarta bloco fora do enquadramento e fora da
  * câmera de sombra) e distância máxima de desenho por tipo (grama
  * longe é subpixel; árvore é marco e não some). O índice global de
@@ -62,6 +70,62 @@ interface Chunk {
   centerX: number;
   centerZ: number;
   radius: number;
+  /** Na cena agora (streaming); fora do raio, fora da cena. */
+  active: boolean;
+  instances: number;
+}
+
+/** Faixa de desvanecimento no fim do raio de streaming (m). */
+export function streamFadeBand(maxDistance: number): [number, number] {
+  if (!Number.isFinite(maxDistance)) return [Infinity, Infinity];
+  const band = Math.min(42, Math.max(14, maxDistance * 0.22));
+  return [maxDistance - band, maxDistance];
+}
+
+/**
+ * Material com dissolução estável por distância: cada instância
+ * tem um limiar próprio (hash da posição); conforme o jogador se
+ * aproxima e o alfa sobe na faixa, instâncias surgem uma a uma
+ * dentro da névoa leve — sem pop de bloco inteiro.
+ */
+function withStreamFade(
+  material: THREE.Material,
+  uniforms: { uStreamNear: { value: number }; uStreamFar: { value: number } },
+): THREE.Material {
+  const clone = material.clone();
+  const previous = material.onBeforeCompile;
+  clone.onBeforeCompile = (shader, renderer) => {
+    previous?.call(material, shader, renderer);
+    shader.uniforms.uStreamNear = uniforms.uStreamNear;
+    shader.uniforms.uStreamFar = uniforms.uStreamFar;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying float vStreamDist;
+        varying float vStreamHash;`)
+      .replace('#include <project_vertex>', `
+        #ifdef USE_INSTANCING
+          vec4 streamWorld = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          vStreamHash = fract(sin(dot(streamWorld.xz, vec2(12.9898, 78.233))) * 43758.5453);
+        #else
+          vec4 streamWorld = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          vStreamHash = 0.5;
+        #endif
+        vStreamDist = distance(cameraPosition, streamWorld.xyz);
+        #include <project_vertex>`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform float uStreamNear;
+        uniform float uStreamFar;
+        varying float vStreamDist;
+        varying float vStreamHash;`)
+      .replace('#include <clipping_planes_fragment>', `
+        #include <clipping_planes_fragment>
+        float streamAlpha = 1.0 - smoothstep(uStreamNear, uStreamFar, vStreamDist);
+        if (vStreamHash > streamAlpha) discard;`);
+  };
+  clone.customProgramCacheKey = () =>
+    `${material.customProgramCacheKey()}|stream-fade`;
+  return clone;
 }
 
 /**
@@ -77,6 +141,10 @@ export class ChunkedInstances {
   /** Distância do tipo no padrão (v16); o menu escala a partir dela. */
   private readonly baseMaxDistance: number;
   private maxDistance: number;
+  private readonly fadeUniforms = {
+    uStreamNear: { value: Infinity },
+    uStreamFar: { value: Infinity },
+  };
   /** Quantas instâncias existem no total (índice global). */
   readonly count: number;
 
@@ -91,6 +159,12 @@ export class ChunkedInstances {
     this.maxDistance = this.baseMaxDistance;
     const cell = options.cellSize ?? CHUNK_CELL;
     this.group.name = options.name;
+    const [fadeNear, fadeFar] = streamFadeBand(this.maxDistance);
+    this.fadeUniforms.uStreamNear.value = fadeNear;
+    this.fadeUniforms.uStreamFar.value = fadeFar;
+    const streamMaterial = Number.isFinite(this.maxDistance)
+      ? withStreamFade(material, this.fadeUniforms)
+      : material;
 
     const byCell = new Map<string, number[]>();
     positions.forEach((p, i) => {
@@ -108,7 +182,7 @@ export class ChunkedInstances {
       // (copa, bambu, encosta): esfera generosa nunca corta o que
       // aparece; quem decide fino é o enquadramento do motor.
       const radius = Math.hypot(cell / 2, cell / 2) + 5;
-      const mesh = new THREE.InstancedMesh(geometry, material, indices.length);
+      const mesh = new THREE.InstancedMesh(geometry, streamMaterial, indices.length);
       mesh.name = options.name;
       // Bloco parado: matriz nunca muda (dirty flag, v16).
       mesh.matrixAutoUpdate = false;
@@ -123,8 +197,11 @@ export class ChunkedInstances {
         this.slotMesh[global] = mesh;
         this.slotLocal[global] = local;
       });
-      this.chunks.push({ mesh, centerX, centerZ, radius });
-      this.group.add(mesh);
+      // Nasce fora da cena: quem entra é o streaming, pelo raio.
+      this.chunks.push({
+        mesh, centerX, centerZ, radius,
+        active: false, instances: indices.length,
+      });
     }
   }
 
@@ -154,6 +231,9 @@ export class ChunkedInstances {
     this.maxDistance = Number.isFinite(this.baseMaxDistance)
       ? this.baseMaxDistance * Math.max(0.05, scale)
       : Infinity;
+    const [fadeNear, fadeFar] = streamFadeBand(this.maxDistance);
+    this.fadeUniforms.uStreamNear.value = fadeNear;
+    this.fadeUniforms.uStreamFar.value = fadeFar;
     // Invalida o cache: a próxima consulta reaplica na hora.
     this.lastCamX = Infinity;
     this.lastCamZ = Infinity;
@@ -164,25 +244,50 @@ export class ChunkedInstances {
     return this.maxDistance;
   }
 
-  /** Liga/desliga blocos pela distância da câmera (barato: dezenas). */
+  /**
+   * Streaming: bloco dentro do raio entra na cena, fora sai —
+   * com histerese de 12 m na saída para não piscar na fronteira.
+   * O desvanecimento por instância cobre a entrada na faixa
+   * final do raio, dentro da névoa leve.
+   */
   updateVisibility(camPos: THREE.Vector3): void {
-    if (!Number.isFinite(this.maxDistance)) return;
+    if (!Number.isFinite(this.maxDistance)) {
+      for (const chunk of this.chunks) {
+        if (!chunk.active) { chunk.active = true; this.group.add(chunk.mesh); }
+      }
+      return;
+    }
     // Cache entre quadros próximos (dirty flag, v16): câmera andou
-    // menos de 2 m, a visibilidade dos blocos é a mesma.
+    // menos de 2 m, o conjunto ativo é o mesmo.
     if (Math.hypot(camPos.x - this.lastCamX, camPos.z - this.lastCamZ) < 2) return;
     this.lastCamX = camPos.x;
     this.lastCamZ = camPos.z;
     for (const chunk of this.chunks) {
-      chunk.mesh.visible = chunkWithinDistance(
+      const limit = chunk.active ? this.maxDistance + 12 : this.maxDistance;
+      const inside = chunkWithinDistance(
         chunk.centerX, chunk.centerZ, chunk.radius,
-        camPos.x, camPos.z, this.maxDistance,
+        camPos.x, camPos.z, limit,
       );
+      if (inside && !chunk.active) {
+        chunk.active = true;
+        this.group.add(chunk.mesh);
+      } else if (!inside && chunk.active) {
+        chunk.active = false;
+        this.group.remove(chunk.mesh);
+      }
     }
   }
 
-  /** Blocos atualmente ligados (bancada/teste). */
+  /** Blocos atualmente na cena (bancada/teste). */
   visibleChunks(): number {
-    return this.chunks.filter((c) => c.mesh.visible).length;
+    return this.chunks.filter((c) => c.active).length;
+  }
+
+  /** Instâncias atualmente na cena (bancada/teste). */
+  activeInstances(): number {
+    return this.chunks.reduce(
+      (sum, c) => sum + (c.active ? c.instances : 0), 0,
+    );
   }
 
   totalChunks(): number {

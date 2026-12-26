@@ -90,7 +90,9 @@ export type ItemId =
   // tripé sobre a fogueira, carne que passou do ponto.
   | 'galho_seco'
   | 'tripe'
-  | 'carne_queimada';
+  | 'carne_queimada'
+  // Camada 5: kit do pátio do aparato (base fixa evolutiva).
+  | 'patio';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -99,7 +101,7 @@ export const ITEM_IDS: ItemId[] = [
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado',
   'tecido', 'mesa', 'concha_agua',
   'carne_crua', 'carne_assada', 'couro', 'osso', 'pena', 'cinza',
-  'galho_seco', 'tripe', 'carne_queimada',
+  'galho_seco', 'tripe', 'carne_queimada', 'patio',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -133,6 +135,7 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   galho_seco: { label: 'Galho seco', plural: 'Galhos secos' },
   tripe: { label: 'Tripé de churrasco', plural: 'Tripés de churrasco' },
   carne_queimada: { label: 'Carne queimada', plural: 'Carnes queimadas' },
+  patio: { label: 'Pátio do aparato', plural: 'Pátios do aparato' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -178,6 +181,7 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   galho_seco: ['cabo', 'combustivel', 'estrutura'],
   tripe: [],
   carne_queimada: ['comida'],
+  patio: [],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -305,7 +309,7 @@ export function emptyInventory(): Inventory {
     fogueira: 0, fogueira_grande: 0, abrigo: 0, abrigo_reforcado: 0,
     tecido: 0, mesa: 0, concha_agua: 0,
     carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0, cinza: 0,
-    galho_seco: 0, tripe: 0, carne_queimada: 0,
+    galho_seco: 0, tripe: 0, carne_queimada: 0, patio: 0,
   };
 }
 
@@ -693,6 +697,17 @@ export const RECIPES: RecipeDef[] = [
       { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra do topo' },
     ],
     message: 'Você amarrou um tripé de churrasco! Monte sobre uma fogueira e pendure a carne.',
+  },
+  // --- Camada 5: pátio do aparato (base fixa evolutiva) ---
+  {
+    key: 'patio', item: 'patio', allowSurplus: false,
+    recipe: '4× estrutura (galho/madeira/tábua) + 2× pedra + 1× corda',
+    slots: [
+      { role: 'cabo', materials: ESTRUTURA, qty: 4, origin: 'estacas do pátio' },
+      { role: 'reforco', materials: ['pedra'], qty: 2, origin: 'pedras de delimitação' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'corda de delimitação', minTier: 1 },
+    ],
+    message: 'Você preparou o pátio do aparato! Escolha o lugar pela mochila, em chão firme e nivelado — é a base fixa onde os troncos se empilham.',
   },
 ];
 
@@ -1495,6 +1510,8 @@ export const BOOK_RECIPES = [
   'caca', 'pa',
   // v11: assar de verdade — espeto de galho e tripé.
   'espeto', 'tripe',
+  // Camada 5: troncos físicos e pátio do aparato.
+  'patio',
 ] as const;
 /**
  * Cada página solta traz a construção dela E uma variação. As
@@ -1599,6 +1616,10 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   tripe: {
     title: 'Tripé de churrasco',
     body: 'Três galhos amarrados no topo com fibra ou corda. Monte o tripé sobre a fogueira — armada ou acesa — e pendure a carne crua: ela assa sozinha enquanto o fogo estiver aceso, vira quando um lado assa, e você coleta quando estiver pronta. Uns dezoito segundos por lado; fogo apagando pausa o assado, e esquecer a carne pronta no fogo queima. Para quem quer caçar enquanto a carne assa.',
+  },
+  patio: {
+    title: 'Troncos e pátio do aparato',
+    body: 'Árvore derrubada não vira só madeira de mochila: deixa tronco de verdade no chão. Galho comprido vai na mão; tronco médio vai no ombro, devagar; tronco grande não carrega — arrasta pelo chão, ponta riscando a terra. Mire o tronco e pegue; mire de novo para pousar. Machado corta tronco em pedaços menores: grande vira dois médios, médio vira dois galhos, galho vira madeira. Para construir grande, primeiro o lugar: quatro peças de estrutura de estaca, duas pedras e uma corda de delimitação preparam o pátio do aparato — escolha chão firme e nivelado, fora da água e do mato, e ele fica fixo ali. Leve os troncos para dentro e empilhe; da pilha só sai o de cima. O pátio é só a base: estrutura de elevação, roldana e cobertura vêm depois, sobre ele.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',

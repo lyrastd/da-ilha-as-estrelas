@@ -43,6 +43,12 @@ import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
 import { sounds } from './audio';
+import {
+  LOG_SPECS, STACK_CAPACITY, YARD_RADIUS, cutLog, distanceToLogAxis,
+  heldSpeedFactor, insideYard, logRestPose, normalizeLayer5,
+  stackSlotWorld, yardPlacement,
+  type ApparatusYard, type Layer5Save, type LogSize, type PhysicalLog,
+} from './logs';
 import { footstepStride } from './sound-events';
 import {
   collapseDirection, evaluateStructureSupport, footprintSamples,
@@ -124,8 +130,11 @@ const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
  * no lugar novo, em vez de o estado cair numa fonte diferente da
  * que o jogador colheu. Inventário, itens construídos, livro,
  * naufrágio, cabana e estruturas colocadas são preservados.
+ * 5 = ilha triplicada (v25). 6 = ilha no dobro + streaming
+ * (Camada 5 · v2): posições do layout 5 acompanham ×2/3 e as
+ * de layout anterior ×2, mesmo lugar relativo.
  */
-const WORLD_LAYOUT_VERSION = 5;
+const WORLD_LAYOUT_VERSION = 6;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -248,6 +257,8 @@ interface SaveData {
   gameHours?: number;
   /** Opções gráficas do menu (v18); save antigo = padrão atual. */
   graphics?: GraphicsSettings;
+  /** Camada 5: troncos físicos, pátio do aparato e tronco segurado. */
+  layer5?: Layer5Save;
 }
 
 const dummy = new THREE.Object3D();
@@ -709,6 +720,25 @@ export class ResourceSystem {
   private airApexY = 0;
   private landingSuppressT = 0;
 
+  // --- Camada 5: troncos físicos e pátio do aparato ---
+  private logs: PhysicalLog[] = [];
+  private yard: ApparatusYard | null = null;
+  private heldLogId: string | null = null;
+  private logNextId = 1;
+  private logsSeeded = false;
+  private aimedLog: PhysicalLog | null = null;
+  private logGroup = new THREE.Group();
+  private yardGroup = new THREE.Group();
+  private logVisuals = new Map<string, THREE.Group>();
+  private logVy = new Map<string, number>();
+  private dragSoundAcc = 0;
+  private yardPlacementMode: {
+    x: number; y: number; z: number; valid: boolean; reason: string;
+  } | null = null;
+  private yardPreviewGroup = new THREE.Group();
+  private yardPreviewDisc: THREE.Mesh | null = null;
+  private yardPreviewRing: THREE.Mesh | null = null;
+
   private promptEl: HTMLElement | null;
   private inventoryEl: HTMLElement | null;
   private objectiveEl: HTMLElement | null;
@@ -822,7 +852,16 @@ export class ResourceSystem {
     );
     this.exploration.attachGroundProvider((x, z) => this.groundHeightAt(x, z));
     this.group.add(this.wildlife.group);
+    this.logGroup.name = 'troncos-fisicos';
+    this.yardGroup.name = 'patio-aparato';
+    this.yardPreviewGroup.name = 'patio-previa';
+    this.yardPreviewGroup.visible = false;
+    this.group.add(this.yardGroup);
+    this.group.add(this.logGroup);
+    this.group.add(this.yardPreviewGroup);
+    this.buildYardPreview();
     this.loadSave();
+    this.initLayer5();
     // Save antigo ganhou a população redistribuída: grava a
     // versão nova para a migração acontecer uma vez só, com
     // inventário/construções/livro/buracos já carregados.
@@ -1020,6 +1059,16 @@ export class ResourceSystem {
         candidates.push(top);
       }
     }
+    // Tronco deitado é degrau/plataforma: sobe quem pousa em cima,
+    // sem teleportar quem anda contra a lateral.
+    for (const log of this.logs) {
+      if (log.state === 'carregando' || log.state === 'arrastando') continue;
+      const spec = LOG_SPECS[log.size];
+      if (Math.hypot(x - log.x, z - log.z) > spec.length / 2 + 0.6) continue;
+      if (distanceToLogAxis(log, x, z) > spec.radius + 0.22) continue;
+      const top = log.y + spec.radius;
+      if (top <= feetY + 0.68) candidates.push(top);
+    }
     return candidates.length > 0 ? Math.max(...candidates) : null;
   }
 
@@ -1048,6 +1097,22 @@ export class ResourceSystem {
         });
       }
     }
+    // Tronco físico sólido (jogador e bicho contornam; o segurado
+    // e o arrastado não prendem quem está movendo).
+    for (const log of this.logs) {
+      if (log.state === 'carregando' || log.state === 'arrastando') continue;
+      const spec = LOG_SPECS[log.size];
+      const ax = Math.sin(log.rot);
+      const az = Math.cos(log.rot);
+      for (const t of [-0.36, 0, 0.36]) {
+        out.push({
+          x: log.x + ax * spec.length * t,
+          z: log.z + az * spec.length * t,
+          radius: spec.radius + 0.12,
+          topY: log.y + spec.radius * 0.9,
+        });
+      }
+    }
     return out;
   }
 
@@ -1057,7 +1122,8 @@ export class ResourceSystem {
    * pés perto do chão do arbusto (em cima de plataforma não segura).
    */
   brushSlowFactorAt(x: number, z: number, feetY: number): number {
-    let result = 1;
+    // Peso do tronco segurado/arrastado segura o passo (Camada 5).
+    let result = heldSpeedFactor(this.heldLog());
     this.brushGrid?.forEachNear(x, z, 2, (zone) => {
       if (Math.abs(feetY - zone.y) >= 1.6) return;
       result = Math.min(result, brushSlowFactorAt([zone], x, z));
@@ -1605,7 +1671,7 @@ export class ResourceSystem {
     const counts = CONFIG.resources.counts;
 
     // Grade incremental (v25): espaçamento só olha a vizinhança,
-    // não os 1.310 itens a cada candidato.
+    // não os 583 itens a cada candidato.
     const placedGrid = new PointGrid<ResourceItem>([], 9);
     const farEnough = (type: ResourceType, x: number, z: number): boolean => {
       const floraNova = type === 'fruta_dourada' || type === 'erva' || type === 'bambu' || type === 'flor';
@@ -1693,7 +1759,7 @@ export class ResourceSystem {
         return { x: spawn.x + Math.cos(angle) * dist, z: spawn.z + Math.sin(angle) * dist };
       }
       const angle = rng() * Math.PI * 2;
-      const dist = Math.sqrt(rng()) * 288;
+      const dist = Math.sqrt(rng()) * 192;
       return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
     };
 
@@ -2080,14 +2146,16 @@ export class ResourceSystem {
       // esgotamento por índice/id não corresponde mais às posições
       // novas — descarta só isso, preservando o resto do save.
       const sameLayout = data.layoutVersion === WORLD_LAYOUT_VERSION;
-      // Ilha triplicada (v25): save de layout anterior tem
-      // posições na ilha pequena. Construções, terra mexida e
-      // carcaças acompanham ×3 (mesmo lugar relativo, reassentadas
-      // na altura nova); inventário, ferramentas, livro, páginas e
-      // componentes de naufrágio/cabana preservados. Estado por
-      // índice (fonte/árvore/pedra/soterrado) e objetos deslocados
-      // resetam, porque os índices/origens são do layout novo.
-      const positionScale = sameLayout ? 1 : 3;
+      // Ilha no dobro (Camada 5 · v2): save da triplicada
+      // (layout 5) acompanha ×2/3; save da ilha original
+      // (layout < 5) acompanha ×2. Construções, terra mexida,
+      // carcaças, troncos e pátio vão ao mesmo lugar relativo,
+      // reassentados na altura nova; inventário, ferramentas,
+      // livro, páginas e componentes preservados. Estado por
+      // índice (fonte/árvore/pedra/soterrado) e objetos
+      // deslocados resetam: índices são do layout novo.
+      const positionScale = sameLayout ? 1
+        : data.layoutVersion === 5 ? 2 / 3 : 2;
       if (data.inventory) {
         for (const id of ITEM_IDS) {
           const v = data.inventory[id];
@@ -2293,11 +2361,15 @@ export class ResourceSystem {
         this.gameHours = data.gameHours;
       }
       if (data.graphics) {
-        // Padrões antigos de névoa/distância acompanham a ilha
-        // maior; ajuste personalizado do jogador fica como está.
+        // Padrão antigo de névoa vira a névoa discreta de tempo
+        // limpo; ajuste personalizado do jogador fica como está.
         if (!sameLayout) {
-          if (data.graphics.fogNear === 90) data.graphics.fogNear = 120;
-          if (data.graphics.fogFar === 340) data.graphics.fogFar = 520;
+          if (data.graphics.fogNear === 90 || data.graphics.fogNear === 120) {
+            data.graphics.fogNear = 160;
+          }
+          if (data.graphics.fogFar === 340 || data.graphics.fogFar === 520) {
+            data.graphics.fogFar = 460;
+          }
           if (data.graphics.animalDrawDistance === 125) {
             data.graphics.animalDrawDistance = 160;
           }
@@ -2327,6 +2399,34 @@ export class ResourceSystem {
         }
       }
       // Carne espetada guardada no espeto (save antigo: nenhuma).
+      const layer5 = normalizeLayer5(data.layer5);
+      if (layer5) {
+        // Troncos e pátio acompanham a escala da ilha e
+        // reassentam na altura nova (empilhado segue a pilha).
+        if (positionScale !== 1) {
+          for (const log of layer5.logs) {
+            log.x *= positionScale;
+            log.z *= positionScale;
+            if (log.state !== 'empilhado') {
+              log.y = this.groundHeightAt(log.x, log.z);
+            }
+          }
+          if (layer5.yard) {
+            layer5.yard.x *= positionScale;
+            layer5.yard.z *= positionScale;
+            layer5.yard.y = terrainHeight(layer5.yard.x, layer5.yard.z);
+          }
+        }
+        this.logs = layer5.logs;
+        this.yard = layer5.yard;
+        this.heldLogId = layer5.heldId;
+        this.logNextId = layer5.nextId;
+        this.logsSeeded = layer5.seeded === true;
+        if (this.heldLogId) {
+          this.equippedId = null;
+          this.shellEquipped = false;
+        }
+      }
       if (data.skewerMeat && typeof data.skewerMeat === 'object'
         && this.crafted.some((c) => c.id === data.skewerMeat!.toolId
           && c.kind === 'espeto')) {
@@ -2402,6 +2502,13 @@ export class ResourceSystem {
         layer4: this.wildlife.saveData(),
         gameHours: this.gameHours,
         graphics: { ...this.graphicsSettings },
+        layer5: {
+          seeded: this.logsSeeded,
+          logs: this.logs.map((l) => ({ ...l })),
+          yard: this.yard ? { ...this.yard } : null,
+          heldId: this.heldLogId,
+          nextId: this.logNextId,
+        },
       };
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
     } catch {
@@ -2524,6 +2631,15 @@ export class ResourceSystem {
         }
         const actions = document.createElement('div');
         actions.className = 'cell-actions';
+        if (id === 'patio' && this.inventory[id] > 0) {
+          const placeBtn = document.createElement('button');
+          placeBtn.type = 'button';
+          placeBtn.textContent = this.yard
+            ? 'Pátio já colocado' : 'Escolher lugar do pátio…';
+          placeBtn.disabled = !!this.yard;
+          placeBtn.addEventListener('click', () => this.startYardPlacement());
+          actions.appendChild(placeBtn);
+        }
         if (((PLACED_KINDS as string[]).includes(id) || id === 'tripe')
           && this.inventory[id] > 0) {
           const placeBtn = document.createElement('button');
@@ -2579,7 +2695,7 @@ export class ResourceSystem {
     if (!grid || !slots || !fuseBtn) return;
     grid.innerHTML = '';
     for (const id of ITEM_IDS) {
-      if ((PLACED_KINDS as string[]).includes(id) || id === 'concha_agua' || id === 'tripe') continue;
+      if ((PLACED_KINDS as string[]).includes(id) || id === 'concha_agua' || id === 'tripe' || id === 'patio') continue;
       const have = this.total(id);
       const selected = (this.fusionSelection[id] ?? 0) > 0;
       if (have === 0 && !selected) continue;
@@ -2812,6 +2928,7 @@ export class ResourceSystem {
     }
     this.panelEl.classList.toggle('hidden', !open);
     if (open) {
+      if (this.yardPlacementMode) this.cancelYardPlacement();
       if (this.placement) this.cancelCampfirePlacement();
       this.closeCampfirePanel();
       this.refreshPanel();
@@ -2841,7 +2958,9 @@ export class ResourceSystem {
     } else if (this.inventory.carne_crua > 0) {
       text = 'Prepare a carne no fogo: espeto de galho ou tripé sobre a fogueira';
     } else {
-      text = 'Cace, cave e continue explorando a ilha';
+      text = this.yard
+        ? 'Leve troncos ao pátio do aparato e empilhe — a base está pronta para crescer'
+        : 'Derrube uma árvore, arraste o tronco e experimente delimitar um pátio (4 estruturas + 2 pedras + 1 corda)';
     }
     if (this.objectiveEl.textContent !== text) this.objectiveEl.textContent = text;
   }
@@ -2901,8 +3020,9 @@ export class ResourceSystem {
       }
       if (e.repeat) return;
       if (e.code === 'KeyE') {
+        if (this.yardPlacementMode) this.confirmYardPlacement();
         // Segurar E também mantém o espeto sobre o fogo.
-        if (this.canRoastHold()) this.startRoastHold();
+        else if (this.canRoastHold()) this.startRoastHold();
         else this.interact();
       }
       if (e.code === 'KeyF' && this.aimedCampfire && !this.placement) {
@@ -2913,6 +3033,7 @@ export class ResourceSystem {
         this.togglePanel();
       }
       if (e.code === 'Escape') {
+        if (this.yardPlacementMode) this.cancelYardPlacement();
         if (this.placement) this.cancelCampfirePlacement();
         this.closeCampfirePanel();
         this.togglePanel(false);
@@ -2931,6 +3052,10 @@ export class ResourceSystem {
       if (e.button !== 0 || this.bookView.isOpen) return;
       if (this.panelEl && !this.panelEl.classList.contains('hidden')) return;
       if (this.panelCampfire) return;
+      if (this.yardPlacementMode) {
+        if (document.pointerLockElement) this.confirmYardPlacement();
+        return;
+      }
       if (this.placement) {
         if (document.pointerLockElement) this.confirmCampfirePlacement();
         return;
@@ -2953,8 +3078,9 @@ export class ResourceSystem {
     if (this.collectBtn) {
       const collect = (e: Event) => {
         e.preventDefault();
+        if (this.yardPlacementMode) this.confirmYardPlacement();
         // Botão ASSAR segurado = clique longo no celular.
-        if (this.canRoastHold()) this.startRoastHold();
+        else if (this.canRoastHold()) this.startRoastHold();
         else this.interact();
       };
       this.collectBtn.addEventListener('touchstart', collect, { passive: false });
@@ -3004,6 +3130,10 @@ export class ResourceSystem {
     document.getElementById('btn-close-backpack')?.addEventListener('click', () => this.togglePanel(false));
     document.getElementById('btn-close-campfire')?.addEventListener('click', () => this.closeCampfirePanel());
     window.addEventListener('contextmenu', (e) => {
+      if (this.yardPlacementMode) {
+        e.preventDefault();
+        this.cancelYardPlacement();
+      }
       if (this.placement) {
         e.preventDefault();
         this.cancelCampfirePlacement();
@@ -3054,6 +3184,16 @@ export class ResourceSystem {
       // ignore
     }
     this.wildlife.reset();
+    this.yard = null;
+    this.heldLogId = null;
+    this.aimedLog = null;
+    this.cancelYardPlacement();
+    this.logs = [];
+    this.logNextId = 1;
+    this.seedInitialLogs();
+    this.logsSeeded = true;
+    this.rebuildLogVisuals();
+    this.rebuildYardVisual();
     this.setAimed(null);
     this.setAimedExtra(null);
     this.refreshCounts();
@@ -3625,11 +3765,18 @@ export class ResourceSystem {
   private refreshPrompt(): void {
     const touch = document.body.classList.contains('touch');
     let label: string | null = null;
-    if (this.placement) {
+    if (this.yardPlacementMode) {
+      label = this.yardPlacementMode.valid
+        ? `Colocar o pátio do aparato aqui (${this.yardPlacementMode.reason.toLowerCase()})`
+        : this.yardPlacementMode.reason;
+    }
+    else if (this.placement) {
       label = this.placement.valid
         ? `Armar a fogueira aqui (${this.placement.reason.toLowerCase()})`
         : this.placement.reason;
     }
+    else if (this.heldLog()) label = this.heldPrompt().label;
+    else if (this.aimedLog) label = this.logPrompt(this.aimedLog).label;
     else if (this.aimedLayer4) label = this.aimedLayer4.label;
     else if (this.aimedRubble) {
       label = this.aimedRubble.kind === 'mesa'
@@ -3682,7 +3829,8 @@ export class ResourceSystem {
       if (label || animalLabel) {
         const text = animalLabel && !label
           ? animalLabel
-          : this.placement && !this.placement.valid
+          : (this.placement && !this.placement.valid)
+            || (this.yardPlacementMode && !this.yardPlacementMode.valid)
             ? label!
             : touch ? label! : tool ? `Clique ou E — ${label}` : `E — ${label}`;
         if (this.promptEl.textContent !== text) this.promptEl.textContent = text;
@@ -3696,7 +3844,13 @@ export class ResourceSystem {
       const rockCls = this.aimedRock !== null
         ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
         : null;
-      const btnText = this.placement
+      const btnText = this.yardPlacementMode
+        ? 'COLOCAR'
+        : this.heldLog()
+          ? this.heldPrompt().button
+          : this.aimedLog
+            ? this.logPrompt(this.aimedLog).button
+        : this.placement
         ? 'ARMAR'
         : this.aimedLayer4
         ? (this.aimedLayer4.button ?? 'PEGAR')
@@ -3848,7 +4002,10 @@ export class ResourceSystem {
 
   /** E / botão COLETAR: recurso, exploração, pedra, árvore ou água. */
   private interact(): void {
-    if (this.aimedLayer4) {
+    if (this.yardPlacementMode) this.confirmYardPlacement();
+    else if (this.heldLog()) this.dropHeldLog();
+    else if (this.aimedLog) this.pickUpLog(this.aimedLog);
+    else if (this.aimedLayer4) {
       const action = this.aimedLayer4.action;
       const wear = this.aimedLayer4.wear ?? 0;
       this.aimedLayer4 = null;
@@ -3990,6 +4147,10 @@ export class ResourceSystem {
   }
 
   private equip(id: string): void {
+    if (this.heldLog()) {
+      this.showTextPopup('Mãos ocupadas com o tronco — pouse antes de equipar', 'madeira');
+      return;
+    }
     sounds.equip();
     this.stopRoastHold();
     this.shellEquipped = false;
@@ -4003,6 +4164,10 @@ export class ResourceSystem {
 
   /** Segura/guarda a concha-recipiente (barra ou célula da mochila). */
   private equipShell(): void {
+    if (this.heldLog()) {
+      this.showTextPopup('Mãos ocupadas com o tronco — pouse antes', 'madeira');
+      return;
+    }
     if (this.inventory.concha <= 0 && this.inventory.concha_agua <= 0) return;
     this.shellEquipped = !this.shellEquipped;
     if (this.shellEquipped) this.equippedId = null;
@@ -4149,6 +4314,14 @@ export class ResourceSystem {
 
 
   private refreshHand(): void {
+    if (this.heldLog()) {
+      // Mãos no tronco: ferramenta/concha guardadas, nada na vista.
+      for (const model of this.handModels.values()) model.visible = false;
+      if (this.shellModel) this.shellModel.visible = false;
+      if (this.fallbackSkewerMeat) this.fallbackSkewerMeat.visible = false;
+      this.armView?.show(null, false, false);
+      return;
+    }
     const tool = this.equipped();
     const showShell = this.shellEquipped || this.shellAnim !== null;
     // Beber: a água some no meio do gesto, não no clique.
@@ -4197,7 +4370,9 @@ export class ResourceSystem {
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
     sounds.swing();
     this.swingT = 0;
-    if (this.aimedRubble) {
+    if (AXE_KINDS.includes(tool.kind) && this.aimedLog) {
+      this.cutAimedLog(this.aimedLog, tool);
+    } else if (this.aimedRubble) {
       this.collectRubble(this.aimedRubble);
     } else if (AXE_KINDS.includes(tool.kind)
       && this.wildlife.rootAimLabel(
@@ -4270,11 +4445,12 @@ export class ResourceSystem {
       state.felledUntil = Date.now() + 10 * 60 * 1000;
       this.vegetation.setTreeFelled(index, true);
       sounds.treeFall(this.vegetation.treeSpots[index]);
+      this.spawnFelledLogs(this.vegetation.treeSpots[index]);
       this.wildlife.refreshEnvironment();
       if (tool.kind === 'machado_grande') this.gainItem('madeira', 2, true);
       this.showTextPopup(tool.kind === 'machado_grande'
-        ? 'Árvore derrubada — +2 madeiras do tronco'
-        : 'Árvore derrubada — ficou o toco', 'arvore');
+        ? 'Árvore derrubada — troncos no chão para arrastar e cortar'
+        : 'Árvore derrubada — ficou o toco e os troncos no chão', 'arvore');
       this.setAimedTree(null);
     }
     this.treeState.set(index, state);
@@ -4914,6 +5090,808 @@ export class ResourceSystem {
     }
   }
 
+  // --- Camada 5: troncos físicos e pátio do aparato ----------------------
+  // Parte 1: troncos em três tamanhos (galho na mão, médio no
+  // ombro devagar, grande arrastado), machado cortando em pedaços
+  // menores e o pátio fixo onde empilhar/retirar. Elevação,
+  // roldana, cobertura e encaixe livre são as partes seguintes.
+
+  private heldLog(): PhysicalLog | null {
+    return this.logs.find((l) => l.id === this.heldLogId) ?? null;
+  }
+
+  private initLayer5(): void {
+    if (!this.logsSeeded) {
+      this.seedInitialLogs();
+      this.logsSeeded = true;
+    }
+    // Assenta no chão real (terra mexida inclusa) já na entrada;
+    // empilhado volta à vaga da pilha.
+    for (const log of this.logs) {
+      if (log.state === 'empilhado' && this.yard) {
+        const slot = stackSlotWorld(this.yard, log.stackIndex ?? 0);
+        log.x = slot.x; log.y = slot.y; log.z = slot.z; log.rot = slot.rot;
+      } else if (log.state === 'chao') {
+        log.y = this.logRestY(log);
+      }
+    }
+    this.rebuildYardVisual();
+    this.rebuildLogVisuals();
+  }
+
+  /**
+   * Troncos caídos iniciais, determinísticos perto de árvores da
+   * mata (e um médio + um grande a caminho do interior, para o
+   * sistema se apresentar sem precisar derrubar nada). Save que
+   * já tem troncos não ganha de novo.
+   */
+  private seedInitialLogs(): void {
+    const rng = makeRng(CONFIG.seed ^ 0x5eed10);
+    const spawn = CONFIG.player.spawn;
+    const add = (size: LogSize, x: number, z: number, rot: number): void => {
+      const log: PhysicalLog = {
+        id: `log-${this.logNextId++}`, size, x, y: 0, z, rot,
+        state: 'chao', cutProgress: 0,
+      };
+      log.y = this.logRestY(log);
+      this.logs.push(log);
+    };
+    // Apresentação perto do spawn, para o interior (norte).
+    add('medio', spawn.x - 6, spawn.z - 26, 0.7);
+    add('grande', spawn.x + 9, spawn.z - 44, -0.5);
+    add('galho', spawn.x + 3, spawn.z - 16, 1.9);
+    const trees = this.vegetation.treeSpots;
+    let placedCount = 0;
+    for (let i = 0; i < trees.length && placedCount < 45; i += 31) {
+      const tree = trees[(i + Math.floor(rng() * 17)) % trees.length];
+      const angle = rng() * Math.PI * 2;
+      const dist = 3.5 + rng() * 5;
+      const x = tree.x + Math.cos(angle) * dist;
+      const z = tree.z + Math.sin(angle) * dist;
+      if (this.groundHeightAt(x, z) < 0.5 || terrainSlope(x, z) > 0.55) continue;
+      if (Math.hypot(x - spawn.x, z - spawn.z) < 14) continue;
+      const size: LogSize = placedCount % 5 === 4 ? 'grande'
+        : placedCount % 2 === 0 ? 'medio' : 'galho';
+      add(size, x, z, rng() * Math.PI * 2);
+      placedCount++;
+    }
+  }
+
+  private logRestY(log: PhysicalLog): number {
+    const spec = LOG_SPECS[log.size];
+    const ax = Math.sin(log.rot);
+    const az = Math.cos(log.rot);
+    return logRestPose(log.size, (t) => this.groundHeightAt(
+      log.x + ax * spec.length * t,
+      log.z + az * spec.length * t,
+    )).y;
+  }
+
+  private buildLogVisual(log: PhysicalLog): THREE.Group {
+    const spec = LOG_SPECS[log.size];
+    const bark = new THREE.MeshStandardMaterial({
+      color: log.size === 'galho' ? 0x75854a : 0x7d5a36,
+      flatShading: true, roughness: 1,
+    });
+    const cut = new THREE.MeshStandardMaterial({
+      color: 0xc9a06a, flatShading: true, roughness: 1,
+    });
+    const g = new THREE.Group();
+    g.name = `tronco-${log.size}`;
+    // Eixo local Z (giro do grupo = rot do tronco).
+    const body = new THREE.Mesh(
+      new THREE.CylinderGeometry(
+        spec.radius * 0.86, spec.radius, spec.length, 9,
+      ),
+      bark,
+    );
+    body.rotation.x = Math.PI / 2;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    g.add(body);
+    for (const side of [-1, 1]) {
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(
+          spec.radius * (side > 0 ? 0.86 : 1) * 0.98,
+          spec.radius * (side > 0 ? 0.86 : 1) * 0.98, 0.05, 9,
+        ),
+        cut,
+      );
+      cap.rotation.x = Math.PI / 2;
+      cap.position.z = side * (spec.length / 2 - 0.02);
+      cap.castShadow = true;
+      g.add(cap);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(spec.radius * 0.55, spec.radius * 0.09, 5, 12),
+        new THREE.MeshStandardMaterial({ color: 0xa97c4c, flatShading: true, roughness: 1 }),
+      );
+      ring.position.z = side * (spec.length / 2 + 0.012);
+      g.add(ring);
+    }
+    // Nós/tocos de galho: lê como tronco de verdade, não cano.
+    const stubs = log.size === 'galho' ? 3 : 4;
+    for (let i = 0; i < stubs; i++) {
+      const t = -0.36 + (i / Math.max(1, stubs - 1)) * 0.72;
+      const stub = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.02, 0.04, spec.radius * 1.7, 6),
+        bark,
+      );
+      const a = i * 2.4 + spec.length;
+      stub.position.set(
+        Math.cos(a) * spec.radius * 0.95,
+        Math.sin(a) * spec.radius * 0.95,
+        t * spec.length,
+      );
+      // Toco inclinado ao longo do tronco, não pino vertical.
+      stub.rotation.order = 'YXZ';
+      stub.rotation.y = -a;
+      stub.rotation.x = 1.05;
+      stub.castShadow = true;
+      g.add(stub);
+    }
+    if (log.size === 'galho') {
+      const leafMat = new THREE.MeshStandardMaterial({
+        color: 0x5d8a3d, flatShading: true, roughness: 1,
+      });
+      for (const t of [-0.3, 0.05, 0.38]) {
+        const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 0), leafMat);
+        leaves.position.set(0.09, 0.13, t * spec.length);
+        leaves.castShadow = true;
+        g.add(leaves);
+      }
+    }
+    return g;
+  }
+
+  private rebuildLogVisuals(): void {
+    this.logGroup.clear();
+    this.logVisuals.clear();
+    for (const log of this.logs) {
+      const visual = this.buildLogVisual(log);
+      this.logVisuals.set(log.id, visual);
+      this.logGroup.add(visual);
+      this.syncLogVisual(log);
+    }
+  }
+
+  private syncLogVisual(log: PhysicalLog, pitch = 0): void {
+    const visual = this.logVisuals.get(log.id);
+    if (!visual) return;
+    visual.position.set(log.x, log.y, log.z);
+    visual.rotation.order = 'YXZ';
+    visual.rotation.y = log.rot;
+    visual.rotation.x = -pitch; // +pitch = ponta +eixo para cima
+    visual.rotation.z = 0;
+  }
+
+  private rebuildYardVisual(): void {
+    this.yardGroup.clear();
+    if (!this.yard) return;
+    const yard = this.yard;
+    const g = new THREE.Group();
+    g.name = 'patio';
+    g.position.set(yard.x, yard.y, yard.z);
+    g.rotation.y = yard.rot;
+    // Terra batida: disco que acompanha o chão real por vértice.
+    const discGeo = new THREE.CircleGeometry(YARD_RADIUS, 36);
+    discGeo.rotateX(-Math.PI / 2);
+    const pos = discGeo.getAttribute('position') as THREE.BufferAttribute;
+    const cos = Math.cos(yard.rot);
+    const sin = Math.sin(yard.rot);
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const lz = pos.getZ(i);
+      const wx = yard.x + lx * cos + lz * sin;
+      const wz = yard.z - lx * sin + lz * cos;
+      pos.setY(i, this.groundHeightAt(wx, wz) - yard.y + 0.045);
+    }
+    discGeo.computeVertexNormals();
+    const disc = new THREE.Mesh(discGeo, new THREE.MeshStandardMaterial({
+      color: 0xb59a6e, flatShading: true, roughness: 1,
+    }));
+    disc.receiveShadow = true;
+    g.add(disc);
+    // Delimitação: pedras ao redor + 4 estacas com corda — a base
+    // simples que depois ganha elevação, roldana e cobertura.
+    const stoneMat = new THREE.MeshStandardMaterial({
+      color: 0x8d8578, flatShading: true, roughness: 1,
+    });
+    const woodMat = new THREE.MeshStandardMaterial({
+      color: 0x7a5230, flatShading: true, roughness: 1,
+    });
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      const lx = Math.cos(a) * YARD_RADIUS;
+      const lz = Math.sin(a) * YARD_RADIUS;
+      const wx = yard.x + lx * cos + lz * sin;
+      const wz = yard.z - lx * sin + lz * cos;
+      const stone = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.17 + (i % 3) * 0.035, 0), stoneMat,
+      );
+      stone.position.set(lx, this.groundHeightAt(wx, wz) - yard.y + 0.1, lz);
+      stone.rotation.set(i * 0.7, i * 1.3, 0);
+      stone.castShadow = true;
+      stone.receiveShadow = true;
+      g.add(stone);
+    }
+    const stakeTops: THREE.Vector3[] = [];
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (i / 4) * Math.PI * 2;
+      const lx = Math.cos(a) * (YARD_RADIUS - 0.25);
+      const lz = Math.sin(a) * (YARD_RADIUS - 0.25);
+      const wx = yard.x + lx * cos + lz * sin;
+      const wz = yard.z - lx * sin + lz * cos;
+      const baseY = this.groundHeightAt(wx, wz) - yard.y;
+      const stake = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.05, 0.075, 1.05, 7), woodMat,
+      );
+      stake.position.set(lx, baseY + 0.5, lz);
+      stake.rotation.z = Math.cos(a) * 0.08;
+      stake.rotation.x = -Math.sin(a) * 0.08;
+      stake.castShadow = true;
+      g.add(stake);
+      stakeTops.push(new THREE.Vector3(lx, baseY + 0.98, lz));
+    }
+    const ropeMat = new THREE.LineBasicMaterial({ color: 0xc2a878 });
+    const ropePts: THREE.Vector3[] = [];
+    for (let i = 0; i < 4; i++) {
+      const a = stakeTops[i];
+      const b = stakeTops[(i + 1) % 4];
+      for (let t = 0; t < 8; t++) {
+        const f = t / 8;
+        ropePts.push(new THREE.Vector3(
+          a.x + (b.x - a.x) * f,
+          a.y + (b.y - a.y) * f - Math.sin(f * Math.PI) * 0.16,
+          a.z + (b.z - a.z) * f,
+        ));
+      }
+    }
+    ropePts.push(stakeTops[0].clone());
+    g.add(new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(ropePts), ropeMat,
+    ));
+    // Trilhos da pilha: dois troncos-guia no chão marcam onde empilha.
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.09, 0.09, 5.6, 7), woodMat,
+      );
+      rail.rotation.z = Math.PI / 2;
+      rail.position.set(0, 0.09, side * 1.7);
+      rail.castShadow = true;
+      rail.receiveShadow = true;
+      g.add(rail);
+    }
+    this.yardGroup.add(g);
+  }
+
+  private buildYardPreview(): void {
+    const disc = new THREE.Mesh(
+      new THREE.CircleGeometry(YARD_RADIUS, 40),
+      new THREE.MeshBasicMaterial({
+        color: 0x7ed957, transparent: true, opacity: 0.22,
+        side: THREE.DoubleSide, depthWrite: false,
+      }),
+    );
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.y = 0.05;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(YARD_RADIUS - 0.14, YARD_RADIUS + 0.02, 48),
+      new THREE.MeshBasicMaterial({
+        color: 0x7ed957, transparent: true, opacity: 0.95,
+        side: THREE.DoubleSide, depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.07;
+    this.yardPreviewDisc = disc;
+    this.yardPreviewRing = ring;
+    this.yardPreviewGroup.add(disc, ring);
+    this.yardPreviewGroup.renderOrder = 5;
+  }
+
+  private startYardPlacement(): void {
+    if (this.yard) {
+      this.showTextPopup('O pátio do aparato já está colocado — ele é fixo', 'patio');
+      return;
+    }
+    if (this.inventory.patio <= 0) return;
+    this.togglePanel(false);
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    const x = this.lastPlayerPos.x + dir.x * 5;
+    const z = this.lastPlayerPos.z + dir.z * 5;
+    this.yardPlacementMode = {
+      x, y: this.groundHeightAt(x, z), z, valid: false, reason: '',
+    };
+    this.yardPreviewGroup.visible = true;
+    this.updateYardPreview();
+    this.showTextPopup('Mire no chão para escolher o pátio — E confirma, Esc cancela', 'patio');
+    this.refreshPrompt();
+  }
+
+  private cancelYardPlacement(): void {
+    if (!this.yardPlacementMode) return;
+    this.yardPlacementMode = null;
+    this.yardPreviewGroup.visible = false;
+    this.refreshPrompt();
+  }
+
+  private yardVerdictAt(x: number, z: number): { valid: boolean; reason: string } {
+    const y = this.groundHeightAt(x, z);
+    let minH = y;
+    let maxH = y;
+    let brush = 1;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      for (const r of [YARD_RADIUS * 0.55, YARD_RADIUS]) {
+        const sx = x + Math.cos(a) * r;
+        const sz = z + Math.sin(a) * r;
+        const h = this.groundHeightAt(sx, sz);
+        minH = Math.min(minH, h);
+        maxH = Math.max(maxH, h);
+        brush = Math.min(brush, this.brushSlowFactorAt(sx, sz, h)
+          / Math.max(0.01, heldSpeedFactor(this.heldLog())));
+      }
+    }
+    let blocked = this.treeGrid?.someNear(
+      x, z, YARD_RADIUS + 1.5, ({ index }) => {
+        const tree = this.vegetation.treeSpots[index];
+        const state = this.treeState.get(index);
+        if (state && state.felledUntil > Date.now()) return false;
+        return Math.hypot(tree.x - x, tree.z - z) < YARD_RADIUS + 0.4 * tree.scale;
+      },
+    ) ?? false;
+    if (!blocked) {
+      this.rockGrid?.forEachNear(x, z, YARD_RADIUS + 2, ({ index }) => {
+        if (blocked) return;
+        const rock = this.vegetation.rockSpots[index];
+        if (this.rockRemaining(index) <= 0) return;
+        const frac = this.rockRemaining(index) / rockYield(rock.scale);
+        if (Math.hypot(rock.x - x, rock.z - z)
+          < YARD_RADIUS + rockVisualScale(rock.scale, frac) * 0.72) blocked = true;
+      });
+    }
+    if (!blocked) {
+      for (const pl of this.placed) {
+        const other = isCampfireKind(pl.kind) ? campfireRadius(pl.kind)
+          : pl.kind === 'mesa' ? 0.95 : 1.45;
+        if (Math.hypot(pl.x - x, pl.z - z) < YARD_RADIUS + other) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (!blocked) {
+      for (const c of [...this.colliders, ...this.exploration.dynamicColliders()]) {
+        if (c.centerY !== undefined) continue;
+        if (Math.hypot(c.x - x, c.z - z) < YARD_RADIUS + c.radius * 0.8) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    return yardPlacement({
+      distance: Math.hypot(x - this.lastPlayerPos.x, z - this.lastPlayerPos.z),
+      height: y,
+      slope: terrainSlope(x, z),
+      heightRange: maxH - minH,
+      brushFactor: brush,
+      blocked,
+      inHole: terrainHeight(x, z) - y > 0.12,
+    });
+  }
+
+  private updateYardPreview(): void {
+    if (!this.yardPlacementMode) return;
+    const point = this.groundAimPoint();
+    // Mira perto demais empurra o centro para caber o pátio inteiro.
+    const dx = point.x - this.lastPlayerPos.x;
+    const dz = point.z - this.lastPlayerPos.z;
+    const dist = Math.hypot(dx, dz);
+    let x = point.x;
+    let z = point.z;
+    if (dist < YARD_RADIUS + 0.6 && dist > 0.01) {
+      x = this.lastPlayerPos.x + (dx / dist) * (YARD_RADIUS + 0.6);
+      z = this.lastPlayerPos.z + (dz / dist) * (YARD_RADIUS + 0.6);
+    }
+    const verdict = this.yardVerdictAt(x, z);
+    this.yardPlacementMode = {
+      x, y: this.groundHeightAt(x, z), z,
+      valid: verdict.valid, reason: verdict.reason,
+    };
+    this.yardPreviewGroup.position.set(
+      x, Math.max(this.yardPlacementMode.y, 0.07), z,
+    );
+    const color = verdict.valid ? 0x7ed957 : 0xff5a4e;
+    (this.yardPreviewDisc?.material as THREE.MeshBasicMaterial).color.setHex(color);
+    (this.yardPreviewRing?.material as THREE.MeshBasicMaterial).color.setHex(color);
+  }
+
+  private confirmYardPlacement(): void {
+    const mode = this.yardPlacementMode;
+    if (!mode) return;
+    if (!mode.valid) {
+      this.showTextPopup(mode.reason, 'patio');
+      return;
+    }
+    if (this.inventory.patio <= 0 || this.yard) {
+      this.cancelYardPlacement();
+      return;
+    }
+    this.inventory.patio--;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    this.yard = {
+      x: mode.x, y: mode.y, z: mode.z,
+      rot: Math.atan2(dir.x, dir.z),
+    };
+    this.yardPlacementMode = null;
+    this.yardPreviewGroup.visible = false;
+    sounds.yardArm(this.yard);
+    this.discoveries.add('patio');
+    this.rebuildYardVisual();
+    this.showTextPopup(
+      'Pátio do aparato colocado — leve troncos para dentro e empilhe', 'patio',
+    );
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.updateObjective();
+    this.save();
+  }
+
+  /** Tronco mirado no alcance (eixo inteiro conta, não só o centro). */
+  private findAimedLog(
+    playerPos: THREE.Vector3,
+    dir: THREE.Vector3,
+    reach: number,
+  ): PhysicalLog | null {
+    let best: PhysicalLog | null = null;
+    let bestScore = Infinity;
+    for (const log of this.logs) {
+      if (log.state === 'carregando' || log.state === 'arrastando') continue;
+      const spec = LOG_SPECS[log.size];
+      const distCenter = Math.hypot(log.x - playerPos.x, log.z - playerPos.z);
+      if (distCenter > reach + spec.length / 2 + 1) continue;
+      // Ponto do eixo mais perto do jogador é o alvo da mira.
+      const ax = Math.sin(log.rot);
+      const az = Math.cos(log.rot);
+      const along = Math.max(-spec.length / 2, Math.min(
+        spec.length / 2,
+        (playerPos.x - log.x) * ax + (playerPos.z - log.z) * az,
+      ));
+      tmpVec.set(
+        log.x + ax * along, log.y, log.z + az * along,
+      ).sub(playerPos);
+      const dist = tmpVec.length();
+      if (dist > reach + 0.4) continue;
+      const dot = tmpVec.normalize().dot(dir);
+      if (dot < 0.9 && dist > 1.1) continue;
+      const score = dist - dot * 1.2;
+      if (score < bestScore) {
+        bestScore = score;
+        best = log;
+      }
+    }
+    return best;
+  }
+
+  private logPrompt(log: PhysicalLog): { label: string; button: string } {
+    const spec = LOG_SPECS[log.size];
+    const axe = AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga');
+    if (log.state === 'empilhado') {
+      const top = Math.max(
+        ...this.logs.filter((l) => l.state === 'empilhado')
+          .map((l) => l.stackIndex ?? 0),
+      );
+      return (log.stackIndex ?? 0) >= top
+        ? {
+          label: `Retirar ${spec.label.toLowerCase()} do topo da pilha (${spec.weight} kg)`,
+          button: 'RETIRAR',
+        }
+        : {
+          label: `${spec.label} na pilha — só sai o tronco do topo`,
+          button: 'PILHA',
+        };
+    }
+    const move = spec.carry === 'mao' ? 'Pegar na mão'
+      : spec.carry === 'ombro' ? 'Carregar no ombro (devagar)'
+        : 'Arrastar pelo chão';
+    return {
+      label: axe
+        ? `${move}: ${spec.label.toLowerCase()} (${spec.weight} kg) — clique corta com o machado`
+        : `${move}: ${spec.label.toLowerCase()} (${spec.weight} kg)`,
+      button: spec.carry === 'arrastar' ? 'ARRASTAR' : 'PEGAR',
+    };
+  }
+
+  private heldPrompt(): { label: string; button: string } {
+    const log = this.heldLog()!;
+    const spec = LOG_SPECS[log.size];
+    if (this.yard && insideYard(this.yard, this.lastPlayerPos.x, this.lastPlayerPos.z, 0.6)) {
+      const stacked = this.logs.filter((l) => l.state === 'empilhado').length;
+      return stacked >= STACK_CAPACITY
+        ? { label: 'Pilha do pátio cheia — pousar o tronco aqui', button: 'POUSAR' }
+        : {
+          label: `Empilhar ${spec.label.toLowerCase()} no pátio (${stacked}/${STACK_CAPACITY})`,
+          button: 'EMPILHAR',
+        };
+    }
+    return {
+      label: log.state === 'arrastando'
+        ? `Soltar ${spec.label.toLowerCase()} arrastado (${spec.weight} kg)`
+        : `Pousar ${spec.label.toLowerCase()} (${spec.weight} kg)`,
+      button: 'POUSAR',
+    };
+  }
+
+  private pickUpLog(log: PhysicalLog): void {
+    if (this.heldLog()) return;
+    if (log.state === 'empilhado') {
+      const top = Math.max(
+        ...this.logs.filter((l) => l.state === 'empilhado')
+          .map((l) => l.stackIndex ?? 0),
+      );
+      if ((log.stackIndex ?? 0) < top) {
+        this.showTextPopup('Só sai o tronco do topo da pilha', 'patio');
+        return;
+      }
+      log.stackIndex = undefined;
+    }
+    const spec = LOG_SPECS[log.size];
+    log.state = spec.carry === 'arrastar' ? 'arrastando' : 'carregando';
+    this.heldLogId = log.id;
+    // Mãos ocupadas: ferramenta e concha guardam.
+    this.equippedId = null;
+    this.shellEquipped = false;
+    this.stopRoastHold();
+    sounds.logPickup(log.size, log);
+    this.showTextPopup(
+      spec.carry === 'mao' ? `${spec.label} na mão (${spec.weight} kg)`
+        : spec.carry === 'ombro' ? `${spec.label} no ombro — devagar (${spec.weight} kg)`
+          : `Arrastando ${spec.label.toLowerCase()} (${spec.weight} kg)`,
+      'madeira',
+    );
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  private dropHeldLog(): void {
+    const log = this.heldLog();
+    if (!log) return;
+    const spec = LOG_SPECS[log.size];
+    const inYard = this.yard
+      && insideYard(this.yard, this.lastPlayerPos.x, this.lastPlayerPos.z, 0.6);
+    const stacked = this.logs.filter((l) => l.state === 'empilhado').length;
+    if (inYard && stacked < STACK_CAPACITY) {
+      const slot = stackSlotWorld(this.yard!, stacked);
+      log.state = 'empilhado';
+      log.stackIndex = stacked;
+      log.x = slot.x;
+      log.y = slot.y;
+      log.z = slot.z;
+      log.rot = slot.rot;
+      this.heldLogId = null;
+      this.syncLogVisual(log);
+      sounds.logStack(log);
+      this.showTextPopup(
+        `${spec.label} empilhado no pátio (${stacked + 1}/${STACK_CAPACITY})`,
+        'patio',
+      );
+    } else {
+      // Pousa à frente, alinhado à vista, e assenta pela física.
+      const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+      if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+      dir.normalize();
+      log.state = 'chao';
+      log.x = this.lastPlayerPos.x + dir.x * (1.1 + spec.length * 0.18);
+      log.z = this.lastPlayerPos.z + dir.z * (1.1 + spec.length * 0.18);
+      log.rot = Math.atan2(dir.x, dir.z) + Math.PI / 2;
+      log.y = Math.max(log.y, this.logRestY(log) + 0.25);
+      this.logVy.set(log.id, 0);
+      this.heldLogId = null;
+      sounds.logLand(log.size, log);
+      this.showTextPopup(`${spec.label} pousado`, 'madeira');
+    }
+    this.refreshHand();
+    this.refreshPrompt();
+    this.updateObjective();
+    this.save();
+  }
+
+  /** Machado no tronco mirado: golpe conta, completou vira pedaços. */
+  private cutAimedLog(log: PhysicalLog, tool: CraftedItem): void {
+    if (log.state === 'empilhado') {
+      this.showTextPopup('Retire o tronco da pilha para cortar', 'patio');
+      return;
+    }
+    const result = cutLog(log, tool.kind === 'machado_grande' ? 2 : 1);
+    sounds.logCut(result.cut, log);
+    this.wearTool(tool, 0.04);
+    if (!result.cut) {
+      const spec = LOG_SPECS[log.size];
+      this.showTextPopup(
+        `Cortando ${spec.label.toLowerCase()}: ${log.cutProgress}/${spec.cutHits}`,
+        tool.kind,
+      );
+      this.save();
+      return;
+    }
+    const { x, z, rot, size } = log;
+    this.logs = this.logs.filter((l) => l.id !== log.id);
+    const visual = this.logVisuals.get(log.id);
+    if (visual) this.logGroup.remove(visual);
+    this.logVisuals.delete(log.id);
+    this.logVy.delete(log.id);
+    if (this.aimedLog?.id === log.id) this.aimedLog = null;
+    const ax = Math.sin(rot);
+    const az = Math.cos(rot);
+    const px = Math.cos(rot);
+    const pz = -Math.sin(rot);
+    result.pieces.forEach((pieceSize, i) => {
+      const side = i === 0 ? -1 : 1;
+      const piece: PhysicalLog = {
+        id: `log-${this.logNextId++}`,
+        size: pieceSize,
+        x: x + ax * side * LOG_SPECS[pieceSize].length * 0.28
+          + px * side * 0.22,
+        y: 0,
+        z: z + az * side * LOG_SPECS[pieceSize].length * 0.28
+          + pz * side * 0.22,
+        rot: rot + side * 0.16,
+        state: 'chao',
+        cutProgress: 0,
+      };
+      piece.y = this.logRestY(piece) + 0.3;
+      this.logVy.set(piece.id, 0);
+      this.logs.push(piece);
+      const pieceVisual = this.buildLogVisual(piece);
+      this.logVisuals.set(piece.id, pieceVisual);
+      this.logGroup.add(pieceVisual);
+      this.syncLogVisual(piece);
+    });
+    if (result.madeira > 0) this.gainItem('madeira', result.madeira);
+    this.showTextPopup(
+      size === 'grande' ? 'Tronco grande cortado em dois médios'
+        : size === 'medio' ? 'Tronco médio cortado em dois galhos'
+          : 'Galho cortado: +2 madeiras',
+      tool.kind,
+    );
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Árvore derrubada deixa tronco físico de verdade no chão. */
+  private spawnFelledLogs(tree: { x: number; z: number; scale: number }): void {
+    const baseRot = Math.atan2(
+      this.lastPlayerPos.x - tree.x, this.lastPlayerPos.z - tree.z,
+    ) + Math.PI / 2;
+    const sizes: LogSize[] = tree.scale >= 1.05
+      ? ['grande', 'medio'] : ['medio', 'galho'];
+    sizes.forEach((size, i) => {
+      const log: PhysicalLog = {
+        id: `log-${this.logNextId++}`,
+        size,
+        x: tree.x + Math.sin(baseRot) * (i === 0 ? 1.6 : -1.4),
+        y: 0,
+        z: tree.z + Math.cos(baseRot) * (i === 0 ? 1.6 : -1.4),
+        rot: baseRot + (i === 0 ? 0.12 : -0.3),
+        state: 'chao',
+        cutProgress: 0,
+      };
+      log.y = this.logRestY(log) + 0.5;
+      this.logVy.set(log.id, 0);
+      this.logs.push(log);
+      const visual = this.buildLogVisual(log);
+      this.logVisuals.set(log.id, visual);
+      this.logGroup.add(visual);
+      this.syncLogVisual(log);
+    });
+  }
+
+  /**
+   * Física leve dos troncos: pouso no terreno/terra mexida com
+   * queda e som de aterrissagem, pilha seguindo a base do pátio,
+   * segurado no ombro/mão e grande arrastado atrás com a ponta
+   * riscando o chão (som pela distância arrastada).
+   */
+  private updateLogs(
+    dt: number,
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    moved: number,
+  ): void {
+    const held = this.heldLog();
+    const flatDir = tmpVec.set(camDir.x, 0, camDir.z);
+    if (flatDir.lengthSq() < 0.001) flatDir.set(0, 0, -1);
+    flatDir.normalize();
+    const feetY = playerPos.y - CONFIG.player.eyeHeight;
+    for (const log of this.logs) {
+      const spec = LOG_SPECS[log.size];
+      if (log === held && log.state === 'carregando') {
+        if (spec.carry === 'mao') {
+          // Na mão, baixo e atravessado à frente.
+          log.x = playerPos.x + flatDir.x * 0.55 - flatDir.z * 0.28;
+          log.z = playerPos.z + flatDir.z * 0.55 + flatDir.x * 0.28;
+          log.y = feetY + 0.95;
+          log.rot = Math.atan2(flatDir.x, flatDir.z) + Math.PI / 2;
+          this.syncLogVisual(log, 0.12);
+        } else {
+          // No ombro: atravessado, alto, balançando com o passo.
+          log.x = playerPos.x + flatDir.x * 0.15;
+          log.z = playerPos.z + flatDir.z * 0.15;
+          log.y = feetY + 1.52 + Math.sin(this.bobPhase * 2) * 0.03 * this.bobAmount;
+          log.rot = Math.atan2(flatDir.x, flatDir.z) + Math.PI / 2;
+          this.syncLogVisual(log, Math.sin(this.bobPhase) * 0.05 * this.bobAmount);
+        }
+        continue;
+      }
+      if (log === held && log.state === 'arrastando') {
+        // Arrastado atrás: ponta da frente levantada na mão, a de
+        // trás riscando o chão; segue com atraso, sem teleportar.
+        const targetX = playerPos.x - flatDir.x * (spec.length * 0.42);
+        const targetZ = playerPos.z - flatDir.z * (spec.length * 0.42);
+        const follow = Math.min(1, dt * 3.2);
+        log.x += (targetX - log.x) * follow;
+        log.z += (targetZ - log.z) * follow;
+        const targetRot = Math.atan2(
+          playerPos.x - log.x, playerPos.z - log.z,
+        );
+        let delta = targetRot - log.rot;
+        while (delta > Math.PI) delta -= Math.PI * 2;
+        while (delta < -Math.PI) delta += Math.PI * 2;
+        log.rot += delta * Math.min(1, dt * 2.6);
+        const restY = this.logRestY(log);
+        log.y += ((restY + 0.32) - log.y) * Math.min(1, dt * 5);
+        this.syncLogVisual(log, 0.16);
+        this.dragSoundAcc += moved;
+        if (moved > 0.001 && this.dragSoundAcc >= 0.75) {
+          this.dragSoundAcc = 0;
+          sounds.logDrag(log);
+        }
+        continue;
+      }
+      if (log.state === 'empilhado' && this.yard) {
+        const slot = stackSlotWorld(this.yard, log.stackIndex ?? 0);
+        // Base escavada: a pilha desce junto, sem flutuar.
+        const baseDrop = Math.max(0, this.yard.y
+          - this.groundHeightAt(this.yard.x, this.yard.z));
+        log.x = slot.x;
+        log.z = slot.z;
+        log.rot = slot.rot;
+        log.y = slot.y - baseDrop;
+        this.syncLogVisual(log);
+        continue;
+      }
+      // No chão: só simula perto do jogador ou caindo.
+      const dist = Math.hypot(log.x - playerPos.x, log.z - playerPos.z);
+      const vy = this.logVy.get(log.id) ?? 0;
+      if (dist > 70 && vy === 0) continue;
+      const rest = logRestPose(log.size, (t) => this.groundHeightAt(
+        log.x + Math.sin(log.rot) * spec.length * t,
+        log.z + Math.cos(log.rot) * spec.length * t,
+      ));
+      if (log.y > rest.y + 0.02) {
+        const nextVy = vy - 17 * dt;
+        log.y += nextVy * dt;
+        if (log.y <= rest.y) {
+          log.y = rest.y;
+          this.logVy.set(log.id, 0);
+          if (nextVy < -1.4) sounds.logLand(log.size, log);
+        } else {
+          this.logVy.set(log.id, nextVy);
+        }
+      } else {
+        // Chão subiu (aterrado/monte) ou desceu (escavado): acompanha.
+        log.y = rest.y;
+        this.logVy.set(log.id, 0);
+      }
+      this.syncLogVisual(log, rest.pitch);
+    }
+  }
+
   /** Chamado a cada quadro: mira, destaque, respawn longe do jogador. */
   update(dt: number, camera: THREE.PerspectiveCamera, playerPos: THREE.Vector3): void {
     // Relógio do jogo: dia/noite, rebrota e bicho leem a mesma hora.
@@ -4953,6 +5931,16 @@ export class ResourceSystem {
 
     // Armar fogueira: a prévia segue a mira no chão.
     if (this.placement) this.updatePlacementPreview();
+    if (this.yardPlacementMode) this.updateYardPreview();
+    // Troncos físicos: física leve, segurado e arrastado.
+    this.updateLogs(
+      dt, playerPos, tmpDir,
+      this.hasPrevPos
+        ? Math.hypot(
+          playerPos.x - this.prevPlayerPos.x,
+          playerPos.z - this.prevPlayerPos.z,
+        ) : 0,
+    );
 
     // Queima por tempo real: cada combustível consome o seu tempo;
     // acabando tudo, restam cinzas e pedras (sem apagar por prazo).
@@ -5212,7 +6200,10 @@ export class ResourceSystem {
         rubbleDist = dist;
       }
     }
-    this.setAimed(chosen?.kind === 'resource' && !this.aimedLayer4 ? chosen.item : null);
+    this.aimedLog = this.heldLog() || this.yardPlacementMode
+      ? null
+      : this.findAimedLog(playerPos, tmpDir, reach);
+    this.setAimed(chosen?.kind === 'resource' && !this.aimedLayer4 && !this.aimedLog ? chosen.item : null);
     this.setAimedExtra(chosen?.kind === 'extra' ? chosen.extra : null);
     this.setAimedTree(chosen?.kind === 'tree' ? chosen.index : null);
     this.setAimedRock(chosen?.kind === 'rock' ? chosen.index : null);

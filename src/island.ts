@@ -75,21 +75,21 @@ export function terrainHeight(x: number, z: number): number {
   // Colinas mais largas e baixas e ruído fino contido: a subida
   // varia de inclinação sem quebrar em degraus (pedido do Thiago
   // na v4 — a bancada quantizada de antes fazia platô e salto).
-  // Ilha triplicada (v25): centros e larguras das colinas acompanham
-  // a escala, altura sobe só ~25% — relevo de ilha grande, não
-  // montanha esticada nem planície.
+  // Ilha no dobro (Camada 5 · v2): centros e larguras das colinas
+  // acompanham a escala ×2, altura como na triplicada — relevo de
+  // ilha grande, não montanha esticada nem planície.
   let interior = 1.2 + 8.8 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
-  interior += gaussianHill(x, z, -84, -72, 5.2, 94);
-  interior += gaussianHill(x, z, 84, -36, 3.6, 76);
-  interior += gaussianHill(x, z, -18, 60, 2.3, 86);
-  interior += gaussianHill(x, z, 102, -102, 3, 50);
-  interior += gaussianHill(x, z, -126, 84, 2.5, 58);
-  interior += gaussianHill(x, z, -150, -30, 2.8, 62);
-  interior += gaussianHill(x, z, 132, 66, 2.2, 66);
-  interior += gaussianHill(x, z, 18, -150, 2.6, 70);
-  interior += gaussianHill(x, z, -54, 132, 1.9, 64);
-  interior += (fbm(x * 0.0055 + 7.3, z * 0.0055 - 2.1, CONFIG.seed) - 0.5) * 4.6;
-  interior += (fbm(x * 0.02, z * 0.02, CONFIG.seed + 77, 3) - 0.5) * 0.35;
+  interior += gaussianHill(x, z, -56, -48, 5.2, 63);
+  interior += gaussianHill(x, z, 56, -24, 3.6, 51);
+  interior += gaussianHill(x, z, -12, 40, 2.3, 57);
+  interior += gaussianHill(x, z, 68, -68, 3, 33);
+  interior += gaussianHill(x, z, -84, 56, 2.5, 39);
+  interior += gaussianHill(x, z, -100, -20, 2.8, 41);
+  interior += gaussianHill(x, z, 88, 44, 2.2, 44);
+  interior += gaussianHill(x, z, 12, -100, 2.6, 47);
+  interior += gaussianHill(x, z, -36, 88, 1.9, 43);
+  interior += (fbm(x * 0.0083 + 7.3, z * 0.0083 - 2.1, CONFIG.seed) - 0.5) * 4.6;
+  interior += (fbm(x * 0.03, z * 0.03, CONFIG.seed + 77, 3) - 0.5) * 0.35;
 
   const blend = smoothstep(10, 70, inland);
   let height = lerp(coastProfile, smoothMax(coastProfile, interior, 1.6), blend);
@@ -235,7 +235,7 @@ export function terrainColorAt(x: number, z: number): THREE.Color {
 }
 
 /**
- * Terreno em 12×12 pedaços (v25; era 4×4 na ilha pequena): a mesma malha facetada de sempre,
+ * Terreno em pedaços por região (12×12 na triplicada; passo igual no dobro): a mesma malha facetada de sempre,
  * só partida por região para o corte pelo enquadramento descartar
  * o que está atrás da câmera — eram 72 mil triângulos desenhados
  * olhando para qualquer lado. Altura, cor e deformação idênticas.
@@ -1399,7 +1399,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const trunkInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
   });
-  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 380 });
+  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 340 });
   const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
   canopyGeo.scale(1, 1.05, 1);
   canopyGeo.translate(0, 2.75, 0);
@@ -1407,7 +1407,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     canopyGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
     treeSpots,
-    { name: 'copas', castShadow: true, maxDistance: 380 },
+    { name: 'copas', castShadow: true, maxDistance: 340 },
   );
   const composeTree = (p: Placement) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
@@ -1438,7 +1438,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const branches = chunked(
     branchGeo, trunkMat,
     treeSpots.flatMap((p) => Array.from({ length: BRANCHES_PER_TREE }, () => p)),
-    { name: 'galhos-arvore', castShadow: true, maxDistance: 165 },
+    { name: 'galhos-arvore', castShadow: true, maxDistance: 150 },
   );
   const branchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   treeSpots.forEach((p, i) => {
@@ -1634,7 +1634,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
     }),
     rockSpots,
-    { name: 'pedras', castShadow: true, receiveShadow: true, maxDistance: 380 },
+    { name: 'pedras', castShadow: true, receiveShadow: true, maxDistance: 340 },
   );
   fillInstances(
     rockMesh,
