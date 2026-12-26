@@ -7,6 +7,7 @@ import { buildSky } from './sky';
 import { skyPalette } from './daynight';
 import { Player } from './player';
 import { ResourceSystem } from './resources';
+import { DynamicResolution } from './resolution';
 
 /**
  * Ponto de entrada: monta a ilha, o céu/oceano, os recursos coletáveis
@@ -22,8 +23,17 @@ const container = document.getElementById('game');
 if (!container) throw new Error('Elemento #game não encontrado');
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio));
-renderer.setSize(window.innerWidth, window.innerHeight);
+// Resolução interna ajustável (v17): o mundo renderiza na escala do
+// degrau atual e o canvas amplia suave para a tela cheia (CSS em
+// 100%); HUD/livro são DOM e ficam nítidos. Começa em resolução
+// cheia e só desce se o quadro apertar de forma sustentada.
+const dynamicRes = new DynamicResolution();
+function applyResolution(): void {
+  const base = Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio);
+  renderer.setPixelRatio(base * dynamicRes.scale);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+applyResolution();
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // Sombra só redesenha quando suja (v16): o mapa é ancorado no
@@ -79,8 +89,7 @@ window.setTimeout(fadeHint, 12000);
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  applyResolution();
 });
 
 const clock = new THREE.Clock();
@@ -96,8 +105,12 @@ const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
 
 function animate(): void {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
   elapsed += dt;
+  // Degrau de resolução pelo tempo de quadro real (sem o teto de
+  // física): troca rara, com histerese, sem cintilação.
+  if (dynamicRes.update(rawDt)) applyResolution();
   player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
   vegetation.updateCulling(camera.position);

@@ -269,7 +269,12 @@ export function buildSky(): SkyRig {
   const sun = new THREE.DirectionalLight(0xffe3b3, 2.1);
   sun.castShadow = true;
   const isSmallScreen = Math.min(window.innerWidth, window.innerHeight) < 700;
-  sun.shadow.mapSize.set(isSmallScreen ? 1024 : 2048, isSmallScreen ? 1024 : 2048);
+  // Sombra menor (v17): 2048→1024 (tela grande) e 1024→512 (celular),
+  // um quarto dos texels. O PCFSoft borra a borda e o texel maior
+  // suaviza mais; closes lado a lado na bancada v41 sem serrilhado
+  // novo visível nem vazamento. O mapa só redesenha quando suja
+  // (v16), então o ganho é no quadro de redesenho e na memória.
+  sun.shadow.mapSize.set(isSmallScreen ? 512 : 1024, isSmallScreen ? 512 : 1024);
   sun.shadow.camera.left = -70;
   sun.shadow.camera.right = 70;
   sun.shadow.camera.top = 70;

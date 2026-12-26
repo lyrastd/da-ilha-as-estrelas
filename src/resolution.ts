@@ -1,0 +1,94 @@
+/**
+ * Resolução interna ajustável (v17): o mundo 3D renderiza abaixo da
+ * tela e amplia com suavidade (canvas CSS em tela cheia, filtragem
+ * linear do navegador). HUD, mochila e livro são DOM — sempre
+ * nítidos na resolução da tela; só o mundo amplia.
+ *
+ * Degraus de escala sobre a densidade base (min(dpr, teto)):
+ * 1 → 0,85 → 0,72 → 0,60 → 0,50 (pixels: 100% → 72% → 52% → 36%
+ * → 25%). O ajuste é automático pelo tempo de quadro: desce quando
+ * o quadro aperta de forma sustentada, sobe quando sobra folga por
+ * um tempo longo. Histerese + espera entre trocas evitam cintilação;
+ * se subir e logo precisar descer, o teto aprendido baixa e ele não
+ * fica oscilando no mesmo degrau.
+ */
+export const RESOLUTION_STEPS = [1, 0.85, 0.72, 0.6, 0.5] as const;
+
+/** Quadro acima disso (ms, média móvel) = apertado: descer. */
+const DOWN_MS = 19;
+/** Quadro abaixo disso (ms, média móvel) = folga: pode subir. */
+const UP_MS = 17.2;
+/** Tempo apertado sustentado antes de descer (s). */
+const DOWN_AFTER = 1.2;
+/** Tempo com folga sustentado antes de subir (s). */
+const UP_AFTER = 6;
+/** Espera mínima entre trocas de degrau (s). */
+const COOLDOWN = 2.5;
+
+export class DynamicResolution {
+  /** Degrau atual (0 = resolução cheia). */
+  step = 0;
+  /** Melhor degrau permitido (teto aprendido anti-oscilação). */
+  private ceiling = 0;
+  private emaMs = 16.7;
+  private tightFor = 0;
+  private slackFor = 0;
+  private sinceChange = COOLDOWN;
+  private lastUpAt = -Infinity;
+  private clock = 0;
+
+  /** Escala atual sobre a densidade base. */
+  get scale(): number {
+    return RESOLUTION_STEPS[this.step];
+  }
+
+  /**
+   * Alimenta um quadro (dt em segundos). Retorna true quando o
+   * degrau mudou e o renderizador precisa reaplicar o tamanho.
+   */
+  update(dt: number): boolean {
+    if (!(dt > 0) || dt > 0.25) return false; // aba oculta/travada
+    this.clock += dt;
+    this.sinceChange += dt;
+    const ms = dt * 1000;
+    // Média móvel rápida o bastante para reagir, lenta para não
+    // perseguir um quadro isolado de carregamento.
+    this.emaMs += (ms - this.emaMs) * Math.min(1, dt * 2.5);
+
+    if (this.emaMs > DOWN_MS) {
+      this.tightFor += dt;
+      this.slackFor = 0;
+    } else if (this.emaMs < UP_MS) {
+      this.slackFor += dt;
+      this.tightFor = 0;
+    } else {
+      this.tightFor = 0;
+      this.slackFor = 0;
+    }
+
+    if (this.sinceChange < COOLDOWN) return false;
+
+    if (this.tightFor >= DOWN_AFTER && this.step < RESOLUTION_STEPS.length - 1) {
+      // Desceu logo depois de subir: o degrau de cima não se sustenta.
+      if (this.clock - this.lastUpAt < 20) {
+        this.ceiling = Math.max(this.ceiling, this.step + 1);
+      }
+      this.step++;
+      this.reset();
+      return true;
+    }
+    if (this.slackFor >= UP_AFTER && this.step > this.ceiling) {
+      this.step--;
+      this.lastUpAt = this.clock;
+      this.reset();
+      return true;
+    }
+    return false;
+  }
+
+  private reset(): void {
+    this.tightFor = 0;
+    this.slackFor = 0;
+    this.sinceChange = 0;
+  }
+}

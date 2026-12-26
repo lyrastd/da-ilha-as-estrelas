@@ -233,6 +233,42 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v17, sombra menor, resolução interna ajustável, simulação
+longe em câmera lenta e dados arrumados — medido na bancada v41,
+ficando só o que ganhou sem perda perceptível. Mapa de sombra
+2048→1024 (tela grande) e 1024→512 (celular), um quarto dos
+texels, PCFSoft borrando a borda; closes lado a lado
+(spawn/mata/cabana/entardecer) sem serrilhado novo nem
+vazamento. Resolução interna dinâmica (`src/resolution.ts`):
+degraus de escala 1 → 0,85 → 0,72 → 0,60 → 0,50 sobre a
+densidade base (pixels 100% → 72% → 52% → 36% → 25%), descendo
+quando o quadro aperta de forma sustentada e subindo com folga
+longa, com histerese, espera entre trocas e teto aprendido
+anti-oscilação; HUD/livro são DOM e ficam nítidos, só o mundo
+3D amplia suave. Simular longe em câmera lenta
+(`src/simtick.ts`): bicho a menos de 35 m pensa em todo quadro
+(percepção/fuga idênticas, dt intacto), 35–70 m a 15×/s,
+70–110 m a 8×/s, além a 4×/s, sempre com o dt acumulado
+(velocidade média igual) e fases espalhadas amortizando os
+ticks pelos quadros; urgente (identificou, reagindo, fugindo,
+preso, caindo) volta a tempo real. Custo de simulação na
+bancada: 44,3 → ~39,3 ms/update. LOD de simulação por fluxo
+não entrou: os 31 bichos com temperamento individual continuam
+indivíduos, guardado para multidão/tribo. Dados: terra já era
+SoA em typed arrays; SoA completo nos bichos foi medido e
+descartado (objetos × typed arrays empatados com 31 bichos,
+234 ms × 235 ms no microbench — fica para multidão), e as
+colunas do agendador de tick nascem SoA. Quantização no save
+da terra (bloco v2): posição int16 em ±256 m (erro máximo de
+3,9 mm), raio/profundidade uint16 em 0–4 m, nascimento em
+minutos; entrada de 22 → 14 bytes (200 buracos + 200 montes:
+8.816 → 5.616 bytes), bloco v1 migra preservando tudo e o
+próximo save sai quantizado. Normal não vai ao save, é
+recalculada da malha. Instancing conferido: vegetação, fontes
+e nuvens instanciados em blocos, estruturas em lote estático
+mesclado, bichos individuais com partes mescladas. Closes em
+`preview-mao/v41-*.png` / `v41.ts`.
+
 Na v16, o desenho só desenha o que alguém vê — medido na
 bancada v40 antes/depois, ficando só o que ganhou de verdade.
 Antes: cada tipo de vegetação/recurso era um InstancedMesh da

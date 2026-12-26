@@ -55,6 +55,21 @@ function gridKey(ix: number, iz: number): number {
  * Golpes (buraco) e montes são colunas paralelas; a grade
  * espacial guarda índices inteiros por célula de 2 m.
  */
+/** Posição ±256 m em int16: passo de 7,8 mm, erro máx. 3,9 mm. */
+export function quantizePos(v: number): number {
+  return Math.round(clamp(v, -256, 255.992) / 256 * 32767);
+}
+export function dequantizePos(q: number): number {
+  return q / 32767 * 256;
+}
+/** Raio/profundidade 0–4 m em uint16: passo de 0,06 mm. */
+export function quantizeSize(v: number): number {
+  return Math.round(clamp(v, 0, 4) / 4 * 65535);
+}
+export function dequantizeSize(q: number): number {
+  return q / 65535 * 4;
+}
+
 export class EarthField {
   // Colunas dos golpes de escavação (buraco).
   digCount = 0;
@@ -504,77 +519,121 @@ export class EarthField {
 
   toBytes(): Uint8Array {
     this.compact();
-    const digFloats = this.digCount * 5;
-    const moundFloats = this.moundCount * 5;
+    // Quantização 16 bits (v17): posição em ±256 m (passo de
+    // 7,8 mm, erro máximo de 3,9 mm — imperceptível ao
+    // recarregar), raio/profundidade em 0–4 m (passo de
+    // 0,06 mm). Nascimento em minutos uint32 (rebrota lê em
+    // horas; precisão de minuto basta e não estoura). Normal
+    // não vai ao save: é recalculada da malha ao carregar.
+    // Por entrada: 22 bytes (v1) → 14 bytes (v2).
     const bytes = new Uint8Array(
-      16 + (digFloats + moundFloats) * 4 + this.digCount * 2 + this.moundCount * 2,
+      16 + (this.digCount + this.moundCount) * 14,
     );
     const view = new DataView(bytes.buffer);
     view.setUint32(0, 0x45525448); // 'ERTH'
-    view.setUint32(4, 1); // versão do bloco
+    view.setUint32(4, 2); // versão do bloco (quantizado)
     view.setUint32(8, this.digCount);
     view.setUint32(12, this.moundCount);
     let offset = 16;
-    const putFloats = (columns: Float32Array[], count: number) => {
-      for (const column of columns) {
-        bytes.set(new Uint8Array(column.buffer, column.byteOffset, count * 4), offset);
-        offset += count * 4;
-      }
+    const putEntry = (
+      x: number, z: number, r: number, h: number, born: number,
+      flagA: number, flagB: number,
+    ) => {
+      view.setInt16(offset, quantizePos(x)); offset += 2;
+      view.setInt16(offset, quantizePos(z)); offset += 2;
+      view.setUint16(offset, quantizeSize(r)); offset += 2;
+      view.setUint16(offset, quantizeSize(h)); offset += 2;
+      view.setUint32(offset, Math.max(0, Math.round(born * 60)));
+      offset += 4;
+      bytes[offset++] = flagA;
+      bytes[offset++] = flagB;
     };
-    putFloats(
-      [this.digX, this.digZ, this.digR, this.digDepth, this.digBorn],
-      this.digCount,
-    );
-    bytes.set(this.digGrass.subarray(0, this.digCount), offset);
-    offset += this.digCount;
-    bytes.set(this.digRoot.subarray(0, this.digCount), offset);
-    offset += this.digCount;
-    putFloats(
-      [this.moundX, this.moundZ, this.moundR, this.moundH, this.moundBorn],
-      this.moundCount,
-    );
-    bytes.set(this.moundGrass.subarray(0, this.moundCount), offset);
-    offset += this.moundCount;
-    bytes.set(this.moundMaterial.subarray(0, this.moundCount), offset);
+    for (let i = 0; i < this.digCount; i++) {
+      putEntry(
+        this.digX[i], this.digZ[i], this.digR[i], this.digDepth[i],
+        this.digBorn[i], this.digGrass[i], this.digRoot[i],
+      );
+    }
+    for (let i = 0; i < this.moundCount; i++) {
+      putEntry(
+        this.moundX[i], this.moundZ[i], this.moundR[i], this.moundH[i],
+        this.moundBorn[i], this.moundGrass[i], this.moundMaterial[i],
+      );
+    }
     return bytes;
   }
 
   static fromBytes(bytes: Uint8Array): EarthField | null {
     if (bytes.length < 16) return null;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (view.getUint32(0) !== 0x45525448 || view.getUint32(4) !== 1) return null;
+    if (view.getUint32(0) !== 0x45525448) return null;
+    const version = view.getUint32(4);
+    if (version !== 1 && version !== 2) return null;
     const digCount = view.getUint32(8);
     const moundCount = view.getUint32(12);
     if (digCount > MAX_ENTRIES || moundCount > MAX_ENTRIES) return null;
-    const expected = 16 + (digCount + moundCount) * 5 * 4
-      + digCount * 2 + moundCount * 2;
-    if (bytes.length < expected) return null;
     const field = new EarthField();
     field.ensureDig(Math.max(1, digCount));
     field.ensureMound(Math.max(1, moundCount));
     let offset = 16;
-    const getFloats = (columns: Float32Array[], count: number) => {
-      for (const column of columns) {
-        new Uint8Array(column.buffer, column.byteOffset, count * 4)
-          .set(bytes.subarray(offset, offset + count * 4));
-        offset += count * 4;
+    if (version === 2) {
+      // Bloco quantizado (v17).
+      const expected = 16 + (digCount + moundCount) * 14;
+      if (bytes.length < expected) return null;
+      const getEntry = (
+        xs: Float32Array, zs: Float32Array, rs: Float32Array,
+        hs: Float32Array, borns: Float32Array,
+        flagsA: Uint8Array, flagsB: Uint8Array, i: number,
+      ) => {
+        xs[i] = dequantizePos(view.getInt16(offset)); offset += 2;
+        zs[i] = dequantizePos(view.getInt16(offset)); offset += 2;
+        rs[i] = dequantizeSize(view.getUint16(offset)); offset += 2;
+        hs[i] = dequantizeSize(view.getUint16(offset)); offset += 2;
+        borns[i] = view.getUint32(offset) / 60; offset += 4;
+        flagsA[i] = bytes[offset++];
+        flagsB[i] = bytes[offset++];
+      };
+      for (let i = 0; i < digCount; i++) {
+        getEntry(
+          field.digX, field.digZ, field.digR, field.digDepth,
+          field.digBorn, field.digGrass, field.digRoot, i,
+        );
       }
-    };
-    getFloats(
-      [field.digX, field.digZ, field.digR, field.digDepth, field.digBorn],
-      digCount,
-    );
-    field.digGrass.set(bytes.subarray(offset, offset + digCount));
-    offset += digCount;
-    field.digRoot.set(bytes.subarray(offset, offset + digCount));
-    offset += digCount;
-    getFloats(
-      [field.moundX, field.moundZ, field.moundR, field.moundH, field.moundBorn],
-      moundCount,
-    );
-    field.moundGrass.set(bytes.subarray(offset, offset + moundCount));
-    offset += moundCount;
-    field.moundMaterial.set(bytes.subarray(offset, offset + moundCount));
+      for (let i = 0; i < moundCount; i++) {
+        getEntry(
+          field.moundX, field.moundZ, field.moundR, field.moundH,
+          field.moundBorn, field.moundGrass, field.moundMaterial, i,
+        );
+      }
+    } else {
+      // Bloco v1 (Float32 byte a byte): migra preservando tudo;
+      // o próximo save já sai quantizado em v2.
+      const expected = 16 + (digCount + moundCount) * 5 * 4
+        + digCount * 2 + moundCount * 2;
+      if (bytes.length < expected) return null;
+      const getFloats = (columns: Float32Array[], count: number) => {
+        for (const column of columns) {
+          new Uint8Array(column.buffer, column.byteOffset, count * 4)
+            .set(bytes.subarray(offset, offset + count * 4));
+          offset += count * 4;
+        }
+      };
+      getFloats(
+        [field.digX, field.digZ, field.digR, field.digDepth, field.digBorn],
+        digCount,
+      );
+      field.digGrass.set(bytes.subarray(offset, offset + digCount));
+      offset += digCount;
+      field.digRoot.set(bytes.subarray(offset, offset + digCount));
+      offset += digCount;
+      getFloats(
+        [field.moundX, field.moundZ, field.moundR, field.moundH, field.moundBorn],
+        moundCount,
+      );
+      field.moundGrass.set(bytes.subarray(offset, offset + moundCount));
+      offset += moundCount;
+      field.moundMaterial.set(bytes.subarray(offset, offset + moundCount));
+    }
     field.digCount = digCount;
     field.moundCount = moundCount;
     field.rebuildGrids();

@@ -29,6 +29,7 @@ import {
 } from './island';
 import { ITEM_META, type ItemId, type ToolKind } from './items';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
+import { SimScheduler } from './simtick';
 
 /**
  * Camada 4 — animais e pá no mundo.
@@ -710,6 +711,8 @@ function buildAnimalModel(
 export class Wildlife {
   readonly group = new THREE.Group();
   private animals: Animal[] = [];
+  /** Tick por distância (v17): longe pensa em câmera lenta. */
+  private simScheduler: SimScheduler | null = null;
   /**
    * Terra conservada em blocos contínuos nativos (typed arrays):
    * buracos e montes, sem conversão para texto durante o jogo.
@@ -2853,7 +2856,8 @@ export class Wildlife {
       this.environmentRefreshT = 2.5;
       this.rebuildEnvironmentGrid();
     }
-    for (const animal of this.animals) {
+    for (let animalIndex = 0; animalIndex < this.animals.length; animalIndex++) {
+      const animal = this.animals[animalIndex];
       const spec = SPECIES[animal.species];
       const pos = animal.group.position;
       const distPlayer = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
@@ -2885,6 +2889,21 @@ export class Wildlife {
         this.recycle(animal, playerPos, camDir);
         continue;
       }
+      // Câmera lenta longe (v17): perto (< 35 m) ou urgente, o
+      // dt é o do quadro intacto — percepção/fuga idênticas.
+      // Longe, pensa 15/8/4×/s com o dt acumulado do intervalo.
+      if (!this.simScheduler
+        || this.simScheduler.dist.length !== this.animals.length) {
+        this.simScheduler = new SimScheduler(this.animals.length);
+      }
+      const urgent = animal.identified || animal.reactionT !== null
+        || animal.state === 'preso' || animal.state === 'fugir'
+        || animal.airborne;
+      const simDt = this.simScheduler.tick(
+        animalIndex, dt, distPlayer, urgent,
+      );
+      if (simDt === 0) continue;
+      const dtTick = simDt;
 
       // Fosso: bicho pequeno sobre escavação funda cai e fica
       // preso onde caiu — vale poço ou trincheira, pela
@@ -2905,11 +2924,11 @@ export class Wildlife {
           animal.suspicion = animal.temperament.threshold;
         } else {
           // Tenta sair pulando, sem conseguir; olha para o jogador.
-          animal.phase += dt * 6;
+          animal.phase += dtTick * 6;
           animal.heading = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
-          this.placeOnGround(animal, dt);
+          this.placeOnGround(animal, dtTick);
           if (!animal.airborne) pos.y += Math.abs(Math.sin(animal.phase)) * 0.22;
-          this.animateAnimal(animal, dt, 0);
+          this.animateAnimal(animal, dtTick, 0);
           continue;
         }
       }
@@ -2951,7 +2970,7 @@ export class Wildlife {
         this.placeOnGround(animal, 0, true);
       }
       const perception = this.updatePerception(
-        animal, dt, playerPos, playerSpeed, distPlayer,
+        animal, dtTick, playerPos, playerSpeed, distPlayer,
       );
       const fleeing = perception.fleeing;
       const visualAlert = !fleeing && animal.state !== 'voar'
@@ -2978,7 +2997,7 @@ export class Wildlife {
           animal.flyHeight = Math.max(animal.flyHeight, 0.4);
         }
         if (animal.state === 'voar') {
-          animal.timer -= dt;
+          animal.timer -= dtTick;
           const dir = this.fleeDirection(animal, playerPos);
           // Circula subindo, depois procura praia longe para pousar.
           // Sem susto (jogador longe), circula a costa devagar em
@@ -3034,7 +3053,7 @@ export class Wildlife {
           const traveled = this.moveAnimal(
             animal,
             this.socialDirection(animal, moveDir, calm ? 0.35 : 0),
-            flySpeed, dt,
+            flySpeed, dtTick,
           );
           if (fleeing) {
             animal.fleeDistance = Math.max(0, animal.fleeDistance - traveled);
@@ -3046,7 +3065,7 @@ export class Wildlife {
               + Math.sin(this.elapsed * 1.9 + animal.phase) * 0.35
             : circling
               ? 8.5 + Math.sin(this.elapsed * 0.7 + animal.phase) * 2 : 0;
-          animal.flyHeight = lerp(animal.flyHeight, targetH, Math.min(1, dt * 0.9));
+          animal.flyHeight = lerp(animal.flyHeight, targetH, Math.min(1, dtTick * 0.9));
           if (animal.species !== 'borboleta' && animal.timer <= 0
             && animal.flyHeight < 0.6
             && this.habitatOk(animal.species, pos.x, pos.z) && distPlayer > 18) {
@@ -3064,8 +3083,8 @@ export class Wildlife {
           // Descer não pode enfiar a ave na copa/pedra: resolve
           // na nova altura antes de assentar o corpo.
           this.resolveObstacleCollision(animal);
-          this.placeOnGround(animal, dt);
-          this.animateAnimal(animal, dt, animal.speed);
+          this.placeOnGround(animal, dtTick);
+          this.animateAnimal(animal, dtTick, animal.speed);
           continue;
         }
       }
@@ -3099,9 +3118,9 @@ export class Wildlife {
         const swimSpeed = spec.swim === 'bom' ? spec.walkSpeed * 1.5
           : spec.swim === 'flutua' ? spec.walkSpeed
           : spec.fleeSpeed * 0.72;
-        this.moveAnimal(animal, dir, swimSpeed, dt);
-        this.placeOnGround(animal, dt);
-        this.animateAnimal(animal, dt, animal.speed);
+        this.moveAnimal(animal, dir, swimSpeed, dtTick);
+        this.placeOnGround(animal, dtTick);
+        this.animateAnimal(animal, dtTick, animal.speed);
         continue;
       }
       if (animal.state === 'nadar') {
@@ -3118,11 +3137,11 @@ export class Wildlife {
         // realmente percorrida (arbusto/água/obstáculo seguram)
         // consome o compromisso da fuga dele.
         const traveled = this.moveAnimal(
-          animal, this.socialDirection(animal, dir, 0.18), speed, dt,
+          animal, this.socialDirection(animal, dir, 0.18), speed, dtTick,
         );
         animal.fleeDistance = Math.max(0, animal.fleeDistance - traveled);
-        this.placeOnGround(animal, dt);
-        this.animateAnimal(animal, dt, animal.speed);
+        this.placeOnGround(animal, dtTick);
+        this.animateAnimal(animal, dtTick, animal.speed);
         continue;
       }
 
@@ -3141,7 +3160,7 @@ export class Wildlife {
             const turnRate = (animal.species === 'tartaruga' ? 0.75
               : animal.species === 'caranguejo' ? 1.5 : 1.65)
               * (0.7 + animal.temperament.reaction * 0.6);
-            animal.heading += clamp(bodyTurn, -turnRate * dt, turnRate * dt);
+            animal.heading += clamp(bodyTurn, -turnRate * dtTick, turnRate * dtTick);
           }
         }
         const calmBacking = visualAlert && !animal.identified
@@ -3150,13 +3169,13 @@ export class Wildlife {
           && playerSpeed < 6;
         if (calmBacking) {
           const dir = this.fleeDirection(animal, playerPos);
-          this.moveAnimal(animal, dir, spec.walkSpeed * 0.5, dt);
+          this.moveAnimal(animal, dir, spec.walkSpeed * 0.5, dtTick);
         } else {
-          animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 7));
-          animal.phase += dt * 2.2;
+          animal.speed = lerp(animal.speed, 0, Math.min(1, dtTick * 7));
+          animal.phase += dtTick * 2.2;
         }
-        this.placeOnGround(animal, dt);
-        this.animateAnimal(animal, dt, animal.speed);
+        this.placeOnGround(animal, dtTick);
+        this.animateAnimal(animal, dtTick, animal.speed);
         continue;
       }
       if (animal.state === 'alerta' || animal.state === 'fugir') {
@@ -3175,7 +3194,7 @@ export class Wildlife {
       const groupDist = centroid
         ? Math.hypot(centroid.x - pos.x, centroid.z - pos.z)
         : 0;
-      animal.timer -= dt;
+      animal.timer -= dtTick;
       if (animal.state === 'pastar' && centroid
         && groupDist > spec.groupRadius * 1.7) {
         animal.state = 'andar';
@@ -3224,15 +3243,15 @@ export class Wildlife {
             && (animal.species === 'porco' || animal.species === 'cabra')
             ? 0.5 : 1;
           this.moveAnimal(
-            animal, dir, spec.walkSpeed * catchUp * nightPace, dt,
+            animal, dir, spec.walkSpeed * catchUp * nightPace, dtTick,
           );
         }
-        this.placeOnGround(animal, dt);
-        this.animateAnimal(animal, dt, animal.speed);
+        this.placeOnGround(animal, dtTick);
+        this.animateAnimal(animal, dtTick, animal.speed);
       } else {
-        animal.phase += dt * 1.6;
-        this.placeOnGround(animal, dt);
-        this.animateAnimal(animal, dt, 0);
+        animal.phase += dtTick * 1.6;
+        this.placeOnGround(animal, dtTick);
+        this.animateAnimal(animal, dtTick, 0);
       }
     }
   }
