@@ -20,6 +20,11 @@ import { GraphicsMenu } from './graphics-menu';
 import { sounds } from './audio';
 import { climateAt, humidityAt, type ClimateState } from './climate';
 import { coastMetrics, sourceDensity } from './density';
+import {
+  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ACTIVE_PROFILE, ISLAND_SAVE_KEYS,
+  LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
+} from './world';
+import { villageClearings } from './village';
 import { WeatherVisual } from './weather';
 
 /**
@@ -115,12 +120,16 @@ scene.add(terrain);
 // Clareiras legíveis: spawn e os três pontos de exploração nascem
 // livres de mata fechada, com a borda voltando suave (density.ts).
 const spots = explorationSpots();
-const vegetation = buildVegetation([
-  { x: CONFIG.player.spawn.x, z: CONFIG.player.spawn.z, radius: 5, feather: 7 },
-  { x: spots.naufragio.x, z: spots.naufragio.z, radius: 7, feather: 6 },
-  { x: spots.cabana.x, z: spots.cabana.z, radius: 6.5, feather: 7 },
-  { x: spots.caverna.x, z: spots.caverna.z, radius: 6, feather: 6 },
-]);
+const vegetation = buildVegetation(
+  ACTIVE_ISLAND === 'vila'
+    ? villageClearings()
+    : [
+      { x: CONFIG.player.spawn.x, z: CONFIG.player.spawn.z, radius: 5, feather: 7 },
+      { x: spots.naufragio.x, z: spots.naufragio.z, radius: 7, feather: 6 },
+      { x: spots.cabana.x, z: spots.cabana.z, radius: 6.5, feather: 7 },
+      { x: spots.caverna.x, z: spots.caverna.z, radius: 6, feather: 6 },
+    ],
+);
 scene.add(vegetation.group);
 const sky = buildSky();
 scene.add(sky.group);
@@ -145,6 +154,18 @@ const player = new Player(
 
 resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
 resources.boatInput = () => player.inputState();
+// Chegada de travessia (v14): corpo já embarcado, olhando para a
+// ilha de destino (vila/porto ao norte, origem ao sul).
+if (resources.arrival && resources.isAboardBoat) {
+  player.boatMode = true;
+  player.placeForBench(
+    resources.arrival.x - Math.sin(resources.arrival.rot) * 0.55,
+    1.24,
+    resources.arrival.z - Math.cos(resources.arrival.rot) * 0.55,
+    resources.arrival.rot - Math.PI,
+    -0.04,
+  );
+}
 
 // Névoa acima e abaixo d'água; a submersão mistura as duas. A de
 // cima lê o menu (v18); a de baixo continua fixa, é água.
@@ -248,7 +269,8 @@ applyGraphics(graphics, false);
 // O mundo monta atrás do menu (carregamento não trava) e fica
 // pausado: relógio, bichos e jogador só andam dentro do jogo.
 const SAVE_KEYS = [
-  'da-ilha-as-estrelas-camada3-v1', 'da-ilha-as-estrelas-camada2-v1',
+  SHARED_SAVE_KEY, ISLAND_SAVE_KEYS.origem, ISLAND_SAVE_KEYS.vila,
+  ...LEGACY_SAVE_KEYS,
 ];
 const hasSaveNow = (): boolean => {
   try {
@@ -271,7 +293,7 @@ function refreshMainMenu(): void {
   }
   if (menuSubEl) {
     menuSubEl.textContent = hasSaveNow()
-      ? 'Progresso guardado nesta ilha — continue de onde parou.'
+      ? `Progresso guardado — você está na ${ACTIVE_PROFILE.label.toLowerCase()}.`
       : 'Sobreviva, construa e explore — da ilha desolada ao céu.';
   }
 }
@@ -320,6 +342,7 @@ document.getElementById('btn-menu-new-confirm')
       );
       window.sessionStorage.setItem('ilha-iniciar-direto', '1');
       for (const key of SAVE_KEYS) window.localStorage.removeItem(key);
+      window.localStorage.setItem(ACTIVE_ISLAND_KEY, 'origem');
     } catch {
       // Sem armazenamento: recarregar já recomeça limpo.
     }
@@ -569,6 +592,14 @@ function animate(): void {
     * (0.8 + (climate.fogNear / 160 - 0.8) * rainRatio);
   fogAbove.far = effectiveGraphics.fogFar
     * (0.84 + (climate.fogFar / 460 - 0.84) * rainRatio);
+  // Mar aberto (v14): longe da costa a névoa fecha — a ilha sai
+  // de cena a perder de vista e a outra emerge ao aproximar.
+  const fromIslandCenter = Math.hypot(player.position.x, player.position.z);
+  const openSea = Math.min(1, Math.max(0, (fromIslandCenter - 118) / 85));
+  if (openSea > 0) {
+    fogAbove.near += (34 - fogAbove.near) * openSea;
+    fogAbove.far += (148 - fogAbove.far) * openSea;
+  }
   if (localRainNow > 0.03) {
     fogAbove.color.lerp(FOG_RAIN, localRainNow * 0.55);
   } else if (climate.heat > 0.03) {
@@ -597,8 +628,13 @@ function animate(): void {
     quality: effectiveGraphics.billboardQuality,
     dynamic: graphics.dynamicResolution,
   },
+  island: ACTIVE_ISLAND,
+  islandLabel: ACTIVE_PROFILE.label,
+  seed: ACTIVE_PROFILE.seed,
   spawn: CONFIG.player.spawn,
   radius: CONFIG.island.radius,
+  fauna: Object.values(ACTIVE_PROFILE.faunaCounts)
+    .reduce((sum, n) => sum + n, 0),
   counts: {
     trees: CONFIG.island.trees, rocks: CONFIG.island.rocks,
     grass: CONFIG.island.grassTufts + CONFIG.island.groundCover,
@@ -635,6 +671,17 @@ function animate(): void {
 (window as unknown as {
   __ilhaLote?: () => unknown;
 }).__ilhaLote = () => resources.benchLote();
+(window as unknown as {
+  __ilhaViagem?: () => unknown;
+}).__ilhaViagem = () => {
+  const info = resources.benchVoyage() as { x: number; z: number; rot: number };
+  player.boatMode = true;
+  player.placeForBench(
+    info.x - Math.sin(info.rot) * 0.55, 1.24,
+    info.z - Math.cos(info.rot) * 0.55, info.rot - Math.PI, -0.04,
+  );
+  return info;
+};
 (window as unknown as {
   __ilhaView?: (
     view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,

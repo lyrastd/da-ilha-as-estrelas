@@ -7,6 +7,8 @@ import { makeRng } from './noise';
 import { mergeGeometries } from './geometry';
 import { footprintSamples, rotatedPoint } from './support';
 import { BillboardSprite, impostorFade } from './billboard';
+import { ACTIVE_ISLAND, VILLAGE_CENTER, VILLAGE_PORT } from './world';
+import { buildVillage, type Village } from './village';
 
 /**
  * Camada 3 — pontos de exploração low poly procedural:
@@ -283,6 +285,15 @@ function findSpot(
  * mata não engole a cabana nem a boca da caverna).
  */
 export function explorationSpots(): Record<BookSpot, { x: number; z: number }> {
+  if (ACTIVE_ISLAND === 'vila') {
+    // Na vila não há naufrágio/cabana/caverna nem livro novo: os
+    // pontos viram só referência de clareira (praça e porto).
+    return {
+      naufragio: { x: VILLAGE_PORT.x, z: 80 },
+      cabana: { ...VILLAGE_CENTER },
+      caverna: { x: 0, z: 52 },
+    };
+  }
   const rng = makeRng(CONFIG.seed ^ 0xe901);
   // Costa assimétrica: naufrágio encalha em praia de areia, cabana
   // fica na mata acessível e caverna num trecho inclinado do
@@ -359,13 +370,24 @@ export class Exploration {
   onCollectCabin: ((component: CabinComponentId) => void) | null = null;
   onTakeBook: (() => void) | null = null;
   onTakePage: ((spot: BookSpot) => void) | null = null;
+  onVillageSign: (() => void) | null = null;
+  onVillageHouse: (() => void) | null = null;
+  readonly village: Village | null;
 
   constructor() {
     this.group.name = 'exploracao';
     this.bookSpot = drawBookSpot(CONFIG.seed);
     const { naufragio: wreck, cabana: cabin, caverna: cave } = explorationSpots();
     this.spots = { naufragio: wreck, cabana: cabin, caverna: cave };
-
+    if (ACTIVE_ISLAND === 'vila') {
+      // Segunda ilha: vila + porto no lugar dos pontos da origem.
+      // Livro, páginas e descobertas são do jogador e viajam.
+      this.village = buildVillage();
+      this.group.add(this.village.group);
+      this.colliders.push(...this.village.colliders);
+      return;
+    }
+    this.village = null;
     this.buildWreck(wreck);
     this.buildCabin(cabin);
     this.buildCave(cave);
@@ -590,6 +612,7 @@ export class Exploration {
    * teletransporta quem está embaixo dela no chão.
    */
   wreckPlatformHeightAt(x: number, z: number, feetY: number): number | null {
+    if (this.village) return null;
     if (this.wreckGone) return null;
     const { lx, lz } = this.wreckToLocal(x, z);
     const base = this.wreckBaseY;
@@ -949,6 +972,7 @@ export class Exploration {
    * volta nem como imagem; livro/página só perto do modelo.
    */
   updateBillboards(camPos: THREE.Vector3): void {
+    if (this.village) return;
     const near = this.billboardDistance;
     const band = Math.min(30, Math.max(12, near * 0.3))
       * (1.18 - this.billboardQuality * 0.16);
@@ -997,6 +1021,7 @@ export class Exploration {
    * apertar o desenho do exterior longe sem sumiço (v16).
    */
   insideInterior(x: number, z: number): boolean {
+    if (this.village) return this.village.insideInterior(x, z);
     if (!this.cabinGone) {
       const { lx, lz } = this.cabinToLocal(x, z);
       if (Math.abs(lx) < CABIN.width / 2 + 0.4
@@ -1062,7 +1087,7 @@ export class Exploration {
    * teleportado para cima dele.
    */
   cabinPlatformHeightAt(x: number, z: number, feetY: number): number | null {
-    if (this.cabinGone) return null;
+    if (this.village || this.cabinGone) return null;
     const { lx, lz } = this.cabinToLocal(x, z);
     if (this.cabinCollapsed) {
       // Escombros baixos: dá para subir e atravessar, sem prender.
@@ -1158,7 +1183,13 @@ export class Exploration {
 
   /** Colisores dinâmicos de exploração (naufrágio + cabana). */
   dynamicColliders(): CircleCollider[] {
+    if (this.village) return [];
     return [...this.wreckColliders(), ...this.cabinColliders()];
+  }
+
+  /** Plataformas da vila/porto (piso, varanda, telhado, píer). */
+  villagePlatformHeightAt(x: number, z: number, feetY: number): number | null {
+    return this.village?.platformHeightAt(x, z, feetY) ?? null;
   }
 
   private buildCave(spot: { x: number; z: number }): void {
@@ -1387,6 +1418,7 @@ export class Exploration {
 
   /** Atualiza visibilidade/escala conforme o estado (save/coletas). */
   refresh(): void {
+    if (this.village) return;
     for (const [spot, mesh] of this.bookMeshes) {
       mesh.visible = spot === this.bookSpot && !this.state.bookTaken;
     }
@@ -1465,6 +1497,27 @@ export class Exploration {
   /** Interagíveis para o sistema de mira/coletas. */
   interactables(): Interactable[] {
     const list: Interactable[] = [];
+    if (this.village) {
+      list.push({
+        id: 'vila-placa-porto',
+        label: 'Ler a placa do porto',
+        position: this.village.signPosition.clone(),
+        aimRadius: 1.15,
+        available: () => true,
+        action: () => this.onVillageSign?.(),
+      });
+      this.village.houseDoors.forEach((door, i) => {
+        list.push({
+          id: `vila-casa-${i}`,
+          label: 'Casa da vila',
+          position: door.clone(),
+          aimRadius: 1.05,
+          available: () => true,
+          action: () => this.onVillageHouse?.(),
+        });
+      });
+      return list;
+    }
     for (const spec of WRECK_COMPONENTS) {
       list.push({
         id: `naufragio-${spec.id}`,

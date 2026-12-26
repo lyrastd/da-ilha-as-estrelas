@@ -61,6 +61,9 @@ export const SOUND_EVENTS = [
   'projeto-desenhar', 'projeto-completo', 'motor-ligar', 'motor-andando',
   'livro-encontrado', 'pagina-encontrada', 'interface-confirmar',
   'interface-voltar',
+  // v14: travessia entre ilhas, vila e porto
+  'travessia-mar-aberto', 'ilha-avistada', 'porto-atracar',
+  'vila-sino', 'vila-porta',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

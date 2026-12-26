@@ -1718,6 +1718,7 @@ export function buriedSpots(
   heightAt: (x: number, z: number) => number,
   slopeAt: (x: number, z: number) => number,
   count = 9,
+  extraOk?: (x: number, z: number) => boolean,
 ): BuriedSpot[] {
   const rng = makeRng(seed ^ 0x50e77a);
   const spots: BuriedSpot[] = [];
@@ -1729,6 +1730,7 @@ export function buriedSpots(
     const z = Math.sin(angle) * radius;
     const h = heightAt(x, z);
     if (!diggableSoil(h, slopeAt(x, z)) || h < 0.25) continue;
+    if (extraOk && !extraOk(x, z)) continue;
     if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 17)) continue;
     spots.push({
       id: spots.length,

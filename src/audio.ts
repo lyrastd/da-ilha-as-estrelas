@@ -1321,6 +1321,71 @@ class SoundEngine {
     }
   }
 
+  // --- v14: travessia, vila e porto -----------------------------------
+  /** Mar aberto: vento e onda crescem quando a ilha some de vista. */
+  openSea(pos?: SoundPos): void {
+    this.noise('travessia-mar-aberto', {
+      dur: 2.4, freq: 520, sweepTo: 980, type: 'bandpass',
+      gain: 0.16, pos, range: 90,
+    });
+    this.noise('travessia-mar-aberto', {
+      dur: 1.8, freq: 760, sweepTo: 340, type: 'lowpass',
+      gain: 0.13, delay: 0.7, pos, range: 90,
+    });
+  }
+
+  /** Terra à vista: sino distante e gaivota, no evento da chegada. */
+  landSighted(pos?: SoundPos): void {
+    for (const [freq, delay] of [[523, 0], [784, 0.22], [1047, 0.46]] as const) {
+      this.tone('ilha-avistada', {
+        freq, dur: 0.55, gain: 0.055, type: 'sine', delay, pos, range: 120,
+      });
+    }
+    this.sample('ilha-avistada', 'gaivota', {
+      gain: 0.35, pos, range: 120, rate: 0.96,
+    });
+  }
+
+  /** Casco encostando no píer e corda esticando ao atracar. */
+  dock(pos?: SoundPos): void {
+    this.noise('porto-atracar', {
+      dur: 0.55, freq: 420, sweepTo: 150, type: 'lowpass',
+      gain: 0.26, pos, range: 45,
+    });
+    this.tone('porto-atracar', {
+      freq: 98, dur: 0.45, gain: 0.12, type: 'triangle', pos, range: 45,
+    });
+    this.noise('porto-atracar', {
+      dur: 0.35, freq: 1800, sweepTo: 900, type: 'bandpass',
+      gain: 0.07, delay: 0.28, pos, range: 45,
+    });
+  }
+
+  /** Sino da vila ao ler a placa do porto / chegar à praça. */
+  villageBell(pos?: SoundPos): void {
+    for (const [freq, delay] of [[659, 0], [659, 0.42]] as const) {
+      this.tone('vila-sino', {
+        freq, dur: 0.8, gain: 0.075, type: 'sine', delay, pos, range: 90,
+      });
+      this.tone('vila-sino', {
+        freq: freq * 2.01, dur: 0.45, gain: 0.03, type: 'sine',
+        delay, pos, range: 90,
+      });
+    }
+  }
+
+  /** Porta de casa da vila: madeira rangendo ao interagir. */
+  villageDoor(pos?: SoundPos): void {
+    this.noise('vila-porta', {
+      dur: 0.5, freq: 640, sweepTo: 980, type: 'bandpass',
+      gain: 0.14, pos, range: 30,
+    });
+    this.tone('vila-porta', {
+      freq: 147, dur: 0.3, gain: 0.07, type: 'triangle',
+      slideTo: 110, delay: 0.32, pos, range: 30,
+    });
+  }
+
   ui(kind: 'confirmar' | 'voltar'): void {
     this.tone(kind === 'confirmar' ? 'interface-confirmar' : 'interface-voltar', {
       freq: kind === 'confirmar' ? 700 : 480,

@@ -1334,3 +1334,32 @@ corte e dano acima da espada comum (pose do braço copiada da
 espada configurada pelo Thiago, golpe um pouco mais amplo).
 Projetos, caderno, receitas completadas e modo/alvo persistem
 no save; save antigo migra sem perder nada.
+
+Na Camada 5 · v14, segunda ilha navegando (pedido do Thiago).
+Navegar para o norte a perder de vista: a névoa de mar aberto
+fecha, a ilha atual sai de cena e é apagada da memória, e a
+outra nasce além da névoa conforme o barco avança — nunca duas
+ilhas carregadas. Inventário, caderno, livro, projetos e o
+barco (com carga, combustível e tronco segurado) viajam com o
+jogador; o save é dividido em jogador × cada ilha, então voltar
+para o sul encontra a ilha antiga igual, pela seed e pelas
+alterações guardadas nela. Fora da rota entre as ilhas, a
+corrente do mar aberto segura o barco.
+
+A segunda ilha tem o mesmo tamanho (raio de 95 m, costa de
+62–90 m), forma e relevo diferentes, seed própria, menos
+árvores (68 contra 152) e de espécies diferentes — pinheiros
+em camadas e palmeiras de folhas em leque, com impostor
+próprio —, menos bichos (19 contra 31) e mais casas: uma vila
+como base para futuras melhorias, com dez casas entráveis,
+praça com poço e bancas, caminhos, hortas cercadas, postes de
+lampião e um porto de madeira ao sul para atracar o barco
+(casco encostando no píer atraca com som, E desembarca no
+convés). Não há naufrágio, cabana, caverna nem livro novo na
+vila: o que o jogador já tem viaja com ele.
+
+Mapa HUD provisório só para testes mostra as duas ilhas, a
+rota entre elas, o porto e a posição do jogador. Sons novos
+amarrados ao evento real: mar aberto ao cruzar, terra à vista
+na chegada, atracação no píer, sino ao ler a placa do porto e
+porta ao interagir com casa da vila.

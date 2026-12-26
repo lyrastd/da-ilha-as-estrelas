@@ -1,0 +1,285 @@
+/**
+ * Mundo de duas ilhas (Camada 5 · v14) — lógica pura e perfis.
+ *
+ * Só UMA ilha existe carregada por vez. As duas ocupam o mesmo
+ * espaço local (centro em 0,0, raio de 95 m) e diferem por seed,
+ * costa, relevo, vegetação, fauna e construções; no mapa global
+ * provisório a vila fica 500 m ao norte da ilha de origem. Navegar
+ * para o norte a perder de vista cruza o meio do caminho: a ilha
+ * atual é salva, sai da memória e a outra nasce além da névoa,
+ * com inventário, caderno e o barco viajando com o jogador.
+ * Voltar é o mesmo gesto para o sul, a partir do porto da vila.
+ */
+
+export type IslandId = 'origem' | 'vila';
+
+export interface CoastControl {
+  angle: number;
+  radius: number;
+  sandiness: number;
+}
+
+export interface IslandProfile {
+  id: IslandId;
+  label: string;
+  seed: number;
+  /** Centro no mapa global provisório (m). */
+  center: { x: number; z: number };
+  spawn: { x: number; z: number };
+  trees: number;
+  rocks: number;
+  coastalRocks: number;
+  grassTufts: number;
+  groundCover: number;
+  decorativeFlowers: number;
+  /** Espécies de árvore da ilha (leitura visual distinta). */
+  treeKind: 'mata' | 'pinheiro-palmeira';
+  resourceCounts: Record<string, number>;
+  faunaCounts: Record<string, number>;
+  coast: CoastControl[];
+}
+
+export const ACTIVE_ISLAND_KEY = 'da-ilha-as-estrelas-ilha-ativa-v14';
+export const SHARED_SAVE_KEY = 'da-ilha-as-estrelas-jogador-v14';
+export const ISLAND_SAVE_KEYS: Record<IslandId, string> = {
+  origem: 'da-ilha-as-estrelas-ilha-origem-v14',
+  vila: 'da-ilha-as-estrelas-ilha-vila-v14',
+};
+export const LEGACY_SAVE_KEYS = [
+  'da-ilha-as-estrelas-camada3-v1',
+  'da-ilha-as-estrelas-camada2-v1',
+] as const;
+
+/** Distância entre os centros no mapa global provisório. */
+export const ISLAND_SEPARATION = 500;
+/** Meio do caminho: cruzar navegando troca a ilha carregada. */
+export const CROSSING_Z = ISLAND_SEPARATION / 2;
+
+const ORIGIN_COAST: CoastControl[] = [
+  { angle: -180, radius: 62, sandiness: 0.75 },
+  { angle: -150, radius: 82, sandiness: 0.25 },
+  { angle: -120, radius: 86, sandiness: 0.45 },
+  { angle: -90, radius: 78, sandiness: 0.8 },
+  { angle: -60, radius: 90, sandiness: 0.05 },
+  { angle: -30, radius: 84, sandiness: 0.15 },
+  { angle: 0, radius: 72, sandiness: 0.55 },
+  { angle: 30, radius: 66, sandiness: 0.95 },
+  { angle: 60, radius: 76, sandiness: 1 },
+  { angle: 90, radius: 74, sandiness: 1 },
+  { angle: 120, radius: 82, sandiness: 0.35 },
+  { angle: 150, radius: 76, sandiness: 0.1 },
+];
+
+/**
+ * Vila: mesmo tamanho (raio 95 m, costa 62–90 m), forma diferente —
+ * baía larga e arenosa ao sul para o porto, lóbulo alto a leste,
+ * enseada rochosa a noroeste e ponta longa ao norte.
+ */
+const VILLAGE_COAST: CoastControl[] = [
+  { angle: -180, radius: 76, sandiness: 0.2 },
+  { angle: -150, radius: 64, sandiness: 0.1 },
+  { angle: -120, radius: 72, sandiness: 0.35 },
+  { angle: -90, radius: 88, sandiness: 0.55 },
+  { angle: -60, radius: 80, sandiness: 0.3 },
+  { angle: -30, radius: 68, sandiness: 0.45 },
+  { angle: 0, radius: 86, sandiness: 0.25 },
+  { angle: 30, radius: 78, sandiness: 0.6 },
+  { angle: 60, radius: 84, sandiness: 0.9 },
+  { angle: 90, radius: 82, sandiness: 0.95 },
+  { angle: 120, radius: 74, sandiness: 0.85 },
+  { angle: 150, radius: 66, sandiness: 0.5 },
+];
+
+export const ISLAND_PROFILES: Record<IslandId, IslandProfile> = {
+  origem: {
+    id: 'origem',
+    label: 'Ilha do naufrágio',
+    seed: 20261223,
+    center: { x: 0, z: 0 },
+    spawn: { x: 4, z: 68 },
+    trees: 152,
+    rocks: 83,
+    coastalRocks: 264,
+    grassTufts: 740,
+    groundCover: 846,
+    decorativeFlowers: 120,
+    treeKind: 'mata',
+    resourceCounts: {
+      galho: 19, pedra: 18, fibra: 20, fruta: 16, concha: 17,
+      fruta_dourada: 8, erva: 12, bambu: 6, flor: 9, galho_seco: 14,
+    },
+    faunaCounts: {
+      caranguejo: 5, gaivota: 4, tartaruga: 2, porco: 5, peixe: 6,
+      lagarto: 2, cabra: 3, garca: 2, borboleta: 2,
+    },
+    coast: ORIGIN_COAST,
+  },
+  vila: {
+    id: 'vila',
+    label: 'Ilha da vila',
+    seed: 20261226,
+    center: { x: 0, z: -ISLAND_SEPARATION },
+    // Nascimento em terra firme na vila (quem chega vem de barco
+    // pelo porto ao sul; o spawn é só o ponto de referência).
+    spawn: { x: 0, z: 58 },
+    // Menos árvores, de espécies diferentes (pinheiro e palmeira).
+    trees: 68,
+    rocks: 46,
+    coastalRocks: 72,
+    grassTufts: 520,
+    groundCover: 560,
+    decorativeFlowers: 150,
+    treeKind: 'pinheiro-palmeira',
+    resourceCounts: {
+      galho: 11, pedra: 12, fibra: 14, fruta: 12, concha: 13,
+      fruta_dourada: 4, erva: 9, bambu: 4, flor: 12, galho_seco: 9,
+    },
+    // Menos bichos: vila habitada, fauna só nas bordas.
+    faunaCounts: {
+      caranguejo: 3, gaivota: 3, tartaruga: 1, porco: 2, peixe: 4,
+      lagarto: 1, cabra: 2, garca: 1, borboleta: 2,
+    },
+    coast: VILLAGE_COAST,
+  },
+};
+
+export function isIslandId(value: unknown): value is IslandId {
+  return value === 'origem' || value === 'vila';
+}
+
+/**
+ * Ilha ativa desta abertura. Lida uma vez, na carga dos módulos:
+ * trocar de ilha é recarregar o mundo com o outro perfil, então a
+ * anterior sai da memória de verdade — nunca duas carregadas.
+ */
+function readActiveIsland(): IslandId {
+  try {
+    if (typeof window === 'undefined') return 'origem';
+    const saved = window.localStorage.getItem(ACTIVE_ISLAND_KEY);
+    return isIslandId(saved) ? saved : 'origem';
+  } catch {
+    return 'origem';
+  }
+}
+
+export const ACTIVE_ISLAND: IslandId = readActiveIsland();
+export const ACTIVE_PROFILE: IslandProfile = ISLAND_PROFILES[ACTIVE_ISLAND];
+
+export function otherIsland(id: IslandId): IslandId {
+  return id === 'origem' ? 'vila' : 'origem';
+}
+
+/** Posição no mapa global a partir da posição local da ilha. */
+export function globalPosition(
+  id: IslandId, x: number, z: number,
+): { x: number; z: number } {
+  const center = ISLAND_PROFILES[id].center;
+  return { x: center.x + x, z: center.z + z };
+}
+
+/**
+ * Travessia: navegando embarcado, cruzar o meio do caminho entre
+ * as ilhas troca a ilha carregada. Da origem é para o norte
+ * (z local ≤ −250); da vila, de volta para o sul (z local ≥ +250).
+ * Fora do rumo da outra ilha não há travessia — o mar aberto tem
+ * corrente de volta, como sempre teve.
+ */
+export function crossingDestination(
+  id: IslandId, x: number, z: number,
+): IslandId | null {
+  void x;
+  if (id === 'origem' && z <= -CROSSING_Z) return 'vila';
+  if (id === 'vila' && z >= CROSSING_Z) return 'origem';
+  return null;
+}
+
+/**
+ * Ponto de chegada na ilha de destino: do lado de quem vem, já
+ * além do meio do caminho (sem disparar a volta na hora) e a
+ * perder de vista da costa — a ilha nova emerge da névoa conforme
+ * o barco avança. O x da travessia é preservado com folga.
+ */
+export function arrivalPoint(
+  destination: IslandId, crossingX: number,
+): { x: number; z: number; rot: number } {
+  const x = Math.max(-60, Math.min(60, crossingX));
+  return destination === 'vila'
+    // Chega ao sul da vila, rumo ao porto (norte, −Z).
+    ? { x, z: CROSSING_Z - 8, rot: Math.PI }
+    // Volta ao norte da origem, rumo à ilha (sul, +Z).
+    : { x, z: -CROSSING_Z + 8, rot: 0 };
+}
+
+/** Campos do save que viajam com o jogador entre as ilhas. */
+export const SHARED_SAVE_FIELDS = [
+  'inventory', 'crafted', 'looseParts', 'discoveries', 'equippedId',
+  'shellEquipped', 'bookTaken', 'pagesTaken', 'bookPage',
+  'skewerMeat', 'gameHours', 'day', 'season', 'dayInSeason',
+  'graphics', 'notebook', 'projects', 'completedSelections',
+  'craftMode', 'craftTarget', 'voyage',
+] as const;
+
+/** Campos do save que são alteração da ilha e ficam nela. */
+export const ISLAND_SAVE_FIELDS = [
+  'layoutVersion', 'collected', 'sources', 'wreck', 'wreckComponents',
+  'cabinComponents', 'cabinCollapse', 'displaced', 'placed',
+  'trees', 'rocks', 'layer4', 'layer5',
+] as const;
+
+/**
+ * Separa o save inteiro em jogador (viaja) × ilha (fica). O barco
+ * embarcado é retirado das estruturas da ilha de partida por quem
+ * chama (ele viaja com o jogador e nasce na chegada).
+ */
+export function partitionSave(
+  data: Record<string, unknown>,
+): { shared: Record<string, unknown>; island: Record<string, unknown> } {
+  const shared: Record<string, unknown> = {};
+  const island: Record<string, unknown> = {};
+  for (const field of SHARED_SAVE_FIELDS) {
+    if (field in data) shared[field] = data[field];
+  }
+  for (const field of ISLAND_SAVE_FIELDS) {
+    if (field in data) island[field] = data[field];
+  }
+  return { shared, island };
+}
+
+/** Junta jogador + ilha de volta no save inteiro que o jogo lê. */
+export function mergeSave(
+  shared: Record<string, unknown> | null,
+  island: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!shared && !island) return null;
+  return { ...(shared ?? {}), ...(island ?? {}) };
+}
+
+/** Vila (v14): base habitada para futuras melhorias. */
+export const VILLAGE_CENTER = { x: 0, z: 34 } as const;
+export const VILLAGE_PORT = {
+  x: 0, z: 88, deckY: 0.78, halfWidth: 2.6, landZ: 62, seaZ: 99,
+} as const;
+export interface VillageHouse {
+  x: number; z: number; rot: number; scale: number; palette: number;
+}
+export const VILLAGE_HOUSES: VillageHouse[] = [
+  { x: -16, z: 22, rot: 0.55, scale: 1.05, palette: 0 },
+  { x: -23, z: 37, rot: 1.25, scale: 0.95, palette: 1 },
+  { x: -15, z: 51, rot: 0.2, scale: 1.12, palette: 2 },
+  { x: 16, z: 20, rot: -0.55, scale: 1.0, palette: 3 },
+  { x: 24, z: 36, rot: -1.15, scale: 1.08, palette: 1 },
+  { x: 15, z: 51, rot: -0.2, scale: 0.92, palette: 0 },
+  { x: -7, z: 11, rot: 0.12, scale: 0.9, palette: 3 },
+  { x: 8, z: 10, rot: -0.14, scale: 1.02, palette: 2 },
+  { x: -29, z: 17, rot: 0.9, scale: 0.88, palette: 2 },
+  { x: 29, z: 17, rot: -0.9, scale: 0.94, palette: 0 },
+];
+
+/** Ponto dentro de casa/porto/caminho principal da vila? */
+export function insideVillageBuiltArea(x: number, z: number): boolean {
+  if (Math.abs(x - VILLAGE_PORT.x) < 4.2
+    && z > VILLAGE_PORT.landZ - 4 && z < VILLAGE_PORT.seaZ + 2) return true;
+  if (Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z) < 7) return true;
+  return VILLAGE_HOUSES.some((house) => Math.hypot(x - house.x, z - house.z)
+    < 5.2 * house.scale);
+}

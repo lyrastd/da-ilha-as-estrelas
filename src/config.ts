@@ -3,8 +3,12 @@
  * A seed fixa garante a mesma ilha em toda execução (determinística).
  * Camadas futuras leem daqui em vez de espalhar números pelo código.
  */
+import { ACTIVE_PROFILE } from './world';
+
 export const CONFIG = {
-  seed: 20261223,
+  // Seed da ilha carregada (v14): origem mantém a seed validada;
+  // a vila tem seed própria, forma e conteúdo próprios.
+  seed: ACTIVE_PROFILE.seed,
   island: {
     /**
      * Camada 5 · v6: volta ao raio original validado
@@ -18,14 +22,14 @@ export const CONFIG = {
     terrainSize: 270,
     /** Resolução da malha (segmentos por lado; passo ~1,69 m). */
     terrainSegments: 160,
-    trees: 152,
-    rocks: 83,
+    trees: ACTIVE_PROFILE.trees,
+    rocks: ACTIVE_PROFILE.rocks,
     /** Tufos de grama instanciados, em streaming por raio. */
-    grassTufts: 740,
+    grassTufts: ACTIVE_PROFILE.grassTufts,
     /** Mato baixo rasteiro instanciado, em streaming por raio. */
-    groundCover: 846,
+    groundCover: ACTIVE_PROFILE.groundCover,
     /** Flores decorativas não coletáveis (caule + cabeça, instanciadas). */
-    decorativeFlowers: 120,
+    decorativeFlowers: ACTIVE_PROFILE.decorativeFlowers,
   },
   player: {
     eyeHeight: 1.7,
@@ -46,13 +50,14 @@ export const CONFIG = {
     /** Limite absoluto no mar (a corrente impede chegar seco aqui). */
     seaLimitRadius: 161,
     /** Nasce na praia sul, olhando para o centro da ilha (-Z). */
-    spawn: { x: 4, z: 68 },
+    spawn: { ...ACTIVE_PROFILE.spawn },
   },
   resources: {
     /** Quantidade por tipo espalhada pela ilha. */
-    counts: {
-      galho: 19, pedra: 18, fibra: 20, fruta: 16, concha: 17,
-      fruta_dourada: 8, erva: 12, bambu: 6, flor: 9, galho_seco: 14,
+    counts: ACTIVE_PROFILE.resourceCounts as {
+      galho: number; pedra: number; fibra: number; fruta: number;
+      concha: number; fruta_dourada: number; erva: number;
+      bambu: number; flor: number; galho_seco: number;
     },
     /** Alcance da coleta (m). Diminuído de 3,4 para 2,7 (mira precisa). */
     interactRadius: 2.7,

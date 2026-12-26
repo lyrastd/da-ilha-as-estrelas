@@ -271,7 +271,8 @@ export function graphicsPreset(
  */
 export function loadGraphicsSettings(smallScreen: boolean): GraphicsSettings {
   try {
-    const raw = window.localStorage.getItem('da-ilha-as-estrelas-camada3-v1')
+    const raw = window.localStorage.getItem('da-ilha-as-estrelas-jogador-v14')
+      ?? window.localStorage.getItem('da-ilha-as-estrelas-camada3-v1')
       ?? window.localStorage.getItem('da-ilha-as-estrelas-camada2-v1');
     if (!raw) return defaultGraphicsSettings(smallScreen);
     const data = JSON.parse(raw) as { graphics?: unknown };

@@ -19,7 +19,7 @@ import * as THREE from 'three';
  */
 
 export type BillboardKind =
-  | 'nuvem' | 'arvore' | 'pedra' | 'cabana' | 'naufragio'
+  | 'nuvem' | 'arvore' | 'pinheiro' | 'palmeira' | 'pedra' | 'cabana' | 'naufragio'
   | 'caverna' | 'abrigo' | 'mesa' | 'fogueira' | 'patio';
 
 const textureCache = new Map<BillboardKind, THREE.CanvasTexture>();
@@ -128,6 +128,44 @@ export function billboardTexture(kind: BillboardKind): THREE.CanvasTexture {
           [s * 0.62, s * 0.4], [s * 0.86, s * 0.34], [s * 0.8, s * 0.56],
           [s * 0.62, s * 0.68],
         ], '#456f34');
+      });
+    case 'pinheiro':
+      return canvasTexture(kind, (ctx, s) => {
+        // Pinheiro da vila (v14): tronco alto e camadas cônicas.
+        polygon(ctx, [
+          [s * 0.47, s * 0.99], [s * 0.53, s * 0.99],
+          [s * 0.515, s * 0.62], [s * 0.485, s * 0.62],
+        ], '#5d3f24');
+        for (const [top, bottom, half, color] of [
+          [0.02, 0.34, 0.17, '#2e5c3a'], [0.2, 0.56, 0.27, '#356845'],
+          [0.4, 0.78, 0.38, '#2a5434'],
+        ] as const) {
+          polygon(ctx, [
+            [s * 0.5, s * top], [s * (0.5 + half), s * bottom],
+            [s * (0.5 - half), s * bottom],
+          ], color);
+        }
+      });
+    case 'palmeira':
+      return canvasTexture(kind, (ctx, s) => {
+        // Palmeira da vila (v14): tronco fino e folhas em leque.
+        polygon(ctx, [
+          [s * 0.475, s * 0.99], [s * 0.525, s * 0.99],
+          [s * 0.515, s * 0.3], [s * 0.485, s * 0.3],
+        ], '#7a5a34');
+        for (const [dx, dy] of [
+          [-0.42, 0.1], [-0.3, -0.02], [-0.12, -0.08], [0.12, -0.08],
+          [0.3, -0.02], [0.42, 0.1], [-0.36, 0.24], [0.36, 0.24],
+        ] as const) {
+          polygon(ctx, [
+            [s * 0.5, s * 0.3], [s * (0.5 + dx), s * (0.3 + dy)],
+            [s * (0.5 + dx * 0.72), s * (0.34 + dy)],
+          ], '#4d8a3d');
+        }
+        polygon(ctx, [
+          [s * 0.44, s * 0.3], [s * 0.56, s * 0.3],
+          [s * 0.53, s * 0.4], [s * 0.47, s * 0.4],
+        ], '#6e5136');
       });
     case 'pedra':
       return canvasTexture(kind, (ctx, s) => {

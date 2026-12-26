@@ -1,4 +1,5 @@
 import { CONFIG } from './config';
+import { ACTIVE_PROFILE, type CoastControl } from './world';
 import { clamp, fbm, lerp, smoothstep } from './noise';
 import { cachedGrid } from './spatial';
 
@@ -29,29 +30,9 @@ import { cachedGrid } from './spatial';
  * rejeição suave, então a contagem total não muda — só redistribui.
  */
 
-interface CoastControl {
-  /** Ângulo em graus (atan2(z,x)). */
-  angle: number;
-  /** Raio da linha d'água nessa direção (m). */
-  radius: number;
-  /** 1 = praia de areia larga; 0 = costa rochosa sem areia. */
-  sandiness: number;
-}
-
-const COAST_CONTROLS: CoastControl[] = [
-  { angle: -180, radius: 62, sandiness: 0.75 }, // enseada oeste
-  { angle: -150, radius: 82, sandiness: 0.25 }, // lóbulo noroeste
-  { angle: -120, radius: 86, sandiness: 0.45 },
-  { angle: -90, radius: 78, sandiness: 0.8 }, // praia do norte
-  { angle: -60, radius: 90, sandiness: 0.05 }, // ponta nordeste rochosa
-  { angle: -30, radius: 84, sandiness: 0.15 },
-  { angle: 0, radius: 72, sandiness: 0.55 }, // leste misto
-  { angle: 30, radius: 66, sandiness: 0.95 }, // baía sudeste
-  { angle: 60, radius: 76, sandiness: 1 },
-  { angle: 90, radius: 74, sandiness: 1 }, // praia larga do spawn
-  { angle: 120, radius: 82, sandiness: 0.35 },
-  { angle: 150, radius: 76, sandiness: 0.1 }, // sudoeste rochoso
-];
+// Costa da ilha carregada (v14): origem e vila têm curvas
+// próprias, mesmo tamanho — só uma existe por vez.
+const COAST_CONTROLS: CoastControl[] = ACTIVE_PROFILE.coast;
 
 /** Interpola um campo dos controles da costa (Catmull-Rom periódico). */
 function coastField(angle: number, field: 'radius' | 'sandiness'): number {

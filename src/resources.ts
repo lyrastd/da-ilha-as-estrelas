@@ -79,6 +79,12 @@ import {
   normalizeCampfire, portableFuelSeconds, smotherCampfire, totalFuelSeconds,
   type Campfire, type CampfireKind,
 } from './campfire';
+import {
+  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ISLAND_PROFILES, ISLAND_SAVE_KEYS,
+  LEGACY_SAVE_KEYS, SHARED_SAVE_KEY, VILLAGE_PORT, arrivalPoint,
+  crossingDestination, globalPosition, insideVillageBuiltArea,
+  mergeSave, partitionSave, type IslandId,
+} from './world';
 
 /**
  * Camada 2: coleta de recursos + inventário base.
@@ -128,8 +134,8 @@ const META: Record<ResourceType, { label: string; plural: string }> = {
   galho_seco: { label: 'Galho seco', plural: 'Galhos secos' },
 };
 
-const SAVE_KEY = 'da-ilha-as-estrelas-camada3-v1';
-const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
+const SAVE_KEY = LEGACY_SAVE_KEYS[0];
+const OLD_SAVE_KEY = LEGACY_SAVE_KEYS[1];
 /**
  * Versão do layout do mundo (posições de árvores/pedras/fontes).
  * 2 = regiões de densidade (orla limpa, mata densa, clareiras).
@@ -319,6 +325,19 @@ interface SaveData {
   completedSelections?: Record<string, ConstructionSelection>;
   craftMode?: 'inventar' | 'alvo';
   craftTarget?: string | null;
+  /** Travessia em curso (v14): barco e carga que viajam. */
+  voyage?: VoyageState | null;
+}
+
+/** Barco/carga em travessia entre ilhas (save do jogador). */
+export interface VoyageState {
+  destination: IslandId;
+  x: number;
+  z: number;
+  rot: number;
+  boat: PlacedStructure;
+  cargoLog: PhysicalLog | null;
+  heldLog: PhysicalLog | null;
 }
 
 const dummy = new THREE.Object3D();
@@ -695,6 +714,15 @@ export class ResourceSystem {
   private fishingLine: THREE.Line | null = null;
   /** Barco embarcado agora + pontes com o jogador (main liga). */
   private boatAboard: PlacedStructure | null = null;
+  /** Travessia v14: fade de mar aberto antes de trocar a ilha. */
+  private crossing: { destination: IslandId; t: number } | null = null;
+  private voyage: VoyageState | null = null;
+  /** Chegada de travessia: main posiciona o jogador embarcado. */
+  arrival: { x: number; z: number; rot: number; island: IslandId } | null = null;
+  private dockedAtPort = false;
+  private openSeaSoundT = 0;
+  private currentWarnT = 0;
+  private mapDrawT = 0;
   private rowSoundT = 0;
   private hullSoundT = 0;
   onBoatMode: ((aboard: boolean) => void) | null = null;
@@ -1028,6 +1056,18 @@ export class ResourceSystem {
     this.buildHud();
     this.bindInput();
     this.updateObjective();
+    if (this.arrival) {
+      // Terra à vista: som e aviso no evento real da chegada;
+      // grava já sem a travessia para não duplicar o barco.
+      sounds.landSighted({ x: this.arrival.x, z: this.arrival.z });
+      this.showTextPopup(
+        this.arrival.island === 'vila'
+          ? 'Terra à vista — a vila e seu porto ao norte'
+          : 'Terra à vista — de volta à ilha do naufrágio',
+        this.boatAboard?.kind,
+      );
+      this.save();
+    }
   }
 
   private wireExploration(): void {
@@ -1101,6 +1141,16 @@ export class ResourceSystem {
       this.openBook(spot);
       this.save();
     };
+    this.exploration.onVillageSign = () => {
+      sounds.villageBell(this.lastPlayerPos);
+      this.showTextPopup(
+        'Porto da vila — navegando para o sul, volta-se à ilha do naufrágio',
+      );
+    };
+    this.exploration.onVillageHouse = () => {
+      sounds.villageDoor(this.lastPlayerPos);
+      this.showTextPopup('Casa da vila — moradia pronta para quem chegar');
+    };
   }
 
   /** Liga a malha do terreno (buracos deformam a malha). */
@@ -1118,6 +1168,11 @@ export class ResourceSystem {
    * distâncias que são deste sistema (fontes e bichos). O resto
    * (resolução, sombra, névoa, céu) quem aplica é o main.
    */
+  /** Jogador embarcado agora (chegada de travessia, v14). */
+  get isAboardBoat(): boolean {
+    return this.boatAboard !== null;
+  }
+
   /** Grava agora (sair para o menu inicial não perde progresso). */
   saveNow(): void {
     this.save();
@@ -1198,6 +1253,8 @@ export class ResourceSystem {
     if (wreck !== null) candidates.push(wreck);
     const cabin = this.exploration.cabinPlatformHeightAt(x, z, feetY);
     if (cabin !== null) candidates.push(cabin);
+    const village = this.exploration.villagePlatformHeightAt(x, z, feetY);
+    if (village !== null) candidates.push(village);
     // Pular sobre pedras: média/grande é plataforma conforme a
     // altura atual (encolhe com a coleta). Só apoia quem já está
     // perto do topo (pousando ou subindo degrau baixo) — andar
@@ -2122,6 +2179,7 @@ export class ResourceSystem {
           z = out.z;
         }
         const h = terrainHeight(x, z);
+        if (ACTIVE_ISLAND === 'vila' && insideVillageBuiltArea(x, z)) continue;
         if (!accept(type, x, z, h, terrainSlope(x, z))
           || !farEnough(type, x, z)) continue;
         // Arbusto/fonte não sobrepõe tronco (observação do Thiago).
@@ -2481,9 +2539,32 @@ export class ResourceSystem {
     try {
       // Save da Camada 3; se não houver, migra o da Camada 2 sem
       // apagar o inventário do jogador.
-      const raw = window.localStorage.getItem(SAVE_KEY) ?? window.localStorage.getItem(OLD_SAVE_KEY);
-      if (!raw) return;
-      const data = JSON.parse(raw) as Partial<SaveData>;
+      // v14: save dividido — jogador (viaja) + ilha ativa (fica).
+      // Save antigo inteiro migra como jogador + ilha de origem.
+      const sharedRaw = window.localStorage.getItem(SHARED_SAVE_KEY);
+      const islandRaw = window.localStorage.getItem(ISLAND_SAVE_KEYS[ACTIVE_ISLAND]);
+      let merged: Record<string, unknown> | null = null;
+      if (sharedRaw || islandRaw) {
+        merged = mergeSave(
+          sharedRaw ? JSON.parse(sharedRaw) as Record<string, unknown> : null,
+          islandRaw ? JSON.parse(islandRaw) as Record<string, unknown> : null,
+        );
+      } else {
+        const raw = window.localStorage.getItem(SAVE_KEY)
+          ?? window.localStorage.getItem(OLD_SAVE_KEY);
+        if (raw) {
+          const legacy = JSON.parse(raw) as Record<string, unknown>;
+          if (ACTIVE_ISLAND === 'origem') {
+            merged = legacy;
+          } else {
+            // Ativa é a vila mas só há save antigo: jogador viaja,
+            // vila nasce nova; origem antiga fica no legado.
+            merged = partitionSave(legacy).shared;
+          }
+        }
+      }
+      if (!merged) return;
+      const data = merged as Partial<SaveData>;
       // Layout do mundo mudou (regiões de densidade): estado de
       // esgotamento por índice/id não corresponde mais às posições
       // novas — descarta só isso, preservando o resto do save.
@@ -2850,6 +2931,40 @@ export class ResourceSystem {
       this.craftMode = data.craftMode === 'alvo' ? 'alvo' : 'inventar';
       this.craftTarget = typeof data.craftTarget === 'string'
         ? data.craftTarget : null;
+      // Chegada de travessia (v14): barco, carga e tronco segurado
+      // nascem na ilha de destino, jogador já embarcado rumo a ela.
+      if (data.voyage && data.voyage.destination === ACTIVE_ISLAND
+        && data.voyage.boat && BOAT_KINDS.includes(data.voyage.boat.kind)) {
+        const voyage = data.voyage;
+        const boat: PlacedStructure = {
+          ...voyage.boat,
+          x: voyage.x,
+          y: -0.04,
+          z: voyage.z,
+          rot: voyage.rot,
+          boat: {
+            speed: Math.min(2.2, Math.abs(voyage.boat.boat?.speed ?? 0)),
+            grounded: false,
+            cargoLogId: voyage.cargoLog?.id ?? null,
+            fuel: voyage.boat.boat?.fuel,
+          },
+        };
+        this.placed.push(boat);
+        this.boatAboard = boat;
+        this.arrival = {
+          x: voyage.x, z: voyage.z, rot: voyage.rot, island: ACTIVE_ISLAND,
+        };
+        const addLog = (log: PhysicalLog | null): void => {
+          if (!log || typeof log.id !== 'string') return;
+          this.logs = this.logs.filter((l) => l.id !== log.id);
+          this.logs.push({ ...log });
+        };
+        addLog(voyage.cargoLog);
+        addLog(voyage.heldLog);
+        if (voyage.heldLog) this.heldLogId = voyage.heldLog.id;
+        this.voyage = null;
+        this.discoveries.add(ACTIVE_ISLAND === 'vila' ? 'vila' : 'retorno');
+      }
     } catch {
       // localStorage indisponível (arquivo local restrito): joga sem salvar.
     }
@@ -2927,6 +3042,7 @@ export class ResourceSystem {
         completedSelections: this.completedSelections,
         craftMode: this.craftMode,
         craftTarget: this.craftTarget,
+        voyage: this.voyage,
         layer5: {
           seeded: this.logsSeeded,
           logs: this.logs.map((l) => ({ ...l })),
@@ -2935,7 +3051,12 @@ export class ResourceSystem {
           nextId: this.logNextId,
         },
       };
-      window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+      const parts = partitionSave(data as unknown as Record<string, unknown>);
+      window.localStorage.setItem(SHARED_SAVE_KEY, JSON.stringify(parts.shared));
+      window.localStorage.setItem(
+        ISLAND_SAVE_KEYS[ACTIVE_ISLAND], JSON.stringify(parts.island),
+      );
+      window.localStorage.setItem(ACTIVE_ISLAND_KEY, ACTIVE_ISLAND);
     } catch {
       // Sem persistência neste contexto; o jogo segue normalmente.
     }
@@ -3892,7 +4013,9 @@ export class ResourceSystem {
     if (!this.objectiveEl) return;
     const total = ITEM_IDS.reduce((sum, id) => sum + this.total(id), 0);
     let text: string;
-    if (this.discoveries.size === 0) {
+    if (ACTIVE_ISLAND === 'vila') {
+      text = 'Vila: casas, praça e porto — atracar no píer e explorar a ilha';
+    } else if (this.discoveries.size === 0) {
       text = total >= 3
         ? 'Experimente construir com os itens na mochila (M)'
         : 'Colete recursos para sobreviver';
@@ -4145,6 +4268,10 @@ export class ResourceSystem {
     try {
       window.localStorage.removeItem(SAVE_KEY);
       window.localStorage.removeItem(OLD_SAVE_KEY);
+      window.localStorage.removeItem(SHARED_SAVE_KEY);
+      window.localStorage.removeItem(ISLAND_SAVE_KEYS.origem);
+      window.localStorage.removeItem(ISLAND_SAVE_KEYS.vila);
+      window.localStorage.setItem(ACTIVE_ISLAND_KEY, 'origem');
     } catch {
       // ignore
     }
@@ -5486,6 +5613,30 @@ export class ResourceSystem {
   }
 
   /** Bancada v13: progresso, prensa, caderno, projetos e veículos. */
+  /**
+   * Bancada da travessia (v14): barco embarcado a 12 m do meio do
+   * caminho, rumo à outra ilha — segurar W cruza e troca a ilha.
+   */
+  benchVoyage(): Record<string, unknown> {
+    const toVillage = ACTIVE_ISLAND === 'origem';
+    const boat: PlacedStructure = {
+      kind: 'barco',
+      x: 0, y: -0.04, z: toVillage ? -238 : 238,
+      rot: toVillage ? Math.PI : 0,
+      boat: { speed: 3.4, grounded: false, cargoLogId: null },
+    };
+    this.placed.push(boat);
+    this.boatAboard = boat;
+    this.onBoatMode?.(true);
+    this.inventory.pedra = Math.max(this.inventory.pedra, 7);
+    this.rebuildPlaced();
+    this.save();
+    return {
+      island: ACTIVE_ISLAND, x: boat.x, z: boat.z, rot: boat.rot,
+      pedra: this.inventory.pedra,
+    };
+  }
+
   benchLote(): Record<string, unknown> {
     const mk = (kind: ToolKind, parts: CraftedItem['parts']): CraftedItem => {
       const tool: CraftedItem = {
@@ -6262,13 +6413,18 @@ export class ResourceSystem {
     const left = this.groundHeightAt(pl.x + sideX * 2.2, pl.z + sideZ * 2.2);
     const right = this.groundHeightAt(pl.x - sideX * 2.2, pl.z - sideZ * 2.2);
     const sign = left >= right ? 1 : -1;
-    const x = pl.x + sideX * 2.2 * sign;
-    const z = pl.z + sideZ * 2.2 * sign;
-    playerPos.set(
-      x,
-      Math.max(this.groundHeightAt(x, z), -0.6) + CONFIG.player.eyeHeight,
-      z,
-    );
+    let x = pl.x + sideX * 2.2 * sign;
+    let z = pl.z + sideZ * 2.2 * sign;
+    let feetY = Math.max(this.groundHeightAt(x, z), -0.6);
+    // Atracado no porto da vila, desembarca no convés do píer.
+    if (ACTIVE_ISLAND === 'vila'
+      && Math.abs(pl.x - VILLAGE_PORT.x) <= VILLAGE_PORT.halfWidth + 3
+      && pl.z > 72 && pl.z < VILLAGE_PORT.seaZ + 3) {
+      x = VILLAGE_PORT.x;
+      z = Math.max(74, Math.min(VILLAGE_PORT.seaZ - 1, pl.z));
+      feetY = VILLAGE_PORT.deckY + 0.1;
+    }
+    playerPos.set(x, feetY + CONFIG.player.eyeHeight, z);
     const cargo = pl.boat.cargoLogId
       ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
     if (cargo) {
@@ -6285,6 +6441,119 @@ export class ResourceSystem {
     this.refreshHand();
     this.refreshPrompt();
     this.save();
+  }
+
+  /**
+   * Travessia entre ilhas (v14): cruzou o meio do caminho
+   * embarcado, a ilha atual sai de cena — fade de mar aberto,
+   * salva jogador × ilha separados, o barco (com carga e tronco
+   * segurado) viaja no save do jogador e a página recarrega só
+   * com a ilha de destino. Nunca duas ilhas carregadas.
+   */
+  private startCrossing(destination: IslandId, boat: PlacedStructure): void {
+    if (this.crossing || !boat.boat) return;
+    this.crossing = { destination, t: 0 };
+    sounds.openSea(boat);
+    this.showTextPopup('Mar aberto — a ilha ficou para trás', boat.kind);
+    const fade = document.getElementById('voyage-fade');
+    if (fade) fade.classList.add('on');
+    window.setTimeout(() => {
+      const arrival = arrivalPoint(destination, boat.x);
+      const cargoLog = boat.boat?.cargoLogId
+        ? this.logs.find((l) => l.id === boat.boat!.cargoLogId) ?? null
+        : null;
+      const heldLog = this.heldLog();
+      // Barco e troncos que viajam saem da ilha de partida.
+      this.placed = this.placed.filter((pl) => pl !== boat);
+      const traveling = new Set(
+        [cargoLog?.id, heldLog?.id].filter(Boolean) as string[],
+      );
+      this.logs = this.logs.filter((l) => !traveling.has(l.id));
+      if (heldLog) this.heldLogId = null;
+      this.voyage = {
+        destination,
+        x: arrival.x,
+        z: arrival.z,
+        rot: arrival.rot,
+        boat: { ...boat, boat: { ...boat.boat! } },
+        cargoLog: cargoLog ? { ...cargoLog, state: 'barco' } : null,
+        heldLog: heldLog ? { ...heldLog } : null,
+      };
+      this.save();
+      try {
+        window.localStorage.setItem(ACTIVE_ISLAND_KEY, destination);
+        window.sessionStorage.setItem('ilha-iniciar-direto', '1');
+      } catch {
+        // Sem storage a travessia não persiste; recarrega mesmo assim.
+      }
+      window.location.reload();
+    }, 1400);
+  }
+
+  /** Mapa HUD provisório de testes (v14): duas ilhas + jogador. */
+  private drawTestMap(playerPos: THREE.Vector3): void {
+    const canvas = document.getElementById('test-map') as HTMLCanvasElement | null;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    // Mundo global: x −130..130, z −630..130 (vila ao norte).
+    const px = (x: number): number => ((x + 130) / 260) * w;
+    const pz = (z: number): number => ((z + 630) / 760) * h;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(18,52,74,0.88)';
+    ctx.fillRect(0, 0, w, h);
+    // Rota entre as ilhas.
+    ctx.strokeStyle = 'rgba(255,217,122,0.55)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(px(0), pz(-80));
+    ctx.lineTo(px(0), pz(-420));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    for (const id of ['origem', 'vila'] as IslandId[]) {
+      const profile = ISLAND_PROFILES[id];
+      ctx.beginPath();
+      profile.coast.forEach((control, i) => {
+        const angle = (control.angle * Math.PI) / 180;
+        const x = profile.center.x + Math.cos(angle) * control.radius;
+        const z = profile.center.z + Math.sin(angle) * control.radius;
+        if (i === 0) ctx.moveTo(px(x), pz(z));
+        else ctx.lineTo(px(x), pz(z));
+      });
+      ctx.closePath();
+      ctx.fillStyle = id === ACTIVE_ISLAND ? '#7fae56' : '#5d7d4a';
+      ctx.fill();
+      ctx.strokeStyle = '#e8dcc2';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#fff7e0';
+      ctx.font = 'bold 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        id === 'vila' ? 'VILA' : 'ORIGEM',
+        px(profile.center.x), pz(profile.center.z) + 3,
+      );
+      if (id === 'vila') {
+        ctx.fillStyle = '#ffd97a';
+        ctx.fillRect(px(-4), pz(profile.center.z + 99) - 2, 8, 3);
+        ctx.font = '9px system-ui, sans-serif';
+        ctx.fillText('porto', px(0), pz(profile.center.z + 112));
+      }
+    }
+    const global = globalPosition(ACTIVE_ISLAND, playerPos.x, playerPos.z);
+    ctx.beginPath();
+    ctx.arc(px(global.x), pz(global.z), 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffd97a';
+    ctx.fill();
+    ctx.strokeStyle = '#24303a';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,247,224,0.9)';
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('N ↑', 5, 12);
+    ctx.fillText('mapa de teste', 5, h - 6);
   }
 
   private updateBoat(dt: number, playerPos: THREE.Vector3): void {
@@ -6399,6 +6668,55 @@ export class ResourceSystem {
     }
     pl.x += fx * boat.speed * dt;
     pl.z += fz * boat.speed * dt;
+    // Travessia (v14): cruzar o meio do caminho troca a ilha.
+    const destination = crossingDestination(ACTIVE_ISLAND, pl.x, pl.z);
+    if (destination && Math.abs(pl.x) <= 75) {
+      this.startCrossing(destination, pl);
+    }
+    // Fora da rota, a corrente do mar aberto segura o barco:
+    // navegar a perder de vista só entre as duas ilhas.
+    const fromCenter = Math.hypot(pl.x, pl.z);
+    if (fromCenter > 305) {
+      const back = 305 / fromCenter;
+      pl.x *= back;
+      pl.z *= back;
+      boat.speed *= 0.4;
+      this.currentWarnT -= dt;
+      if (this.currentWarnT <= 0) {
+        this.currentWarnT = 6;
+        sounds.openSea(pl);
+        this.showTextPopup(
+          ACTIVE_ISLAND === 'origem'
+            ? 'A corrente segura o barco — a outra ilha fica ao norte'
+            : 'A corrente segura o barco — a ilha de origem fica ao sul',
+          pl.kind,
+        );
+      }
+    }
+    // Porto da vila: casco encostando no píer atraca de verdade.
+    if (ACTIVE_ISLAND === 'vila') {
+      const nearPier = Math.abs(pl.x - VILLAGE_PORT.x)
+        <= VILLAGE_PORT.halfWidth + 2.1
+        && pl.z > 74 && pl.z < VILLAGE_PORT.seaZ + 3;
+      if (nearPier && !this.dockedAtPort) {
+        this.dockedAtPort = true;
+        sounds.dock(pl);
+        this.showTextPopup(
+          'Atracou no porto da vila — E desembarca no píer', pl.kind,
+        );
+        this.save();
+      } else if (!nearPier && Math.hypot(pl.x, pl.z - 88) > 22) {
+        this.dockedAtPort = false;
+      }
+      // O píer é sólido: o casco não atravessa o convés.
+      if (Math.abs(pl.x - VILLAGE_PORT.x) < VILLAGE_PORT.halfWidth + 1.15
+        && pl.z > 70 && pl.z < VILLAGE_PORT.seaZ + 1) {
+        pl.x = VILLAGE_PORT.x
+          + Math.sign(pl.x - VILLAGE_PORT.x || 1)
+          * (VILLAGE_PORT.halfWidth + 1.15);
+        boat.speed *= 0.35;
+      }
+    }
     // Sons do gesto: remada ritmada e casco deslizando.
     this.rowSoundT -= dt;
     if (pl.kind === 'barco' && forward > 0.05 && this.rowSoundT <= 0) {
@@ -8309,6 +8627,11 @@ export class ResourceSystem {
         this.lastClockText = text;
         this.clockEl.textContent = text;
       }
+    }
+    this.mapDrawT -= dt;
+    if (this.mapDrawT <= 0) {
+      this.mapDrawT = 0.25;
+      this.drawTestMap(playerPos);
     }
     // Fontes em rodízio amortizado (v4): poucos conjuntos por
     // quadro, orçamento pequeno de trocas — urgente perto

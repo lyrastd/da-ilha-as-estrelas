@@ -15,6 +15,7 @@ import {
 import {
   SEABED_MAX_DEPTH, seabedDepth, seabedFadeRange, seabedTileVisible,
 } from './seabed';
+import { ACTIVE_ISLAND, ACTIVE_PROFILE, VILLAGE_CENTER } from './world';
 
 /**
  * A ilha: altura analítica determinística sobre a costa assimétrica
@@ -80,15 +81,26 @@ export function terrainHeight(x: number, z: number): number {
   // Ilha de 95 m (Camada 5 · v6): centros e larguras das colinas
   // acompanham a escala da costa (×0,79 da v5), altura preservada.
   let interior = 1.2 + 8.8 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
-  interior += gaussianHill(x, z, -28, -24, 5.2, 32);
-  interior += gaussianHill(x, z, 28, -12, 3.6, 25);
-  interior += gaussianHill(x, z, -6, 21, 2.3, 28);
-  interior += gaussianHill(x, z, 34, -34, 3, 17);
-  interior += gaussianHill(x, z, -42, 28, 2.5, 20);
-  interior += gaussianHill(x, z, -50, -10, 2.8, 21);
-  interior += gaussianHill(x, z, 44, 22, 2.2, 22);
-  interior += gaussianHill(x, z, 6, -50, 2.6, 24);
-  interior += gaussianHill(x, z, -18, 44, 1.9, 21);
+  if (ACTIVE_ISLAND === 'vila') {
+    // Relevo próprio da vila (v14): lóbulo alto a leste, crista
+    // ao norte e oeste baixo — mesma altura geral, outra forma.
+    interior += gaussianHill(x, z, 34, -18, 5.6, 30);
+    interior += gaussianHill(x, z, 8, -46, 4.4, 26);
+    interior += gaussianHill(x, z, -38, -28, 2.4, 24);
+    interior += gaussianHill(x, z, -24, 8, 1.7, 22);
+    interior += gaussianHill(x, z, 42, 28, 2.6, 20);
+    interior += gaussianHill(x, z, -8, -8, 2.0, 28);
+  } else {
+    interior += gaussianHill(x, z, -28, -24, 5.2, 32);
+    interior += gaussianHill(x, z, 28, -12, 3.6, 25);
+    interior += gaussianHill(x, z, -6, 21, 2.3, 28);
+    interior += gaussianHill(x, z, 34, -34, 3, 17);
+    interior += gaussianHill(x, z, -42, 28, 2.5, 20);
+    interior += gaussianHill(x, z, -50, -10, 2.8, 21);
+    interior += gaussianHill(x, z, 44, 22, 2.2, 22);
+    interior += gaussianHill(x, z, 6, -50, 2.6, 24);
+    interior += gaussianHill(x, z, -18, 44, 1.9, 21);
+  }
   interior += (fbm(x * 0.0099 + 7.3, z * 0.0099 - 2.1, CONFIG.seed) - 0.5) * 4.6;
   interior += (fbm(x * 0.03, z * 0.03, CONFIG.seed + 77, 3) - 0.5) * 0.35;
 
@@ -100,7 +112,20 @@ export function terrainHeight(x: number, z: number): number {
   const spawn = CONFIG.player.spawn;
   const spawnDist = Math.hypot(x - spawn.x, z - spawn.z);
   const spawnBlend = (1 - smoothstep(6, 17, spawnDist)) * 0.72;
-  height = lerp(height, 0.78, spawnBlend);
+  height = lerp(height, ACTIVE_ISLAND === 'vila' ? 2.05 : 0.78, spawnBlend);
+  if (ACTIVE_ISLAND === 'vila') {
+    // Terraço da vila: chão assentado para praça, casas e o
+    // caminho do porto, voltando suave ao relevo natural.
+    const villageDist = Math.hypot(
+      x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z,
+    );
+    const terrace = (1 - smoothstep(30, 46, villageDist)) * 0.86;
+    const terraceHeight = 2.35 + Math.max(0, 34 - z) * 0.012;
+    height = lerp(height, terraceHeight, terrace);
+    const pathBlend = (1 - smoothstep(3.5, 9, Math.abs(x)))
+      * smoothstep(46, 58, z) * (1 - smoothstep(76, 84, z)) * 0.8;
+    height = lerp(height, lerp(2.2, 0.55, smoothstep(56, 82, z)), pathBlend);
+  }
   return height;
 }
 
@@ -1741,8 +1766,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // Tronco alto e grosso, copa baixa: a base da copa (centro 2,75 menos
   // raio vertical ~1,63 = ~1,12) fica bem abaixo do topo do tronco (2,6),
   // então a copa encaixa no tronco em vez de flutuar acima dele.
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 2.6, 6);
-  trunkGeo.translate(0, 1.3, 0);
+  const villageTrees = ACTIVE_PROFILE.treeKind === 'pinheiro-palmeira';
+  const trunkGeo = villageTrees
+    ? new THREE.CylinderGeometry(0.12, 0.24, 3.5, 6)
+    : new THREE.CylinderGeometry(0.18, 0.3, 2.6, 6);
+  trunkGeo.translate(0, villageTrees ? 1.75 : 1.3, 0);
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
   // Troncos com cor por instância: madeiras diferentes (marrom,
   // avermelhada, clara, escura) sem instância nova.
@@ -1762,16 +1790,61 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
   });
   const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 500, impostor: true });
-  const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
-  canopyGeo.scale(1, 1.05, 1);
-  canopyGeo.translate(0, 2.75, 0);
   const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
+  // Espécies da vila (v14): pinheiro em camadas cônicas e
+  // palmeira de folhas em leque — silhueta diferente da mata da
+  // origem, nos mesmos índices de árvore (corte/toco/save iguais).
+  const isPalm = (p: Placement): boolean => villageTrees && p.tint >= 0.68;
+  const makeCanopyGeo = (kind: 'mata' | 'pinheiro' | 'palmeira'): THREE.BufferGeometry => {
+    if (kind === 'mata') {
+      const geo = new THREE.IcosahedronGeometry(1.55, 0);
+      geo.scale(1, 1.05, 1);
+      geo.translate(0, 2.75, 0);
+      return geo;
+    }
+    if (kind === 'pinheiro') {
+      const tiers: THREE.BufferGeometry[] = [];
+      for (const [radius, height, y] of [
+        [1.38, 1.8, 2.35], [1.02, 1.6, 3.25], [0.62, 1.45, 4.1],
+      ] as const) {
+        const cone = new THREE.ConeGeometry(radius, height, 8);
+        cone.translate(0, y, 0);
+        tiers.push(cone);
+      }
+      return mergeGeometries(tiers);
+    }
+    const fronds: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const frond = new THREE.ConeGeometry(0.34, 2.25, 4);
+      frond.scale(1, 1, 0.28);
+      frond.translate(0, 1.05, 0);
+      const m = new THREE.Matrix4().makeRotationFromEuler(
+        new THREE.Euler(Math.sin(angle) * 1.08, 0, -Math.cos(angle) * 1.08),
+      );
+      m.setPosition(0, 3.48, 0);
+      frond.applyMatrix4(m);
+      fronds.push(frond);
+    }
+    for (const [x, z] of [[0.18, 0.1], [-0.16, 0.14], [0.02, -0.2]] as const) {
+      const nut = new THREE.IcosahedronGeometry(0.17, 0);
+      nut.translate(x, 3.34, z);
+      fronds.push(nut);
+    }
+    return mergeGeometries(fronds);
+  };
   const canopies = chunked(
-    canopyGeo,
+    makeCanopyGeo(villageTrees ? 'pinheiro' : 'mata'),
     canopyMat,
     treeSpots,
     { name: 'copas', castShadow: true, maxDistance: 500, impostor: true },
   );
+  const palmCanopies = villageTrees ? chunked(
+    makeCanopyGeo('palmeira'),
+    canopyMat,
+    treeSpots,
+    { name: 'copas-palmeira', castShadow: true, maxDistance: 500, impostor: true },
+  ) : null;
   const composeTree = (p: Placement) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
     dummy.rotation.set(0, p.rotation, 0);
@@ -1784,7 +1857,15 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     if (p.tint < 0.9) return tmpColor.setHSL(0.045, 0.55, 0.3).clone();
     return tmpColor.setHSL(0.06, 0.35, 0.2).clone();
   });
-  fillInstances(canopies, treeSpots, composeTree, (p) => {
+  const composeCanopy = (p: Placement, palm: boolean): void => {
+    composeTree(p);
+    if (villageTrees && isPalm(p) !== palm) dummy.scale.setScalar(0.0001);
+  };
+  fillInstances(canopies, treeSpots, (p) => composeCanopy(p, false), (p) => {
+    if (villageTrees) {
+      // Pinheiro: verde fechado e frio.
+      return tmpColor.setHSL(0.36 + p.tint * 0.03, 0.5, 0.22 + p.tint * 0.08).clone();
+    }
     // Copas variadas: verde comum, verde-azulado, amarelado e
     // avermelhado de outono — maioria verde, cor sem carnaval.
     if (p.tint < 0.62) return tmpColor.setHSL(0.29 + p.tint * 0.05, 0.52, 0.3 + p.tint * 0.14).clone();
@@ -1792,6 +1873,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     if (p.tint < 0.92) return tmpColor.setHSL(0.16, 0.55, 0.36).clone();
     return tmpColor.setHSL(0.05, 0.6, 0.36).clone();
   });
+  if (palmCanopies) {
+    fillInstances(palmCanopies, treeSpots, (p) => composeCanopy(p, true), (p) =>
+      // Palmeira: verde claro e quente.
+      tmpColor.setHSL(0.27 + p.tint * 0.04, 0.58, 0.34 + p.tint * 0.08).clone());
+  }
 
   // Galhos: 3 por árvore, saindo do tronco (~1,7) inclinados para dentro
   // da copa — a ligação visual tronco→copa fica explícita de qualquer ângulo.
@@ -1810,7 +1896,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       branchEuler.set(0.72, angle, 0);
       dummy.position.set(p.x, p.y - 0.15 + 1.7 * p.scale, p.z);
       dummy.quaternion.setFromEuler(branchEuler);
-      dummy.scale.setScalar(p.scale);
+      dummy.scale.setScalar(villageTrees ? 0.0001 : p.scale);
       dummy.updateMatrix();
       branches.setMatrixAt(i * BRANCHES_PER_TREE + b, dummy.matrix);
     }
@@ -1819,20 +1905,27 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
 
   // Impostor da árvore inteira (v7): tronco+copa+galhos viram a
   // imagem dela além da faixa; derrubada some também da imagem.
+  const treeBillboardItems = (palm: boolean) => treeSpots.map((p) => ({
+    x: p.x, y: p.y - 0.15, z: p.z,
+    width: villageTrees && isPalm(p) !== palm ? 0.001 : 3.15 * p.scale,
+    height: (villageTrees ? 5.1 : 4.55) * p.scale,
+    color: tmpColor.setHSL(
+      0.29 + p.tint * 0.05, 0.28, 0.58 + p.tint * 0.1,
+    ).clone(),
+    seed: (p.tint * 7.13) % 1,
+  }));
   const treeBillboards = new BillboardInstances(
-    'arvore',
-    treeSpots.map((p) => ({
-      x: p.x, y: p.y - 0.15, z: p.z,
-      width: 3.15 * p.scale,
-      height: 4.55 * p.scale,
-      color: tmpColor.setHSL(
-        0.29 + p.tint * 0.05, 0.28, 0.58 + p.tint * 0.1,
-      ).clone(),
-      seed: (p.tint * 7.13) % 1,
-    })),
+    villageTrees ? 'pinheiro' : 'arvore',
+    treeBillboardItems(false),
     { name: 'arvores-billboard', depthWrite: true, renderOrder: 1 },
   );
   group.add(treeBillboards.group);
+  const palmBillboards = villageTrees ? new BillboardInstances(
+    'palmeira',
+    treeBillboardItems(true),
+    { name: 'palmeiras-billboard', depthWrite: true, renderOrder: 1 },
+  ) : null;
+  if (palmBillboards) group.add(palmBillboards.group);
 
   // Toco que fica quando a árvore é derrubada (Camada 3), escondido
   // até lá. Fonte permanece no ciclo: toco -> árvore de novo.
@@ -1912,7 +2005,14 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     dummy.scale.setScalar(felled ? 0.0001 : p.scale);
     dummy.updateMatrix();
     trunks.setMatrixAt(index, dummy.matrix);
+    if (villageTrees && isPalm(p)) dummy.scale.setScalar(0.0001);
+    dummy.updateMatrix();
     canopies.setMatrixAt(index, dummy.matrix);
+    if (palmCanopies) {
+      dummy.scale.setScalar(felled || !isPalm(p) ? 0.0001 : p.scale);
+      dummy.updateMatrix();
+      palmCanopies.setMatrixAt(index, dummy.matrix);
+    }
     dummy.position.set(p.x, p.y - 0.15, p.z);
     dummy.rotation.set(0, p.rotation, 0);
     dummy.scale.setScalar(felled ? p.scale : 0.0001);
@@ -1923,7 +2023,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       branchEuler.set(0.72, angle, 0);
       dummy.position.set(p.x + shake, p.y - 0.15 + 1.7 * p.scale, p.z);
       dummy.quaternion.setFromEuler(branchEuler);
-      dummy.scale.setScalar(felled ? 0.0001 : p.scale);
+      dummy.scale.setScalar(felled || villageTrees ? 0.0001 : p.scale);
       dummy.updateMatrix();
       branches.setMatrixAt(index * BRANCHES_PER_TREE + b, dummy.matrix);
     }
@@ -1938,6 +2038,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     if (felled) felledTrees.add(index);
     else felledTrees.delete(index);
     treeBillboards.setAlpha(index, felled ? 0 : 1);
+    palmBillboards?.setAlpha(index, felled ? 0 : 1);
     writeTree(index);
   };
   const shakeTree = (index: number, amount: number): void => writeTree(index, amount);
@@ -1950,7 +2051,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // areia: mesmo total de instâncias, mas a costa rochosa ganha
   // pedra grande na água/na borda, coletável pela mesma regra de
   // tamanho/ferramenta, com colisor e plataforma das demais.
-  const COASTAL_ROCKS = 264;
+  const COASTAL_ROCKS = ACTIVE_PROFILE.coastalRocks;
   const inlandRocks = scatter(
     rocks - COASTAL_ROCKS, rng, (h, s) => h > -0.4 && s < 0.85, [0.35, 1.9],
   ).filter((p) => p.scale < SPAWN_ROCK_SCALE || farFromSpawn(p));
@@ -2096,8 +2197,12 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     { name: 'pedras-billboard', depthWrite: true, renderOrder: 1 },
   );
   group.add(rockBillboards.group);
-  const billboardSets = [treeBillboards, rockBillboards];
-  const modelImpostorSets = [trunks, canopies, branches, rockMesh];
+  const billboardSets = palmBillboards
+    ? [treeBillboards, palmBillboards, rockBillboards]
+    : [treeBillboards, rockBillboards];
+  const modelImpostorSets = palmCanopies
+    ? [trunks, canopies, palmCanopies, branches, rockMesh]
+    : [trunks, canopies, branches, rockMesh];
   const setBillboardSettings = (distance: number, quality: number): void => {
     const band = Math.min(30, Math.max(12, distance * 0.3))
       * (1.18 - quality * 0.16);

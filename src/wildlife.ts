@@ -38,6 +38,7 @@ import { ITEM_META, type ItemId, type ToolKind } from './items';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 import { SimScheduler } from './simtick';
 import { sounds } from './audio';
+import { ACTIVE_ISLAND, ACTIVE_PROFILE, insideVillageBuiltArea } from './world';
 
 /**
  * Camada 4 — animais e pá no mundo.
@@ -1240,14 +1241,19 @@ export class Wildlife {
   constructor(private cb: Layer4Callbacks) {
     this.group.name = 'vida-selvagem';
     this.group.add(this.buriedGroup);
-    this.buried = buriedSpots(CONFIG.seed, terrainHeight, terrainSlope);
+    this.buried = buriedSpots(
+      CONFIG.seed, terrainHeight, terrainSlope, 9,
+      ACTIVE_ISLAND === 'vila'
+        ? (x, z) => !insideVillageBuiltArea(x, z)
+        : undefined,
+    );
     for (const species of SPECIES_LIST) {
       // População inicial já distribuída pelos habitats, com vida
       // visível perto da praia do spawn (a exclusão antiga de
       // 30 m deixava o bicho mais perto a 31 m e a mediana a
       // mais de 100 m — ilha vazia andando).
       const spots = this.initialSpots(species);
-      for (let i = 0; i < SPECIES[species].count; i++) {
+      for (let i = 0; i < (ACTIVE_PROFILE.faunaCounts[species] ?? SPECIES[species].count); i++) {
         this.animals.push(this.spawnAnimal(species, i, spots[i]));
       }
     }
@@ -2353,6 +2359,8 @@ export class Wildlife {
   // --- Animais ---------------------------------------------------------------
 
   private habitatOk(species: Species, x: number, z: number): boolean {
+    // Bicho da vila não nasce nem mora dentro de casa/porto.
+    if (ACTIVE_ISLAND === 'vila' && insideVillageBuiltArea(x, z)) return false;
     if (!habitatOk(species, terrainHeight(x, z), terrainSlope(x, z))) return false;
     const coast = coastMetrics(x, z);
     switch (species) {
@@ -2380,7 +2388,7 @@ export class Wildlife {
 
   private initialSpots(species: Species): { x: number; z: number }[] {
     return initialAnimalSpots(
-      species, SPECIES[species].count, CONFIG.seed,
+      species, ACTIVE_PROFILE.faunaCounts[species] ?? SPECIES[species].count, CONFIG.seed,
       CONFIG.player.spawn, terrainHeight, terrainSlope,
       (x, z) => this.habitatOk(species, x, z),
     );
