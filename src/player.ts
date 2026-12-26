@@ -53,6 +53,19 @@ export class Player {
     return this.mode === 'swim';
   }
 
+  /** Bancada visual: posiciona a câmera e congela a física. */
+  placeForBench(
+    x: number, y: number, z: number, yaw: number, pitch: number,
+  ): void {
+    this.position.set(x, y, z);
+    this.yaw = yaw;
+    this.pitch = pitch;
+    this.velocityY = 0;
+    this.swimVelocityY = 0;
+    this.submersion = smoothstep(0.08, -0.3, y);
+    this.applyCamera();
+  }
+
   /** Menu aberto: solta teclas/joystick para não andar sozinho. */
   clearInput(): void {
     this.keys.clear();

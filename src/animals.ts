@@ -514,8 +514,10 @@ export function habitatOk(
     case 'porco': return height > 1.7 && height < 16.5 && slope < 0.58;
     // Peixe só em água com profundidade mínima de verdade: fundo
     // a pelo menos 0,85 m abaixo da superfície, nunca sobre
-    // areia/terra nem na lâmina da margem.
-    case 'peixe': return height < -0.85 && height > -3.0;
+    // areia/terra nem na lâmina da margem. Com o leito descendo
+    // gradual (v8), o cardume acompanha até água mais funda,
+    // sem ir para o fundo escuro onde ninguém o lê.
+    case 'peixe': return height < -0.85 && height > -7.0;
     case 'lagarto': return height > 0.15 && height < 16.5 && slope < 0.78;
     case 'cabra': return height > 1.8 && height < 16.8 && slope < 0.72;
     case 'garca': return height > -0.35 && height < 2.4 && slope < 0.48;

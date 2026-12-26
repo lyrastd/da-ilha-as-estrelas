@@ -3,8 +3,8 @@ import { CONFIG } from './config';
 import { explorationSpots } from './exploration';
 import { iconSvg } from './icons';
 import {
-  buildTerrain, buildVegetation, setTerrainWetness, terrainHeight,
-  updateTerrainLod,
+  buildTerrain, buildVegetation, setSeabedView, setTerrainWetness,
+  terrainHeight, updateTerrainLod,
 } from './island';
 import { buildSky } from './sky';
 import { skyPalette, sunState } from './daynight';
@@ -262,6 +262,7 @@ let shadowHour = -Infinity;
 let shadowAt = -Infinity;
 let grassRange = 0;
 let terrainLodLow = 0;
+let benchViewFrozen = false;
 
 function animate(): void {
   requestAnimationFrame(animate);
@@ -288,7 +289,7 @@ function animate(): void {
     sky.setBillboardQuality(effectiveGraphics.billboardQuality);
     resources.setGraphicsSettings(graphics, false, effectiveGraphics);
   }
-  if (!graphicsMenu.isOpen) player.update(dt);
+  if (!graphicsMenu.isOpen && !benchViewFrozen) player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
   const streamChanges = vegetation.updateCulling(camera.position);
   // Portal suave (v16): dentro da cabana/caverna, grama e mato
@@ -319,8 +320,15 @@ function animate(): void {
       );
     }
     climate = nextClimate;
-    // LOD do terreno na mesma fatia de 4 Hz do clima (v5).
-    terrainLodLow = updateTerrainLod(terrain, camera.position);
+    // LOD do terreno e leito por proximidade na mesma fatia de
+    // 4 Hz do clima (v5/v8): nadando na superfície já conta como
+    // dentro d'água para o fundo ao redor entrar.
+    const seabedAmount = Math.max(
+      player.submersion, player.swimming ? 0.35 : 0,
+    );
+    terrainLodLow = updateTerrainLod(
+      terrain, camera.position, seabedAmount,
+    );
     resources.setWeather(climate);
     sky.setWeather(climate);
     sounds.weather(climate.rain, climate.wind, climate.thunder);
@@ -352,6 +360,12 @@ function animate(): void {
     shadowAt = elapsed;
   }
   sky.setUnderwater(player.submersion);
+  // Desvanecimento do leito acompanha a câmera todo quadro
+  // (v8): a fronteira anda suave, sem nascimento percebido.
+  setSeabedView(
+    camera.position,
+    Math.max(player.submersion, player.swimming ? 0.35 : 0),
+  );
   const fog = scene.fog as THREE.Fog;
   // Névoa acompanha a paleta da hora (dia claro, crepúsculo, noite).
   const palette = skyPalette(
@@ -415,10 +429,26 @@ function animate(): void {
   },
   climate,
   terrainLodLow,
+  seabed: terrain.userData.seabedStats ?? null,
+  player: {
+    position: player.position.toArray(),
+    submersion: player.submersion,
+    swimming: player.swimming,
+  },
   resolutionScale: currentResolutionScale(),
   shadowDistance: effectiveGraphics.shadowDistance,
 });
 (window as unknown as {
   __ilhaClima?: (totalHours: number | null) => void;
 }).__ilhaClima = (totalHours) => { climateHourOverride = totalHours; };
+(window as unknown as {
+  __ilhaView?: (
+    view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,
+  ) => void;
+}).__ilhaView = (view) => {
+  benchViewFrozen = view !== null;
+  if (view) {
+    player.placeForBench(view.x, view.y, view.z, view.yaw, view.pitch);
+  }
+};
 animate();

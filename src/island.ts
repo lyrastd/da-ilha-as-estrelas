@@ -12,6 +12,9 @@ import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
 import {
   looseBodyAt, stepLooseBody, type LooseBody, type LooseBodyOptions,
 } from './support';
+import {
+  SEABED_MAX_DEPTH, seabedDepth, seabedFadeRange, seabedTileVisible,
+} from './seabed';
 
 /**
  * A ilha: altura analítica determinística sobre a costa assimétrica
@@ -52,13 +55,11 @@ export function terrainHeight(x: number, z: number): number {
   const sandiness = coast.sandiness;
 
   if (inland < 0) {
-    // Fundo do raso: areia desce devagar (peixe no fundo ainda
-    // legível), rocha desce rápido; longe da costa aprofunda
-    // para o fundo do mar sem degrau na borda da malha.
-    const offshore = -inland;
-    const shallow = (0.16 + 0.26 * (1 - sandiness)) * Math.pow(offshore, 0.82);
-    const deepening = smoothstep(36, 110, offshore) * 2.6;
-    return -Math.min(5, shallow + deepening);
+    // Fundo do mar (v8): raso costeiro como sempre perto da
+    // linha d'água e descida longa gradual afastando da costa,
+    // até o fundo de verdade — a cor da água fecha com a
+    // profundidade e o leito some nela antes de virar bloco.
+    return -seabedDepth(-inland, sandiness);
   }
 
   // Perfil da costa pela distância da água: o que decide a faixa
@@ -165,6 +166,9 @@ const PALETTE = {
   rock: new THREE.Color(0x8d8578),
   wetRock: new THREE.Color(0x655e55),
   peak: new THREE.Color(0xa79c8c),
+  // Leito fundo: verde-azulado escuro, a cor que a água já tem
+  // quando o fundo deixa de se ler (v8).
+  deepSeabed: new THREE.Color(0x1d4a52),
 };
 
 /** Variação contínua do solo: mesmo ponto, mesma cor, sem sorteio por face. */
@@ -220,6 +224,12 @@ function terrainColor(
   // Rampas fortes viram pedra/terra exposta, independente da
   // altura. Transição larga para a cor não desenhar degrau.
   c.lerp(PALETTE.rock, smoothstep(0.27, 0.98, slope) * 0.80);
+  // Profundidade fecha a cor do leito (v8): raso continua areia/
+  // pedra legível, fundo vira o verde-azulado da água funda —
+  // sem faixa dura entre um e outro.
+  if (h < -1.6) {
+    c.lerp(PALETTE.deepSeabed, smoothstep(-1.6, -9.5, h) * 0.86);
+  }
   // Variação contínua e sutil: o facetado vem da normal da
   // face, não de um sorteio de cor que quebra a transição.
   const shade = 0.982 + variation * 0.036;
@@ -232,6 +242,87 @@ export function terrainColorAt(x: number, z: number): THREE.Color {
   return terrainColor(
     x, z, terrainHeight(x, z), terrainSlope(x, z), terrainVariationAt(x, z),
   );
+}
+
+/**
+ * Material do leito (v8): mesma luz/cor do terreno, com
+ * desvanecimento por distância e profundidade no fragmento.
+ * Fora d'água o fundo longe/fundo vira a cor da água funda
+ * (quem cobre é a superfície, sem bloco de LOD aparecendo);
+ * submerso o alfa some dentro da névoa da água, sem nascimento
+ * percebido. O bloco inteiro fora do raio nem entra no desenho
+ * (updateTerrainLod) — o shader só suaviza a fronteira.
+ */
+const seabedUniforms = {
+  uSeabedCamera: { value: new THREE.Vector3(0, 2, 0) },
+  uSeabedAmount: { value: 0 },
+  uSeabedFadeNear: { value: 36 },
+  uSeabedFadeFar: { value: 62 },
+};
+
+/** Vista atual para o desvanecimento do leito (todo quadro). */
+export function setSeabedView(
+  cameraPos: { x: number; y: number; z: number },
+  amount: number,
+): void {
+  seabedUniforms.uSeabedCamera.value.set(cameraPos.x, cameraPos.y, cameraPos.z);
+  seabedUniforms.uSeabedAmount.value = clamp(amount, 0, 1);
+  const range = seabedFadeRange(amount);
+  seabedUniforms.uSeabedFadeNear.value = range.near;
+  seabedUniforms.uSeabedFadeFar.value = range.far;
+}
+
+function makeSeabedMaterial(): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 1,
+    transparent: true,
+    // Sem escrever profundidade: fragmento desvanecido não pode
+    // recortar peixe/objeto atrás dele nem desenhar a saia do
+    // bloco LOD como laje sob a superfície.
+    depthWrite: false,
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSeabedCamera = seabedUniforms.uSeabedCamera;
+    shader.uniforms.uSeabedAmount = seabedUniforms.uSeabedAmount;
+    shader.uniforms.uSeabedFadeNear = seabedUniforms.uSeabedFadeNear;
+    shader.uniforms.uSeabedFadeFar = seabedUniforms.uSeabedFadeFar;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vSeabedWorld;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vSeabedWorld = (modelMatrix * vec4(position, 1.0)).xyz;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform vec3 uSeabedCamera;
+        uniform float uSeabedAmount;
+        uniform float uSeabedFadeNear;
+        uniform float uSeabedFadeFar;
+        varying vec3 vSeabedWorld;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float seabedDist = distance(uSeabedCamera, vSeabedWorld);
+        float seabedDistFade = 1.0
+          - smoothstep(uSeabedFadeNear, uSeabedFadeFar, seabedDist);
+        // Fora d'água: só raso se lê. Dentro: leito muito abaixo
+        // da câmera some na água turva até descer perto dele.
+        float seabedDepthAbove = smoothstep(-4.6, -2.7, vSeabedWorld.y);
+        float seabedDepthUnder = 1.0 - smoothstep(
+          13.0, 20.0, uSeabedCamera.y - vSeabedWorld.y);
+        float seabedDepthFade = mix(
+          seabedDepthAbove, seabedDepthUnder, uSeabedAmount);
+        float seabedFade = seabedDistFade * seabedDepthFade;
+        // A cor fecha para a água funda antes do alfa sumir:
+        // fronteira é transição de cor, nunca borda de bloco.
+        diffuseColor.rgb = mix(
+          mix(vec3(0.035, 0.20, 0.30), vec3(0.05, 0.34, 0.44),
+            uSeabedAmount),
+          diffuseColor.rgb,
+          clamp(seabedFade * 1.18, 0.0, 1.0));
+        diffuseColor.a *= seabedFade;
+        if (diffuseColor.a < 0.004) discard;`);
+  };
+  material.customProgramCacheKey = () => 'fundo-do-mar-proximidade-v8';
+  return material;
 }
 
 /**
@@ -279,6 +370,7 @@ export function buildTerrain(): THREE.Group {
   // ilha; no monte/buraco, a deformação escreve normal suave por
   // vértice e a luz interpola entre vértices, sem linha dura.
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  const seabedMat = makeSeabedMaterial();
   const group = new THREE.Group();
   group.name = 'terreno';
   const TILES = 24;
@@ -287,8 +379,14 @@ export function buildTerrain(): THREE.Group {
   // Partição em passada única (v25): cada triângulo vai direto
   // ao seu pedaço pelo centro — antes cada um dos 144 pedaços
   // varria a malha inteira (dezenas de milhões de testes).
+  // Terra e leito em baldes separados por pedaço (v8): triângulo
+  // todo abaixo de −0,35 m é fundo do mar e só desenha por
+  // proximidade; triângulo que cruza a linha d'água fica na
+  // terra, então a praia nunca abre buraco na fronteira.
   const buckets = Array.from({ length: TILES * TILES }, () => ({
     pos: [] as number[], col: [] as number[], nor: [] as number[],
+    seaPos: [] as number[], seaCol: [] as number[], seaNor: [] as number[],
+    seaMaxY: -Infinity,
   }));
   const posArrAll = fpos.array as Float32Array;
   const norArrAll = normals.array as Float32Array;
@@ -302,50 +400,93 @@ export function buildTerrain(): THREE.Group {
     const tz = Math.min(TILES - 1, Math.max(0,
       Math.floor((cz + terrainSize / 2) / tileSize)));
     const bucket = buckets[tx * TILES + tz];
+    const y0 = posArrAll[f * 3 + 1];
+    const y1 = posArrAll[(f + 1) * 3 + 1];
+    const y2 = posArrAll[(f + 2) * 3 + 1];
+    const isSeabed = y0 < -0.35 && y1 < -0.35 && y2 < -0.35;
+    if (isSeabed) {
+      bucket.seaMaxY = Math.max(bucket.seaMaxY, y0, y1, y2);
+    }
     for (let v = 0; v < 3; v++) {
       const i = (f + v) * 3;
-      bucket.pos.push(posArrAll[i], posArrAll[i + 1], posArrAll[i + 2]);
-      bucket.col.push(colors[i], colors[i + 1], colors[i + 2]);
-      bucket.nor.push(norArrAll[i], norArrAll[i + 1], norArrAll[i + 2]);
+      const targetPos = isSeabed ? bucket.seaPos : bucket.pos;
+      const targetCol = isSeabed ? bucket.seaCol : bucket.col;
+      const targetNor = isSeabed ? bucket.seaNor : bucket.nor;
+      targetPos.push(posArrAll[i], posArrAll[i + 1], posArrAll[i + 2]);
+      targetCol.push(colors[i], colors[i + 1], colors[i + 2]);
+      targetNor.push(norArrAll[i], norArrAll[i + 1], norArrAll[i + 2]);
     }
   }
   for (let tx = 0; tx < TILES; tx++) {
     for (let tz = 0; tz < TILES; tz++) {
       const bucket = buckets[tx * TILES + tz];
-      if (bucket.pos.length === 0) continue;
+      if (bucket.pos.length === 0 && bucket.seaPos.length === 0) continue;
       const minX = -terrainSize / 2 + tx * tileSize;
       const minZ = -terrainSize / 2 + tz * tileSize;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position',
-        new THREE.Float32BufferAttribute(bucket.pos, 3));
-      geo.setAttribute('color',
-        new THREE.Float32BufferAttribute(bucket.col, 3));
-      geo.setAttribute('normal',
-        new THREE.Float32BufferAttribute(bucket.nor, 3));
-      geo.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.receiveShadow = true;
-      mesh.name = 'terreno';
-      mesh.matrixAutoUpdate = false;
-      mesh.updateMatrix();
-      // Limites do pedaço: deformar só toca quem cruza a região.
-      mesh.userData.tileBounds = {
+      const tileBounds = {
         minX: minX - 2, maxX: minX + tileSize + 2,
         minZ: minZ - 2, maxZ: minZ + tileSize + 2,
       };
-      mesh.userData.tileCenter = {
+      const tileCenter = {
         x: minX + tileSize / 2, z: minZ + tileSize / 2,
       };
+      const makeTileMesh = (
+        posArr: number[], colArr: number[], norArr: number[],
+        material: THREE.Material, name: string,
+      ): THREE.Mesh => {
+        const tileGeo = new THREE.BufferGeometry();
+        tileGeo.setAttribute('position',
+          new THREE.Float32BufferAttribute(posArr, 3));
+        tileGeo.setAttribute('color',
+          new THREE.Float32BufferAttribute(colArr, 3));
+        tileGeo.setAttribute('normal',
+          new THREE.Float32BufferAttribute(norArr, 3));
+        tileGeo.computeBoundingSphere();
+        const tileMesh = new THREE.Mesh(tileGeo, material);
+        tileMesh.receiveShadow = true;
+        tileMesh.name = name;
+        tileMesh.matrixAutoUpdate = false;
+        tileMesh.updateMatrix();
+        tileMesh.userData.tileBounds = tileBounds;
+        tileMesh.userData.tileCenter = tileCenter;
+        return tileMesh;
+      };
+      // Pedaço só de mar ainda precisa de um dono para o LOD e
+      // para o leito: malha de terra vazia não entra; quem manda
+      // no pedaço é o leito detalhado.
+      const mesh = bucket.pos.length > 0
+        ? makeTileMesh(bucket.pos, bucket.col, bucket.nor, mat, 'terreno')
+        : makeTileMesh([], [], [], mat, 'terreno');
+      mesh.visible = bucket.pos.length > 0;
       group.add(mesh);
+      let seabedMesh: THREE.Mesh | null = null;
+      if (bucket.seaPos.length > 0) {
+        seabedMesh = makeTileMesh(
+          bucket.seaPos, bucket.seaCol, bucket.seaNor,
+          seabedMat, 'fundo-mar',
+        );
+        // Nasce escondido: updateTerrainLod liga só o leito por
+        // proximidade já no primeiro quadro.
+        seabedMesh.visible = false;
+        seabedMesh.renderOrder = 1;
+        seabedMesh.userData.ownerTile = mesh;
+        group.add(seabedMesh);
+      }
+      mesh.userData.seabedMesh = seabedMesh;
+      mesh.userData.seabedMaxY = bucket.seaMaxY;
+      mesh.userData.seabedTriangles = bucket.seaPos.length / 9;
       // LOD do terreno (Camada 5 · v5): cada pedaço ganha uma
       // versão simplificada (passo dobrado, metade dos
       // triângulos, saia na borda escondendo a junta com o
       // vizinho detalhado). Longe ela desenha; perto, a malha
       // de sempre. Pedaço com terra mexida nunca simplifica —
       // buraco, monte e casca ficam intactos.
-      const lod = buildTerrainLodTile(minX, minZ, tileSize, mat);
+      const lod = buildTerrainLodTile(minX, minZ, tileSize, mat, seabedMat);
       lod.userData.tileCenter = mesh.userData.tileCenter;
       mesh.userData.lodMesh = lod;
+      mesh.userData.seabedLodMesh = lod.userData.seabedMesh ?? null;
+      mesh.userData.seabedLodTriangles =
+        lod.userData.seabedTriangles ?? 0;
       group.add(lod);
     }
   }
@@ -353,16 +494,22 @@ export function buildTerrain(): THREE.Group {
   return group;
 }
 
-/** Pedaço simplificado do terreno: mesma altura/cor, passo 2×. */
+/**
+ * Pedaço simplificado do terreno: mesma altura/cor, passo 2×.
+ * Terra e leito separados como no detalhado (v8): o LOD do
+ * fundo obedece à mesma proximidade, nunca desenha bloco longe
+ * sob a água transparente.
+ */
 function buildTerrainLodTile(
   minX: number, minZ: number, tileSize: number,
   mat: THREE.Material,
-): THREE.Mesh {
+  seabedMat: THREE.Material,
+): THREE.Group {
   const step = (CONFIG.island.terrainSize
     / CONFIG.island.terrainSegments) * 2;
   const div = Math.max(1, Math.round(tileSize / step));
-  const pos: number[] = [];
-  const col: number[] = [];
+  const land = { pos: [] as number[], col: [] as number[] };
+  const sea = { pos: [] as number[], col: [] as number[] };
   const point = (ix: number, iz: number) => {
     const x = minX + ix * step;
     const z = minZ + iz * step;
@@ -372,9 +519,11 @@ function buildTerrainLodTile(
     );
     return { x, y, z, c };
   };
-  const push = (pt: ReturnType<typeof point>, dy = 0) => {
-    pos.push(pt.x, pt.y + dy, pt.z);
-    col.push(pt.c.r, pt.c.g, pt.c.b);
+  const push = (
+    target: typeof land, pt: ReturnType<typeof point>, dy = 0,
+  ) => {
+    target.pos.push(pt.x, pt.y + dy, pt.z);
+    target.col.push(pt.c.r, pt.c.g, pt.c.b);
   };
   for (let iz = 0; iz < div; iz++) {
     for (let ix = 0; ix < div; ix++) {
@@ -382,8 +531,10 @@ function buildTerrainLodTile(
       const b = point(ix, iz + 1);
       const c = point(ix + 1, iz);
       const d = point(ix + 1, iz + 1);
-      push(a); push(b); push(c);
-      push(b); push(d); push(c);
+      const target = a.y < -0.35 && b.y < -0.35
+        && c.y < -0.35 && d.y < -0.35 ? sea : land;
+      push(target, a); push(target, b); push(target, c);
+      push(target, b); push(target, d); push(target, c);
     }
   }
   // Saia de 2,5 m na borda: a junta com o vizinho detalhado
@@ -396,52 +547,119 @@ function buildTerrainLodTile(
   for (let i = 0; i < edge.length; i++) {
     const a = edge[i];
     const b = edge[(i + 1) % edge.length];
-    push(a); push(b); push(a, -2.5);
-    push(b); push(b, -2.5); push(a, -2.5);
-    push(a); push(a, -2.5); push(b);
-    push(b); push(a, -2.5); push(b, -2.5);
+    // Saia do leito obedece à proximidade junto do leito; saia
+    // da costa fica com a terra para não abrir fresta na praia.
+    const target = a.y < -0.35 && b.y < -0.35 ? sea : land;
+    push(target, a); push(target, b); push(target, a, -2.5);
+    push(target, b); push(target, b, -2.5); push(target, a, -2.5);
+    push(target, a); push(target, a, -2.5); push(target, b);
+    push(target, b); push(target, a, -2.5); push(target, b, -2.5);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.name = 'terreno-lod';
-  mesh.visible = false;
-  mesh.matrixAutoUpdate = false;
-  mesh.updateMatrix();
-  return mesh;
+  const group = new THREE.Group();
+  group.name = 'terreno-lod';
+  group.visible = false;
+  const makeLodMesh = (
+    data: typeof land, material: THREE.Material, name: string,
+  ): THREE.Mesh | null => {
+    if (data.pos.length === 0) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(data.pos, 3));
+    geo.setAttribute('color',
+      new THREE.Float32BufferAttribute(data.col, 3));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.receiveShadow = true;
+    mesh.name = name;
+    mesh.visible = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    group.add(mesh);
+    return mesh;
+  };
+  const landMesh = makeLodMesh(land, mat, 'terreno-lod');
+  if (landMesh) landMesh.visible = true;
+  const seabedMesh = makeLodMesh(sea, seabedMat, 'fundo-mar-lod');
+  if (seabedMesh) seabedMesh.renderOrder = 1;
+  group.userData.seabedMesh = seabedMesh;
+  group.userData.seabedTriangles = sea.pos.length / 9;
+  return group;
 }
 
 /**
  * Troca detalhe/simplificado por distância, com histerese
  * (perto < 72 m detalhado, longe > 88 m simplificado) para não
- * cintilar andando na fronteira. Chamado a 4 Hz pelo main,
- * junto do clima — custo fora do caminho do quadro.
- * Retorna quantos pedaços estão simplificados.
+ * cintilar andando na fronteira. O leito (v8) obedece à
+ * proximidade própria: fora d'água só raso perto do jogador,
+ * dentro d'água raio ao redor desvanecendo na água turva —
+ * bloco de fundo longe/fundo nem entra no desenho.
+ * Chamado a 4 Hz pelo main, junto do clima — custo fora do
+ * caminho do quadro. Retorna quantos pedaços estão
+ * simplificados e guarda as estatísticas do leito no grupo.
  */
 export function updateTerrainLod(
   terrain: THREE.Object3D,
-  focus: { x: number; z: number },
+  focus: { x: number; y?: number; z: number },
+  seabedAmount = 0,
 ): number {
   let low = 0;
+  let seabedTiles = 0;
+  let seabedVisibleTiles = 0;
+  let seabedTriangles = 0;
+  let seabedVisibleTriangles = 0;
+  const cameraY = focus.y ?? 2;
   for (const child of terrain.children) {
     if (child.name !== 'terreno') continue;
     const center = child.userData.tileCenter as
       { x: number; z: number } | undefined;
-    const lod = child.userData.lodMesh as THREE.Mesh | undefined;
+    const lod = child.userData.lodMesh as THREE.Object3D | undefined;
     if (!center || !lod) continue;
     const dist = Math.hypot(center.x - focus.x, center.z - focus.z);
     const wasLow = child.userData.lodLow === true;
     const isLow = !child.userData.earthMoved
       && (wasLow ? dist > 72 : dist > 88);
     child.userData.lodLow = isLow;
-    child.visible = !isLow;
+    // Pedaço só de mar tem terra vazia: continua escondida.
+    const landGeo = (child as THREE.Mesh).geometry as
+      THREE.BufferGeometry | undefined;
+    child.visible = !isLow
+      && (landGeo?.attributes.position?.count ?? 0) > 0;
     lod.visible = isLow;
     if (isLow) low++;
+
+    const seabedMesh = child.userData.seabedMesh as
+      THREE.Mesh | null | undefined;
+    const seabedLodMesh = child.userData.seabedLodMesh as
+      THREE.Mesh | null | undefined;
+    if (!seabedMesh && !seabedLodMesh) continue;
+    seabedTiles++;
+    const detailedTriangles = child.userData.seabedTriangles as number ?? 0;
+    const lodTriangles = child.userData.seabedLodTriangles as number ?? 0;
+    seabedTriangles += detailedTriangles;
+    const wasVisible = child.userData.seabedVisible === true;
+    const visible = seabedTileVisible(
+      dist,
+      child.userData.seabedMaxY as number ?? -Infinity,
+      cameraY,
+      seabedAmount,
+      wasVisible,
+    );
+    child.userData.seabedVisible = visible;
+    if (seabedMesh) seabedMesh.visible = visible && !isLow;
+    if (seabedLodMesh) seabedLodMesh.visible = visible && isLow;
+    if (visible) {
+      seabedVisibleTiles++;
+      seabedVisibleTriangles += isLow ? lodTriangles : detailedTriangles;
+    }
   }
+  terrain.userData.seabedStats = {
+    tiles: seabedTiles,
+    visibleTiles: seabedVisibleTiles,
+    triangles: seabedTriangles,
+    visibleTriangles: seabedVisibleTriangles,
+    amount: clamp(seabedAmount, 0, 1),
+  };
   return low;
 }
 
@@ -451,7 +669,9 @@ export function setTerrainWetness(terrain: THREE.Object3D, wetness: number): voi
   terrain.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh || (mesh.name !== 'terreno'
-      && mesh.name !== 'terreno-lod')) return;
+      && mesh.name !== 'terreno-lod'
+      && mesh.name !== 'fundo-mar'
+      && mesh.name !== 'fundo-mar-lod')) return;
     const material = mesh.material as THREE.MeshStandardMaterial;
     const shade = 1 - wet * 0.30;
     material.color.setRGB(shade * 0.94, shade * 0.97, shade);
@@ -520,8 +740,20 @@ export function deformTerrain(
           || region.z + region.radius < bounds.minZ
           || region.z - region.radius > bounds.maxZ)) continue;
       // Terra mexida neste pedaço: LOD nunca simplifica aqui.
-      if (region) child.userData.earthMoved = true;
+      // Leito mexido marca o pedaço dono (v8), senão o LOD
+      // simplificaria por cima do monte/buraco na costa.
+      if (region) {
+        child.userData.earthMoved = true;
+        const owner = child.userData.ownerTile as
+          THREE.Object3D | undefined;
+        if (owner) owner.userData.earthMoved = true;
+      }
       deformTerrain(child, offsetAt, region, exposedColorAt, visualSink);
+      if (child.userData.earthMoved) {
+        const owner = child.userData.ownerTile as
+          THREE.Object3D | undefined;
+        if (owner) owner.userData.earthMoved = true;
+      }
     }
     return;
   }
@@ -2410,5 +2642,5 @@ export function groundHeight(
   depressionAt?: (x: number, z: number) => number,
 ): number {
   const depth = depressionAt ? depressionAt(x, z) : 0;
-  return clamp(terrainHeight(x, z) - depth, -5, 60);
+  return clamp(terrainHeight(x, z) - depth, -SEABED_MAX_DEPTH, 60);
 }

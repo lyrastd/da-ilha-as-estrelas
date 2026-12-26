@@ -1392,7 +1392,9 @@ export class Wildlife {
   }
 
   private placementFeetY(species: Species, x: number, z: number): number {
-    if (species === 'peixe') return -1.25;
+    if (species === 'peixe') {
+      return clamp(terrainHeight(x, z) + 0.48, -4.6, -0.55);
+    }
     const ground = this.groundHeightAt(x, z);
     return species === 'borboleta' ? ground + 0.93 : ground;
   }
@@ -2428,11 +2430,11 @@ export class Wildlife {
     animal.waterState = animal.state === 'voar' ? 'voar' : water.state;
     let targetQ: THREE.Quaternion;
     if (animal.species === 'peixe') {
-      // Menor e mais no fundo do raso: acompanha o fundo, com a
-      // barbatana abaixo da superfície e o corpo ainda legível
-      // pelo movimento/cor através da água.
+      // Acompanha o leito descendo gradual (v8): perto do fundo
+      // no raso, mais fundo onde o fundo desce, sem sumir no
+      // escuro nem encostar na superfície.
       const bottom = terrainHeight(x, z);
-      animal.group.position.y = clamp(bottom + 0.48, -1.2, -0.55);
+      animal.group.position.y = clamp(bottom + 0.48, -4.6, -0.55);
       targetQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(
         Math.sin(animal.phase) * 0.05,
         animal.heading,
@@ -3255,8 +3257,9 @@ export class Wildlife {
       const h = terrainHeight(x, z);
       if (animal.species === 'peixe') {
         // Profundidade mínima dura, fugindo ou não: nunca sobre
-        // areia/terra, nunca atravessando a costa.
-        return h < -0.85 && h > -3.0;
+        // areia/terra, nunca atravessando a costa; acompanha o
+        // leito descendo até água funda legível (v8).
+        return h < -0.85 && h > -7.0;
       }
       if (terrainSlope(x, z) > maxSlope && h > -0.2) return false;
       // Parede de escavação: bicho não escala parede de fosso

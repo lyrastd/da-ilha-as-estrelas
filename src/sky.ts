@@ -64,7 +64,7 @@ const SKY_FRAG = /* glsl */ `
     col += uSunColor * pow(sunAmount, 90.0) * 0.85 * uSunGlow;
     col += uSunColor * pow(sunAmount, 700.0) * 1.6 * uSunGlow;
     // Debaixo d'água o domo vira azul profundo (a névoa da cena cuida do resto).
-    vec3 under = mix(vec3(0.02, 0.16, 0.28), vec3(0.1, 0.42, 0.58), smoothstep(-0.2, 0.9, vDir.y));
+    vec3 under = mix(vec3(0.04, 0.29, 0.40), vec3(0.16, 0.55, 0.68), smoothstep(-0.2, 0.9, vDir.y));
     col = mix(col, under, uUnderwater);
     gl_FragColor = vec4(col, 1.0);
   }
@@ -90,19 +90,85 @@ const OCEAN_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uDaylight;
   uniform float uShine;
+  uniform float uUnderwater;
   varying vec3 vWorld;
   varying float vWave;
+
+  // Mesma costa assimétrica de density.ts (raio/arenosidade por
+  // direção): a cor da água lê a profundidade de verdade, não a
+  // distância do centro — baía rasa continua clara, ponta
+  // rochosa fecha rápido, e o fundo some na cor (v8).
+  vec2 coastControl(int i) {
+    if (i == 0) return vec2(62.0, 0.75);
+    if (i == 1) return vec2(82.0, 0.25);
+    if (i == 2) return vec2(86.0, 0.45);
+    if (i == 3) return vec2(78.0, 0.8);
+    if (i == 4) return vec2(90.0, 0.05);
+    if (i == 5) return vec2(84.0, 0.15);
+    if (i == 6) return vec2(72.0, 0.55);
+    if (i == 7) return vec2(66.0, 0.95);
+    if (i == 8) return vec2(76.0, 1.0);
+    if (i == 9) return vec2(74.0, 1.0);
+    if (i == 10) return vec2(82.0, 0.35);
+    return vec2(76.0, 0.1);
+  }
+  vec2 coastAt(vec2 xz) {
+    float deg = degrees(atan(xz.y, xz.x));
+    float shifted = deg + 180.0;
+    int i = int(floor(shifted / 30.0));
+    if (i > 11) i = 11;
+    float t = clamp((shifted - float(i) * 30.0) / 30.0, 0.0, 1.0);
+    int im1 = i == 0 ? 11 : i - 1;
+    int ip1 = i == 11 ? 0 : i + 1;
+    int ip2 = i >= 10 ? i - 10 : i + 2;
+    vec2 p0 = coastControl(im1);
+    vec2 p1 = coastControl(i);
+    vec2 p2 = coastControl(ip1);
+    vec2 p3 = coastControl(ip2);
+    vec2 value = 0.5 * (
+      2.0 * p1
+      + (-p0 + p2) * t
+      + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t
+      + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t
+    );
+    value.y = clamp(value.y, 0.0, 1.0);
+    return value;
+  }
+  float seabedDepthAt(vec2 xz) {
+    vec2 coast = coastAt(xz);
+    float offshore = length(xz) - coast.x;
+    if (offshore <= 0.0) return 0.0;
+    float shallow = (0.16 + 0.26 * (1.0 - coast.y))
+      * pow(min(offshore, 28.0), 0.82);
+    float deepening = smoothstep(16.0, 105.0, offshore) * 9.8;
+    return min(14.0, shallow + deepening);
+  }
+
   void main() {
-    float dist = length(vWorld.xz);
-    vec3 shallow = vec3(0.2, 0.68, 0.72);
-    vec3 deep = vec3(0.05, 0.32, 0.55);
-    vec3 col = mix(shallow, deep, smoothstep(180.0, 620.0, dist));
+    float depth = seabedDepthAt(vWorld.xz);
+    vec3 shallow = vec3(0.18, 0.62, 0.70);
+    vec3 mid = vec3(0.10, 0.52, 0.66);
+    vec3 deep = vec3(0.045, 0.31, 0.53);
+    vec3 col = mix(shallow, mid, smoothstep(0.4, 3.2, depth));
+    col = mix(col, deep, smoothstep(3.0, 9.5, depth));
     float sparkle = smoothstep(0.24, 0.38, vWave) * 0.22 * uShine;
     col += sparkle;
-    float foam = smoothstep(0.3, 0.38, vWave) * smoothstep(420.0, 260.0, dist) * 0.35 * uShine;
+    // Espuma só onde a água é rasa de verdade, perto da costa.
+    float foam = smoothstep(0.3, 0.38, vWave)
+      * (1.0 - smoothstep(0.5, 1.8, depth)) * 0.35 * uShine;
     col = mix(col, vec3(0.95, 0.99, 1.0), foam);
+    // Horizonte funde com o céu: sem faixa azul-marinho dura
+    // onde o oceano encontra o domo.
+    float camDist = length(vWorld.xz - cameraPosition.xz);
+    col = mix(col, vec3(0.72, 0.84, 0.92),
+      smoothstep(190.0, 680.0, camDist) * 0.78);
     col *= mix(0.12, 1.0, uDaylight);
-    gl_FragColor = vec4(col, 0.88);
+    // Transparência pela profundidade: raso deixa ler areia,
+    // concha e peixe; fundo fecha e cobre o leito que não
+    // instancia longe. De baixo, a superfície clareia.
+    float alpha = mix(0.22, 0.985, smoothstep(0.0, 5.5, depth));
+    alpha = mix(alpha, 0.55, uUnderwater * 0.7);
+    gl_FragColor = vec4(col, alpha);
   }
 `;
 
@@ -157,7 +223,10 @@ export function buildSky(): SkyRig {
   const oceanMat = new THREE.ShaderMaterial({
     vertexShader: OCEAN_VERT,
     fragmentShader: OCEAN_FRAG,
-    uniforms: { uTime: { value: 0 }, uDaylight: { value: 1 }, uShine: { value: 1 } },
+    uniforms: {
+      uTime: { value: 0 }, uDaylight: { value: 1 },
+      uShine: { value: 1 }, uUnderwater: { value: 0 },
+    },
     transparent: true,
     // DoubleSide: a superfície também é visível de baixo, ao mergulhar.
     side: THREE.DoubleSide,
@@ -167,6 +236,9 @@ export function buildSky(): SkyRig {
   ocean.rotation.x = -Math.PI / 2;
   ocean.position.y = 0;
   ocean.name = 'oceano';
+  // Superfície depois do leito (renderOrder 1): a transparência
+  // pela profundidade mistura sobre o fundo próximo (v8).
+  ocean.renderOrder = 2;
   group.add(ocean);
 
   // --- Sistema de nuvens em billboard (v7) ------------------------------
@@ -504,6 +576,7 @@ export function buildSky(): SkyRig {
 
   const setUnderwater = (amount: number) => {
     skyMat.uniforms.uUnderwater.value = clamp(amount, 0, 1);
+    oceanMat.uniforms.uUnderwater.value = clamp(amount, 0, 1);
   };
 
   const setShadowSettings = (mapSize: number, blur: number, distance: number) => {

@@ -392,6 +392,27 @@ menu travado em `preview-mao/v59-*.png`, bancada
 `preview-mao/v59.mjs`. Sensação no aparelho aguarda o olho do
 Thiago.
 
+Na Camada 5 · v8, fundo do mar por proximidade (defeito
+apontado pelo Thiago: do alto da ilha o fundo aparecia dividido
+em blocos sob a água transparente). O leito desce gradual
+afastando da costa — raso costeiro como sempre perto da linha
+d'água (concha, soterrado na areia rasa e cardume intactos),
+fundo de verdade longe (até ~12 m na areia, 14 m na rocha) —
+e a cor/transparência da superfície lê a profundidade real da
+costa assimétrica: raso claro deixando ler areia e peixe, fundo
+fechando antes de o leito precisar aparecer. Geometria do
+fundo separada da terra em cada bloco do terreno (detalhado e
+LOD): fora d'água só raso perto do jogador instancia, fundo
+longe/fundo nem entra no desenho; nadando/submerso o leito
+instancia ao redor e desvanece na distância que a água turva
+limita, voltando conforme desce perto dele, sem bloco visível
+nem nascimento percebido. Peixe acompanha o leito mais fundo;
+nado, mergulho, corrente e limite do mar aberto leem a mesma
+profundidade analítica. Sem evento novo, sem som órfão.
+Bancada `preview-mao/v60.mjs`, closes alto/praia/submerso em
+`preview-mao/v60-*.png`; sensação no aparelho aguarda o olho
+do Thiago.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,
@@ -1050,6 +1071,9 @@ cisalhamento/rajadas.
 - `src/icons.ts` — ícones desenhados da interface (SVG inline por
   item/ferramenta/símbolo). Nenhum emoji na interface: emoji novo
   (galho/pedra) nem glifo tinha em aparelho antigo.
+- `src/seabed.ts` — lógica pura do fundo do mar (v8): perfil
+  de profundidade afastando da costa, faixa de desvanecimento
+  e visibilidade do bloco de leito por proximidade/submersão.
 - `src/climate.ts` — lógica pura do clima: ciclo de chuva pelas
   horas do jogo, calor/entardecer/noite úmida, visibilidade e
   escala do streaming.
