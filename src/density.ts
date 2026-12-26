@@ -30,29 +30,33 @@ import { cachedGrid } from './spatial';
  * rejeição suave, então a contagem total não muda — só redistribui.
  */
 
-// Costa da ilha carregada (v14): origem e vila têm curvas
-// próprias, mesmo tamanho — só uma existe por vez.
-const COAST_CONTROLS: CoastControl[] = ACTIVE_PROFILE.coast;
+// Costa da ilha vigente (v14/v16): origem e vila têm curvas
+// próprias, mesmo tamanho. Lida do perfil a cada consulta para
+// a pré-montagem da ilha de destino enxergar a costa dela.
+function coastControls(): CoastControl[] {
+  return ACTIVE_PROFILE.coast;
+}
 
 /** Interpola um campo dos controles da costa (Catmull-Rom periódico). */
 function coastField(angle: number, field: 'radius' | 'sandiness'): number {
   const deg = ((angle * 180 / Math.PI + 180) % 360 + 360) % 360 - 180;
-  const n = COAST_CONTROLS.length;
+  const controls = coastControls();
+  const n = controls.length;
   let i = n - 1;
   for (let k = 0; k < n; k++) {
-    const next = COAST_CONTROLS[(k + 1) % n];
+    const next = controls[(k + 1) % n];
     const nextAngle = k === n - 1 ? next.angle + 360 : next.angle;
-    if (deg >= COAST_CONTROLS[k].angle && deg < nextAngle) {
+    if (deg >= controls[k].angle && deg < nextAngle) {
       i = k;
       break;
     }
   }
-  const p0 = COAST_CONTROLS[(i - 1 + n) % n][field];
-  const p1 = COAST_CONTROLS[i][field];
-  const p2 = COAST_CONTROLS[(i + 1) % n][field];
-  const p3 = COAST_CONTROLS[(i + 2) % n][field];
+  const p0 = controls[(i - 1 + n) % n][field];
+  const p1 = controls[i][field];
+  const p2 = controls[(i + 1) % n][field];
+  const p3 = controls[(i + 2) % n][field];
   const span = 360 / n;
-  const start = COAST_CONTROLS[i].angle;
+  const start = controls[i].angle;
   const t = clamp((deg - start) / span, 0, 1);
   const value = 0.5 * (
     2 * p1

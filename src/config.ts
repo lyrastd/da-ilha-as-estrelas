@@ -6,9 +6,11 @@
 import { ACTIVE_PROFILE } from './world';
 
 export const CONFIG = {
-  // Seed da ilha carregada (v14): origem mantém a seed validada;
-  // a vila tem seed própria, forma e conteúdo próprios.
-  seed: ACTIVE_PROFILE.seed,
+  // Seed da ilha vigente (v14/v16): origem mantém a seed
+  // validada; a vila tem seed própria. Getter, não valor fixo:
+  // a pré-montagem da ilha de destino lê o perfil dela na fatia
+  // de construção e a ilha atual volta a ler o dela depois.
+  get seed(): number { return ACTIVE_PROFILE.seed; },
   island: {
     /**
      * Camada 5 · v6: volta ao raio original validado
@@ -22,14 +24,14 @@ export const CONFIG = {
     terrainSize: 270,
     /** Resolução da malha (segmentos por lado; passo ~1,69 m). */
     terrainSegments: 160,
-    trees: ACTIVE_PROFILE.trees,
-    rocks: ACTIVE_PROFILE.rocks,
+    get trees(): number { return ACTIVE_PROFILE.trees; },
+    get rocks(): number { return ACTIVE_PROFILE.rocks; },
     /** Tufos de grama instanciados, em streaming por raio. */
-    grassTufts: ACTIVE_PROFILE.grassTufts,
+    get grassTufts(): number { return ACTIVE_PROFILE.grassTufts; },
     /** Mato baixo rasteiro instanciado, em streaming por raio. */
-    groundCover: ACTIVE_PROFILE.groundCover,
+    get groundCover(): number { return ACTIVE_PROFILE.groundCover; },
     /** Flores decorativas não coletáveis (caule + cabeça, instanciadas). */
-    decorativeFlowers: ACTIVE_PROFILE.decorativeFlowers,
+    get decorativeFlowers(): number { return ACTIVE_PROFILE.decorativeFlowers; },
   },
   player: {
     eyeHeight: 1.7,
@@ -53,14 +55,20 @@ export const CONFIG = {
      */
     seaLimitRadius: 305,
     /** Nasce na praia sul, olhando para o centro da ilha (-Z). */
-    spawn: { ...ACTIVE_PROFILE.spawn },
+    get spawn(): { x: number; z: number } { return ACTIVE_PROFILE.spawn; },
   },
   resources: {
     /** Quantidade por tipo espalhada pela ilha. */
-    counts: ACTIVE_PROFILE.resourceCounts as {
+    get counts(): {
       galho: number; pedra: number; fibra: number; fruta: number;
       concha: number; fruta_dourada: number; erva: number;
       bambu: number; flor: number; galho_seco: number;
+    } {
+      return ACTIVE_PROFILE.resourceCounts as {
+        galho: number; pedra: number; fibra: number; fruta: number;
+        concha: number; fruta_dourada: number; erva: number;
+        bambu: number; flor: number; galho_seco: number;
+      };
     },
     /** Alcance da coleta (m). Diminuído de 3,4 para 2,7 (mira precisa). */
     interactRadius: 2.7,

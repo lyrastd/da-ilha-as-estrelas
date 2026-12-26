@@ -3,8 +3,9 @@ import { CONFIG } from './config';
 import { explorationSpots } from './exploration';
 import { iconSvg } from './icons';
 import {
-  buildTerrain, buildVegetation, setSeabedView, setTerrainWetness,
-  terrainHeight, updateTerrainLod,
+  buildTerrain, buildTerrainSteps, buildVegetation,
+  buildVegetationSteps, setSeabedView, setTerrainWetness,
+  terrainHeight, updateTerrainLod, type Vegetation,
 } from './island';
 import { buildSky } from './sky';
 import { skyPalette, sunState } from './daynight';
@@ -21,8 +22,10 @@ import { sounds } from './audio';
 import { climateAt, humidityAt, type ClimateState } from './climate';
 import { coastMetrics, sourceDensity } from './density';
 import {
-  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ACTIVE_PROFILE, ISLAND_SAVE_KEYS,
-  LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
+  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ACTIVE_PROFILE, ISLAND_PROFILES,
+  ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
+  destinationOffsetZ, setActiveIsland, shouldPreloadDestination,
+  withIsland, type IslandId,
 } from './world';
 import { villageClearings } from './village';
 import { WeatherVisual } from './weather';
@@ -115,32 +118,312 @@ const camera = new THREE.PerspectiveCamera(
   graphics.fieldOfView, window.innerWidth / window.innerHeight, 0.1, 2400,
 );
 
-const terrain = buildTerrain();
-scene.add(terrain);
-// Clareiras legíveis: spawn e os três pontos de exploração nascem
-// livres de mata fechada, com a borda voltando suave (density.ts).
-const spots = explorationSpots();
-const vegetation = buildVegetation(
-  ACTIVE_ISLAND === 'vila'
-    ? villageClearings()
-    : [
+// --- Pacotes por ilha e travessia contínua (v16) ------------------
+// A ilha vigente monta inteira na abertura. Saindo para o mar
+// aberto no canal, a ilha de destino pré-monta em segundo plano,
+// deslocada além da névoa, em fatias por quadro sem travar quem
+// navega/nada; cruzar o meio do caminho só rebasa as coordenadas
+// (jogador e destino mudam juntos) e a ilha antiga é apagada
+// atrás — sem tela de transição, sem fade, sem recarregar.
+interface IslandBundle {
+  id: IslandId;
+  terrain: THREE.Group;
+  vegetation: Vegetation | null;
+  resources: ResourceSystem | null;
+  offsetZ: number;
+  steps: Generator<void, void> | null;
+  ready: boolean;
+  slices: number;
+  maxSliceMs: number;
+  buildMs: number;
+  landSighted: boolean;
+  vegetationGroup?: THREE.Group;
+  label: string;
+  maxSliceLabel: string;
+  slowSlices: string[];
+}
+
+function clearingsFor(id: IslandId) {
+  return withIsland(id, () => {
+    if (id === 'vila') return villageClearings();
+    // Clareiras legíveis: spawn e os três pontos de exploração
+    // nascem livres de mata fechada, borda voltando suave.
+    const spots = explorationSpots();
+    return [
       { x: CONFIG.player.spawn.x, z: CONFIG.player.spawn.z, radius: 5, feather: 7 },
       { x: spots.naufragio.x, z: spots.naufragio.z, radius: 7, feather: 6 },
       { x: spots.cabana.x, z: spots.cabana.z, radius: 6.5, feather: 7 },
       { x: spots.caverna.x, z: spots.caverna.z, radius: 6, feather: 6 },
-    ],
-);
-scene.add(vegetation.group);
+    ];
+  });
+}
+
+function otherIsland(id: IslandId): IslandId {
+  return id === 'origem' ? 'vila' : 'origem';
+}
+
+let terrain: THREE.Group;
+let vegetation: Vegetation;
+let resources: ResourceSystem;
+let currentBundle: IslandBundle;
+let incoming: IslandBundle | null = null;
+let crossingCount = 0;
+let lastCrossing: Record<string, unknown> | null = null;
+
+{
+  const id = ACTIVE_ISLAND;
+  terrain = buildTerrain();
+  scene.add(terrain);
+  vegetation = buildVegetation(clearingsFor(id));
+  scene.add(vegetation.group);
+  resources = new ResourceSystem(vegetation, camera, graphics, {
+    islandId: id,
+  });
+  graphics = resources.graphicsSettings;
+  resources.attachTerrain(terrain);
+  scene.add(camera); // ferramenta na mão presa à câmera
+  scene.add(resources.group);
+  currentBundle = {
+    id, terrain, vegetation, resources, offsetZ: 0,
+    steps: null, ready: true, slices: 0, maxSliceMs: 0,
+    buildMs: 0, landSighted: true, label: 'pronta',
+    maxSliceLabel: '', slowSlices: [],
+  };
+}
 const sky = buildSky();
 scene.add(sky.group);
+sky.setCoasts(
+  ISLAND_PROFILES[ACTIVE_ISLAND].coast,
+  ISLAND_PROFILES[otherIsland(ACTIVE_ISLAND)].coast,
+  destinationOffsetZ(ACTIVE_ISLAND, otherIsland(ACTIVE_ISLAND)),
+);
 const weatherVisual = new WeatherVisual();
 scene.add(weatherVisual.group);
 
-const resources = new ResourceSystem(vegetation, camera, graphics);
-graphics = resources.graphicsSettings;
-resources.attachTerrain(terrain);
-scene.add(camera); // ferramenta na mão presa à câmera
-scene.add(resources.group);
+function* buildIncomingSteps(
+  bundle: IslandBundle,
+): Generator<void, void> {
+  bundle.label = 'terreno';
+  bundle.terrain = yield* buildTerrainSteps(bundle.terrain);
+  bundle.label = 'clareiras';
+  yield;
+  const clearings = clearingsFor(bundle.id);
+  bundle.label = 'vegetacao';
+  bundle.vegetation = yield* buildVegetationSteps(
+    clearings, bundle.vegetationGroup!,
+  );
+  const dormant = new ResourceSystem(
+    bundle.vegetation, camera, graphics,
+    { deferred: true, islandId: bundle.id },
+  );
+  bundle.resources = dormant;
+  dormant.group.position.z = bundle.offsetZ;
+  dormant.group.visible = false;
+  scene.add(dormant.group);
+  bundle.label = 'recursos';
+  yield* dormant.constructSteps();
+  dormant.attachTerrain(bundle.terrain);
+  bundle.ready = true;
+}
+
+function startIncoming(destination: IslandId): void {
+  if (incoming?.id === destination) return;
+  if (incoming) disposeBundle(incoming);
+  const offsetZ = destinationOffsetZ(ACTIVE_ISLAND, destination);
+  const terrainGroup = new THREE.Group();
+  terrainGroup.position.z = offsetZ;
+  terrainGroup.visible = false;
+  scene.add(terrainGroup);
+  const vegetationGroup = new THREE.Group();
+  vegetationGroup.position.z = offsetZ;
+  vegetationGroup.visible = false;
+  scene.add(vegetationGroup);
+  const bundle: IslandBundle = {
+    id: destination,
+    terrain: terrainGroup,
+    vegetation: null,
+    resources: null,
+    offsetZ,
+    steps: null,
+    ready: false,
+    slices: 0,
+    maxSliceMs: 0,
+    buildMs: 0,
+    landSighted: false,
+    vegetationGroup,
+    label: 'terreno',
+    maxSliceLabel: '', slowSlices: [],
+  };
+  bundle.steps = buildIncomingSteps(bundle);
+  incoming = bundle;
+}
+
+function disposeBundle(bundle: IslandBundle): void {
+  scene.remove(bundle.terrain);
+  if (bundle.vegetation) scene.remove(bundle.vegetation.group);
+  const vegGroup = bundle.vegetationGroup;
+  if (vegGroup) scene.remove(vegGroup);
+  if (bundle.resources) {
+    scene.remove(bundle.resources.group);
+    bundle.resources.dispose();
+  }
+  for (const root of [bundle.terrain, vegGroup]) {
+    root?.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh && !(object as THREE.Points).isPoints) return;
+      mesh.geometry?.dispose();
+      const materials = Array.isArray(mesh.material)
+        ? mesh.material : [mesh.material];
+      for (const material of materials) material?.dispose();
+    });
+  }
+}
+
+function localCamPos(bundle: IslandBundle): THREE.Vector3 {
+  return new THREE.Vector3(
+    camera.position.x, camera.position.y,
+    camera.position.z - bundle.offsetZ,
+  );
+}
+
+function applyGraphicsToBundle(bundle: IslandBundle): void {
+  if (bundle.vegetation) {
+    bundle.vegetation.setDrawDistanceScale(
+      effectiveGraphics.vegetationDistance * climate.streamScale,
+    );
+    bundle.vegetation.setBillboardSettings(
+      effectiveGraphics.billboardDistance,
+      effectiveGraphics.billboardQuality,
+    );
+    bundle.vegetation.setSeasonTint(climate.season.vegetationTint);
+    bundle.vegetation.updateCulling(localCamPos(bundle), true);
+  }
+  bundle.resources?.setGraphicsSettings(
+    graphics, false, effectiveGraphics,
+  );
+  bundle.resources?.setWeather(climate, (x, z) => sky.rainAt(x, z));
+  if (bundle.resources) {
+    bundle.resources.refreshStreamVisibility(localCamPos(bundle));
+  }
+}
+
+/**
+ * Fatias da pré-montagem com orçamento por quadro (v16): poucos
+ * ms por quadro, mais conforme o meio do caminho se aproxima —
+ * a ilha nova nasce pronta além da névoa sem travar a travessia.
+ */
+function stepIncoming(): void {
+  if (!incoming || incoming.ready || !incoming.steps) return;
+  const along = (ACTIVE_ISLAND === 'origem' ? -1 : 1)
+    * player.position.z;
+  let budget = 3 + 3 * dynamicRes.scale;
+  if (along > 190) budget = 8;
+  if (along > 244) budget = 14;
+  const started = performance.now();
+  while (performance.now() - started < budget) {
+    const sliceStart = performance.now();
+    const step = withIsland(
+      incoming.id, () => incoming!.steps!.next(),
+    );
+    const sliceMs = performance.now() - sliceStart;
+    incoming.slices++;
+    incoming.buildMs += sliceMs;
+    if (sliceMs > 40) {
+      incoming.slowSlices.push(
+        `${incoming.resources?.constructLabel ?? incoming.label}:${Math.round(sliceMs)}`,
+      );
+    }
+    if (sliceMs > incoming.maxSliceMs) {
+      incoming.maxSliceMs = sliceMs;
+      incoming.maxSliceLabel = incoming.resources?.constructLabel
+        ?? incoming.label;
+    }
+    if (step.done) break;
+  }
+  if (incoming.ready) {
+    // Pronta além da névoa: entra em cena já montada, com
+    // streaming/gráficos/clima do quadro vigentes.
+    incoming.terrain.visible = true;
+    if (incoming.vegetationGroup) {
+      incoming.vegetationGroup.visible = true;
+    }
+    if (incoming.resources) incoming.resources.group.visible = true;
+    setTerrainWetness(incoming.terrain, climate.wetness);
+    applyGraphicsToBundle(incoming);
+    updateTerrainLod(
+      incoming.terrain, localCamPos(incoming),
+      Math.max(player.submersion, player.swimming ? 0.35 : 0),
+    );
+  }
+}
+
+/**
+ * Rebasing no meio do caminho (v16): destino vira a ilha
+ * vigente, jogador/barco/troncos deslocam junto, céu acompanha
+ * e a ilha antiga sai da cena atrás da névoa. Visualmente nada
+ * muda neste quadro — é a mesma travessia, contínua.
+ */
+function rebaseCrossing(destination: IslandId): boolean {
+  if (!incoming || incoming.id !== destination || !incoming.ready
+    || !incoming.resources || !incoming.vegetation) {
+    return false;
+  }
+  const old = currentBundle;
+  const bundle = incoming;
+  const shiftZ = -bundle.offsetZ;
+  const destResources = bundle.resources!;
+  const destVegetation = bundle.vegetation!;
+  const traveler = old.resources!.exportTravelerState(shiftZ);
+  old.resources!.saveNow();
+  player.position.z += shiftZ;
+  destResources.applyTravelerState(traveler, player.position);
+  setActiveIsland(destination);
+  try {
+    window.localStorage.setItem(ACTIVE_ISLAND_KEY, destination);
+  } catch {
+    // Sem storage a travessia segue; o save tenta no próximo gesto.
+  }
+  bundle.terrain.position.z = 0;
+  destVegetation.group.position.z = 0;
+  destResources.group.position.z = 0;
+  bundle.offsetZ = 0;
+  shadowAnchor.z += shiftZ;
+  for (const thunder of pendingThunder) thunder.z += shiftZ;
+  sky.shiftWorld(shiftZ);
+  sky.setCoasts(
+    ISLAND_PROFILES[destination].coast,
+    ISLAND_PROFILES[old.id].coast,
+    destinationOffsetZ(destination, old.id),
+  );
+  terrain = bundle.terrain;
+  vegetation = destVegetation;
+  resources = destResources;
+  currentBundle = bundle;
+  incoming = null;
+  player.setColliders([
+    ...vegetation.colliders, ...resources.colliders,
+  ]);
+  player.boatMode = resources.isAboardBoat;
+  resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
+  resources.boatInput = () => player.inputState();
+  resources.onCrossingRequest = rebaseCrossing;
+  resources.activate();
+  resources.saveNow();
+  disposeBundle(old);
+  renderer.shadowMap.needsUpdate = true;
+  crossingCount++;
+  lastCrossing = {
+    destination,
+    slices: bundle.slices,
+    maxSliceMs: Number(bundle.maxSliceMs.toFixed(2)),
+    maxSliceLabel: bundle.maxSliceLabel,
+    slowSlices: bundle.slowSlices,
+    buildMs: Math.round(bundle.buildMs),
+    playerZ: Math.round(player.position.z),
+  };
+  return true;
+}
+resources.onCrossingRequest = rebaseCrossing;
 
 const player = new Player(
   camera,
@@ -249,6 +532,7 @@ function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
   vegetation.updateCulling(camera.position, true);
   // Fontes e bichos: manual guardado, efetivo aplicado (v7).
   resources.setGraphicsSettings(graphics, false, effectiveGraphics);
+  if (incoming?.ready) applyGraphicsToBundle(incoming);
   if (persist) {
     window.clearTimeout(graphicsSaveTimer);
     resources.setGraphicsSettings(graphics, true, effectiveGraphics);
@@ -460,8 +744,45 @@ function animate(): void {
     );
     sky.setBillboardQuality(effectiveGraphics.billboardQuality);
     resources.setGraphicsSettings(graphics, false, effectiveGraphics);
+    if (incoming?.ready) applyGraphicsToBundle(incoming);
   }
   if (!mainMenuOpen && !graphicsMenu.isOpen && !benchViewFrozen) player.update(dt);
+  // Travessia contínua (v16): saiu da costa no canal, a ilha de
+  // destino começa a pré-montar em fatias; voltou para a ilha,
+  // a pré-montagem é descartada e recomeça na próxima saída.
+  if (!mainMenuOpen) {
+    const along = (ACTIVE_ISLAND === 'origem' ? -1 : 1)
+      * player.position.z;
+    if (shouldPreloadDestination(
+      ACTIVE_ISLAND, player.position.x, player.position.z,
+    ) && (resources.isAboardBoat || player.swimming || along > 150)) {
+      startIncoming(otherIsland(ACTIVE_ISLAND));
+    } else if (incoming && along < 55) {
+      disposeBundle(incoming);
+      incoming = null;
+    }
+    stepIncoming();
+    if (incoming?.ready && incoming.vegetation && incoming.resources) {
+      const local = localCamPos(incoming);
+      incoming.vegetation.updateGrass(player.position, elapsed);
+      incoming.vegetation.updateCulling(local);
+      const daylight = sunState(
+        climateHourOverride === null
+          ? resources.hour : climateHourOverride % 24,
+      ).daylight;
+      incoming.resources.updateDormantVisuals(
+        dt, local, daylight,
+        player.position.x, player.position.z - incoming.offsetZ,
+        resources.gameHours,
+      );
+      // Terra à vista no evento real: a costa de destino
+      // entrou na névoa visível (v16).
+      if (!incoming.landSighted && along > 300) {
+        incoming.landSighted = true;
+        resources.noteLandSighted(player.position);
+      }
+    }
+  }
   vegetation.updateGrass(player.position, elapsed);
   const streamChanges = vegetation.updateCulling(camera.position);
   // Portal suave (v16): dentro da cabana/caverna, grama e mato
@@ -502,6 +823,19 @@ function animate(): void {
       terrain, camera.position, seabedAmount,
     );
     resources.setWeather(climate, (x, z) => sky.rainAt(x, z));
+    if (incoming?.ready && incoming.vegetation && incoming.resources) {
+      updateTerrainLod(incoming.terrain, localCamPos(incoming), seabedAmount);
+      incoming.vegetation.setSeasonTint(climate.season.vegetationTint);
+      incoming.vegetation.setDrawDistanceScale(
+        effectiveGraphics.vegetationDistance * climate.streamScale,
+      );
+      incoming.resources.setWeather(
+        climate, (x, z) => sky.rainAt(x, z),
+      );
+      if (Math.abs(climate.wetness - appliedWetness) > 0.01) {
+        setTerrainWetness(incoming.terrain, climate.wetness);
+      }
+    }
     sky.setWeather(climate);
     // Som acompanha estar sob a cortina (v9): fora da célula
     // só vento; trovão se a frente densa está por perto.
@@ -591,6 +925,13 @@ function animate(): void {
     );
     vegetation.setBillboardTint(billboardTint);
     resources.setBillboardTint(billboardTint);
+    resources.updateVillageLighting(
+      daylight, player.position.x, player.position.z,
+    );
+    if (incoming?.ready && incoming.vegetation && incoming.resources) {
+      incoming.vegetation.setBillboardTint(billboardTint);
+      incoming.resources.setBillboardTint(billboardTint);
+    }
   }
   fogAbove.color.setRGB(...palette.fog);
   // Névoa da cortina só para quem está sob ela (v9); fora da
@@ -672,6 +1013,23 @@ function animate(): void {
   },
   resolutionScale: currentResolutionScale(),
   shadowDistance: effectiveGraphics.shadowDistance,
+  crossing: {
+    incoming: incoming
+      ? {
+        id: incoming.id, ready: incoming.ready,
+        slices: incoming.slices,
+        maxSliceMs: Number(incoming.maxSliceMs.toFixed(2)),
+        maxSliceLabel: incoming.maxSliceLabel,
+        slowSlices: incoming.slowSlices,
+        buildMs: Math.round(incoming.buildMs),
+        offsetZ: incoming.offsetZ,
+      }
+      : null,
+    crossings: crossingCount,
+    lastCrossing,
+  },
+  villageWindows: resources.villageLightingState()
+    ?? incoming?.resources?.villageLightingState() ?? null,
 });
 (window as unknown as {
   __ilhaClima?: (totalHours: number | null) => void;
@@ -686,6 +1044,7 @@ function animate(): void {
   __ilhaViagem?: () => unknown;
 }).__ilhaViagem = () => {
   const info = resources.benchVoyage() as { x: number; z: number; rot: number };
+  startIncoming(otherIsland(ACTIVE_ISLAND));
   player.boatMode = true;
   player.placeForBench(
     info.x - Math.sin(info.rot) * 0.55, 1.24,
@@ -696,6 +1055,7 @@ function animate(): void {
 (window as unknown as {
   __ilhaNadoTravessia?: () => unknown;
 }).__ilhaNadoTravessia = () => {
+  startIncoming(otherIsland(ACTIVE_ISLAND));
   const info = resources.benchSwimVoyage() as {
     x: number; z: number; rot: number;
   };

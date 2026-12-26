@@ -91,6 +91,11 @@ export class Player {
     this.applyCamera();
   }
 
+  /** Troca os colisores estáticos (rebasing da travessia, v16). */
+  setColliders(colliders: readonly CircleCollider[]): void {
+    this.colliders = colliders;
+  }
+
   /** Menu aberto: solta teclas/joystick para não andar sozinho. */
   clearInput(): void {
     this.keys.clear();

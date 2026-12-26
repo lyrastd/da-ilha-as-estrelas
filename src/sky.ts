@@ -39,6 +39,22 @@ export interface SkyRig {
   drainLightning: () => LightningStrike[];
   /** Força um raio agora (bancada/conferência visual). */
   strikeNow: (focus: THREE.Vector3) => boolean;
+  /**
+   * Rebasing da travessia contínua (v16): nuvens, células de
+   * chuva, risco do raio e fase da onda deslocam junto com o
+   * jogador — o céu não pula quando as coordenadas mudam.
+   */
+  shiftWorld: (dz: number) => void;
+  /**
+   * Costas das duas ilhas para a cor/profundidade do oceano
+   * (v16): a do referencial atual e a da outra ilha deslocada
+   * de otherOffsetZ — a água fecha na cor certa dos dois lados.
+   */
+  setCoasts: (
+    active: ReadonlyArray<{ radius: number; sandiness: number }>,
+    other: ReadonlyArray<{ radius: number; sandiness: number }>,
+    otherOffsetZ: number,
+  ) => void;
 }
 
 export interface LightningStrike {
@@ -86,13 +102,17 @@ const SKY_FRAG = /* glsl */ `
 
 const OCEAN_VERT = /* glsl */ `
   uniform float uTime;
+  uniform float uWaveOffsetZ;
   varying vec3 vWorld;
   varying float vWave;
   void main() {
     vec4 wp = modelMatrix * vec4(position, 1.0);
+    // Fase da onda com offset (v16): no rebasing da travessia
+    // o offset compensa o deslocamento e a onda não pula.
+    float wz = wp.z + uWaveOffsetZ;
     float w = sin(wp.x * 0.11 + uTime * 1.15) * 0.14
-            + cos(wp.z * 0.09 + uTime * 0.85) * 0.14
-            + sin((wp.x + wp.z) * 0.045 + uTime * 0.5) * 0.1;
+            + cos(wz * 0.09 + uTime * 0.85) * 0.14
+            + sin((wp.x + wz) * 0.045 + uTime * 0.5) * 0.1;
     wp.y += w;
     vWave = w;
     vWorld = wp.xyz;
@@ -105,28 +125,22 @@ const OCEAN_FRAG = /* glsl */ `
   uniform float uDaylight;
   uniform float uShine;
   uniform float uUnderwater;
+  uniform vec2 uCoastA[12];
+  uniform vec2 uCoastB[12];
+  uniform float uOtherOffsetZ;
   varying vec3 vWorld;
   varying float vWave;
 
-  // Mesma costa assimétrica de density.ts (raio/arenosidade por
-  // direção): a cor da água lê a profundidade de verdade, não a
-  // distância do centro — baía rasa continua clara, ponta
-  // rochosa fecha rápido, e o fundo some na cor (v8).
-  vec2 coastControl(int i) {
-    if (i == 0) return vec2(62.0, 0.75);
-    if (i == 1) return vec2(82.0, 0.25);
-    if (i == 2) return vec2(86.0, 0.45);
-    if (i == 3) return vec2(78.0, 0.8);
-    if (i == 4) return vec2(90.0, 0.05);
-    if (i == 5) return vec2(84.0, 0.15);
-    if (i == 6) return vec2(72.0, 0.55);
-    if (i == 7) return vec2(66.0, 0.95);
-    if (i == 8) return vec2(76.0, 1.0);
-    if (i == 9) return vec2(74.0, 1.0);
-    if (i == 10) return vec2(82.0, 0.35);
-    return vec2(76.0, 0.1);
+  // Mesmas costas assimétricas de world.ts (raio/arenosidade
+  // por direção) das DUAS ilhas (v16): a cor da água lê a
+  // profundidade de verdade dos dois lados da travessia — baía
+  // rasa continua clara, ponta rochosa fecha rápido, e o fundo
+  // some na cor (v8). Antes a costa era fixa no shader e a
+  // água perto da vila nascia com a profundidade da origem.
+  vec2 coastControl(int i, int which) {
+    return which == 0 ? uCoastA[i] : uCoastB[i];
   }
-  vec2 coastAt(vec2 xz) {
+  vec2 coastAt(vec2 xz, int which) {
     float deg = degrees(atan(xz.y, xz.x));
     float shifted = deg + 180.0;
     int i = int(floor(shifted / 30.0));
@@ -135,10 +149,10 @@ const OCEAN_FRAG = /* glsl */ `
     int im1 = i == 0 ? 11 : i - 1;
     int ip1 = i == 11 ? 0 : i + 1;
     int ip2 = i >= 10 ? i - 10 : i + 2;
-    vec2 p0 = coastControl(im1);
-    vec2 p1 = coastControl(i);
-    vec2 p2 = coastControl(ip1);
-    vec2 p3 = coastControl(ip2);
+    vec2 p0 = coastControl(im1, which);
+    vec2 p1 = coastControl(i, which);
+    vec2 p2 = coastControl(ip1, which);
+    vec2 p3 = coastControl(ip2, which);
     vec2 value = 0.5 * (
       2.0 * p1
       + (-p0 + p2) * t
@@ -148,8 +162,8 @@ const OCEAN_FRAG = /* glsl */ `
     value.y = clamp(value.y, 0.0, 1.0);
     return value;
   }
-  float seabedDepthAt(vec2 xz) {
-    vec2 coast = coastAt(xz);
+  float seabedDepthAt(vec2 xz, int which) {
+    vec2 coast = coastAt(xz, which);
     float offshore = length(xz) - coast.x;
     if (offshore <= 0.0) return 0.0;
     float shallow = (0.16 + 0.26 * (1.0 - coast.y))
@@ -159,7 +173,10 @@ const OCEAN_FRAG = /* glsl */ `
   }
 
   void main() {
-    float depth = seabedDepthAt(vWorld.xz);
+    float depth = min(
+      seabedDepthAt(vWorld.xz, 0),
+      seabedDepthAt(vWorld.xz - vec2(0.0, uOtherOffsetZ), 1)
+    );
     vec3 shallow = vec3(0.18, 0.62, 0.70);
     vec3 mid = vec3(0.10, 0.52, 0.66);
     vec3 deep = vec3(0.045, 0.31, 0.53);
@@ -377,6 +394,14 @@ export function buildSky(): SkyRig {
     uniforms: {
       uTime: { value: 0 }, uDaylight: { value: 1 },
       uShine: { value: 1 }, uUnderwater: { value: 0 },
+      uWaveOffsetZ: { value: 0 },
+      uCoastA: {
+        value: Array.from({ length: 12 }, () => new THREE.Vector2(76, 0.5)),
+      },
+      uCoastB: {
+        value: Array.from({ length: 12 }, () => new THREE.Vector2(76, 0.5)),
+      },
+      uOtherOffsetZ: { value: -500 },
     },
     transparent: true,
     // DoubleSide: a superfície também é visível de baixo, ao mergulhar.
@@ -1040,8 +1065,38 @@ export function buildSky(): SkyRig {
     weather = climate;
   };
 
+  const shiftWorld = (dz: number): void => {
+    for (const cloud of clouds) cloud.pos.z += dz;
+    for (const cell of rainCellList) cell.z += dz;
+    for (let i = 2; i < boltPositions.length; i += 3) {
+      boltPositions[i] += dz;
+    }
+    boltGeo.attributes.position.needsUpdate = true;
+    flashLight.position.z += dz;
+    oceanMat.uniforms.uWaveOffsetZ.value -= dz;
+  };
+
+  const setCoasts = (
+    active: ReadonlyArray<{ radius: number; sandiness: number }>,
+    other: ReadonlyArray<{ radius: number; sandiness: number }>,
+    otherOffsetZ: number,
+  ): void => {
+    const fill = (
+      target: THREE.Vector2[],
+      coast: ReadonlyArray<{ radius: number; sandiness: number }>,
+    ): void => {
+      for (let i = 0; i < 12; i++) {
+        const control = coast[i % coast.length];
+        target[i].set(control.radius, control.sandiness);
+      }
+    };
+    fill(oceanMat.uniforms.uCoastA.value as THREE.Vector2[], active);
+    fill(oceanMat.uniforms.uCoastB.value as THREE.Vector2[], other);
+    oceanMat.uniforms.uOtherOffsetZ.value = otherOffsetZ;
+  };
+
   return {
-    group, sun, update, setUnderwater,
+    group, sun, update, setUnderwater, shiftWorld, setCoasts,
     rainCells: () => rainCellList,
     rainAt: (x: number, z: number) => rainCoverageAt(rainCellList, x, z),
     setShadowSettings, setCloudAmount, setBillboardQuality,

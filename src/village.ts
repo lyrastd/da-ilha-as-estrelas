@@ -12,6 +12,12 @@ import {
  * atracar — base habitada para futuras melhorias (tribo, comércio,
  * plantio), sem NPC ainda. Geometria estática mesclada por
  * material: a vila inteira são poucas chamadas de desenho.
+ *
+ * Janelas lendo a luz real (v16): vão de verdade na parede com
+ * moldura, travessas e vidro. De dia o vidro é escuro/reflete o
+ * céu; à noite só acende onde há lampião interno de verdade
+ * iluminando o interior ao entrar — casa sem luz fica escura.
+ * Poste de lampião da praça segue a mesma regra: só à noite.
  */
 
 const MATS = {
@@ -28,8 +34,20 @@ const MATS = {
   stone: new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 }),
   path: new THREE.MeshStandardMaterial({ color: 0xcbb489, flatShading: true, roughness: 1 }),
   plaza: new THREE.MeshStandardMaterial({ color: 0xbfae8d, flatShading: true, roughness: 1 }),
-  window: new THREE.MeshStandardMaterial({
-    color: 0xffd98a, emissive: 0xcc7a1e, emissiveIntensity: 0.75,
+  // Vidro de casa COM luz interna: de dia vidro de céu, à noite
+  // aceso pelo lampião de dentro (updateLighting manda).
+  windowLit: new THREE.MeshStandardMaterial({
+    color: 0x8fb4c4, emissive: 0xff9a3c, emissiveIntensity: 0,
+    flatShading: true, roughness: 0.25, transparent: true, opacity: 0.5,
+  }),
+  // Vidro de casa SEM luz: escuro de dia e de noite.
+  windowDark: new THREE.MeshStandardMaterial({
+    color: 0x5d7684, emissive: 0x000000, emissiveIntensity: 0,
+    flatShading: true, roughness: 0.25, transparent: true, opacity: 0.55,
+  }),
+  // Lampião (interno e poste da praça): apagado de dia.
+  lampGlow: new THREE.MeshStandardMaterial({
+    color: 0xd8cfb8, emissive: 0xffa64d, emissiveIntensity: 0,
     flatShading: true, roughness: 0.4,
   }),
   clothA: new THREE.MeshStandardMaterial({ color: 0xb84a3a, flatShading: true, roughness: 1, side: THREE.DoubleSide }),
@@ -50,6 +68,21 @@ export interface Village {
   insideInterior: (x: number, z: number) => boolean;
   signPosition: THREE.Vector3;
   houseDoors: THREE.Vector3[];
+  /** Quais casas têm luz interna de verdade (v16). */
+  litHouses: boolean[];
+  /**
+   * Janela lendo a luz real (v16): daylight 1 = dia, 0 = noite.
+   * Vidro, emissivo e luzes internas/postes acompanham juntos.
+   */
+  updateLighting: (daylight: number, playerX: number, playerZ: number) => void;
+  /** Estado legível p/ bancada/teste. */
+  lightingState: () => {
+    nightFactor: number;
+    litEmissive: number;
+    darkEmissive: number;
+    lampEmissive: number;
+    interiorLightsOn: number;
+  };
 }
 
 /** Clareiras para vegetação/fontes não nascerem dentro da vila. */
@@ -116,8 +149,13 @@ class Batch {
     for (const [mat, geos] of this.parts) {
       if (geos.length === 0) continue;
       const mesh = new THREE.Mesh(mergeGeometries(geos), MATS[mat]);
-      mesh.castShadow = mat !== 'path' && mat !== 'plaza';
+      mesh.castShadow = mat !== 'path' && mat !== 'plaza'
+        && mat !== 'windowLit' && mat !== 'windowDark'
+        && mat !== 'lampGlow';
       mesh.receiveShadow = true;
+      if (mat === 'windowLit' || mat === 'windowDark') {
+        mesh.renderOrder = 2;
+      }
       mesh.name = `vila-${mat}`;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
@@ -139,6 +177,14 @@ function rotateLocal(
 }
 
 export function buildVillage(): Village {
+  const steps = buildVillageSteps();
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** Vila em fatias (v16): pré-montagem da travessia sem travar. */
+export function* buildVillageSteps(): Generator<void, Village> {
   const group = new THREE.Group();
   group.name = 'vila-e-porto';
   const batch = new Batch();
@@ -225,14 +271,25 @@ export function buildVillage(): Village {
   for (const [x, z] of [[-7, 27], [7, 27], [-7, 42], [7, 42], [0, 58], [0, 70]] as const) {
     const y = terrainHeight(x, z);
     batch.cyl('woodDark', 0.07, 0.1, 3.0, x, y + 1.5, z);
-    batch.box('window', 0.42, 0.55, 0.42, x, y + 3.15, z);
+    // Lampião do poste: vidro apagado de dia, aceso à noite (v16).
+    batch.box('lampGlow', 0.42, 0.55, 0.42, x, y + 3.15, z);
     batch.cone('woodDark', 0.42, 0.35, x, y + 3.58, z, 0, Math.PI / 4, 0, 4);
     colliders.push({ x, z, radius: 0.22, topY: y + 3 });
   }
+  yield;
 
-  // Casas entráveis: parede com vão de porta, piso, telhado de
-  // duas águas, janela acesa, varanda, chaminé e mobília simples.
-  for (const house of VILLAGE_HOUSES) {
+  // Casas entráveis: parede com vão de porta e de janela, piso,
+  // telhado de duas águas, varanda, chaminé e mobília simples.
+  // Parte das casas tem lampião interno de verdade (v16); as
+  // outras ficam escuras à noite — janela acesa só onde há luz.
+  const LIT_HOUSES = new Set([0, 2, 3, 5, 7, 8]);
+  const litHouses: boolean[] = [];
+  const interiorLights: Array<{
+    light: THREE.PointLight; x: number; z: number;
+  }> = [];
+  for (const [houseIndex, house] of VILLAGE_HOUSES.entries()) {
+    const lit = LIT_HOUSES.has(houseIndex);
+    litHouses.push(lit);
     const s = house.scale;
     const floorY = terrainHeight(house.x, house.z) + 0.22;
     houseFloors.push({ house, floorY });
@@ -252,23 +309,86 @@ export function buildVillage(): Village {
     // Fundação e piso.
     boxLocal('stone', 5.7, 0.45, 4.9, 0, -0.05, 0);
     boxLocal('woodPale', 5.4, 0.16, 4.6, 0, 0.16, 0);
-    // Fundo e laterais inteiros; frente com vão de porta no meio.
+    // Fundo inteiro; frente e laterais com vão de janela de
+    // verdade (v16): a luz de dentro sai pelo vidro e o
+    // interior se lê de fora — nada de caixa amarela colada.
     boxLocal(wall, 5.4, 2.55, 0.24, 0, 1.48, -2.18);
-    boxLocal(wall, 0.24, 2.55, 4.6, -2.58, 1.48, 0);
-    boxLocal(wall, 0.24, 2.55, 4.6, 2.58, 1.48, 0);
-    boxLocal(wall, 1.95, 2.55, 0.24, -1.72, 1.48, 2.18);
-    boxLocal(wall, 1.95, 2.55, 0.24, 1.72, 1.48, 2.18);
+    // Frente: porta no meio, janela de cada lado (centro ±1,72,
+    // vão 0,85×0,95 com centro a 1,65 do piso).
+    for (const sign of [-1, 1]) {
+      boxLocal(wall, 0.55, 2.55, 0.24, sign * 2.42, 1.48, 2.18);
+      boxLocal(wall, 0.55, 2.55, 0.24, sign * 1.02, 1.48, 2.18);
+      boxLocal(wall, 0.85, 0.97, 0.24, sign * 1.72, 0.69, 2.18);
+      boxLocal(wall, 0.85, 0.63, 0.24, sign * 1.72, 2.44, 2.18);
+    }
     boxLocal(wall, 1.5, 0.5, 0.24, 0, 2.52, 2.18);
+    // Laterais: uma janela em cada (vão 0,95×0,85, centro 1,65).
+    for (const [sign, wz] of [[-1, 0.4], [1, -0.4]] as const) {
+      const x = sign * 2.58;
+      const z0 = -2.3;
+      const z1 = 2.3;
+      const w0 = wz - 0.475;
+      const w1 = wz + 0.475;
+      boxLocal(wall, 0.24, 2.55, w0 - z0, x, 1.48, (z0 + w0) / 2);
+      boxLocal(wall, 0.24, 2.55, z1 - w1, x, 1.48, (w1 + z1) / 2);
+      boxLocal(wall, 0.24, 1.02, 0.95, x, 0.72, wz);
+      boxLocal(wall, 0.24, 0.68, 0.95, x, 2.42, wz);
+    }
     // Vigas de canto e lintel.
     for (const [lx, lz] of [[-2.58, -2.18], [2.58, -2.18], [-2.58, 2.18], [2.58, 2.18]] as const) {
       boxLocal('woodDark', 0.3, 2.8, 0.3, lx, 1.55, lz);
     }
     boxLocal('woodDark', 1.7, 0.22, 0.34, 0, 2.32, 2.2);
-    // Janelas acesas na frente e nas laterais.
-    boxLocal('window', 0.85, 0.95, 0.08, -1.72, 1.65, 2.33);
-    boxLocal('window', 0.85, 0.95, 0.08, 1.72, 1.65, 2.33);
-    boxLocal('window', 0.08, 0.85, 0.95, -2.73, 1.65, 0.4);
-    boxLocal('window', 0.08, 0.85, 0.95, 2.73, 1.65, -0.4);
+    // Janela completa no vão: moldura, travessas em cruz e
+    // vidro fino no plano da parede. O vidro é o da luz real
+    // da casa — aceso à noite só onde há lampião dentro.
+    const glass: MatKey = lit ? 'windowLit' : 'windowDark';
+    const windowFront = (cx: number): void => {
+      boxLocal('woodDark', 1.03, 0.1, 0.34, cx, 2.17, 2.18);
+      boxLocal('woodDark', 1.03, 0.1, 0.38, cx, 1.13, 2.18);
+      boxLocal('woodDark', 0.1, 1.14, 0.34, cx - 0.47, 1.65, 2.18);
+      boxLocal('woodDark', 0.1, 1.14, 0.34, cx + 0.47, 1.65, 2.18);
+      boxLocal('woodDark', 0.055, 0.95, 0.07, cx, 1.65, 2.18);
+      boxLocal('woodDark', 0.85, 0.055, 0.07, cx, 1.65, 2.18);
+      boxLocal(glass, 0.85, 0.95, 0.04, cx, 1.65, 2.18);
+    };
+    const windowSide = (sign: number, wz: number): void => {
+      const x = sign * 2.58;
+      boxLocal('woodDark', 0.34, 0.1, 1.13, x, 2.12, wz);
+      boxLocal('woodDark', 0.38, 0.1, 1.13, x, 1.18, wz);
+      boxLocal('woodDark', 0.34, 1.04, 0.1, x, 1.65, wz - 0.52);
+      boxLocal('woodDark', 0.34, 1.04, 0.1, x, 1.65, wz + 0.52);
+      boxLocal('woodDark', 0.07, 0.85, 0.055, x, 1.65, wz);
+      boxLocal('woodDark', 0.07, 0.055, 0.95, x, 1.65, wz);
+      boxLocal(glass, 0.04, 0.85, 0.95, x, 1.65, wz);
+    };
+    windowFront(-1.72);
+    windowFront(1.72);
+    windowSide(-1, 0.4);
+    windowSide(1, -0.4);
+    // Lampião interno pendurado (só nas casas acesas): a fonte
+    // visível da luz que a janela mostra à noite.
+    if (lit) {
+      const lampAt = at(-0.55, 2.18, -0.15);
+      const cordAt = at(-0.55, 2.62, -0.15);
+      batch.cyl(
+        'woodDark', 0.02 * s, 0.02 * s, 0.55 * s,
+        cordAt.x, cordAt.y, cordAt.z,
+      );
+      batch.cone(
+        'woodDark', 0.3 * s, 0.24 * s,
+        lampAt.x, lampAt.y + 0.16 * s, lampAt.z, 0, 0, 0, 8,
+      );
+      batch.add(
+        'lampGlow', new THREE.IcosahedronGeometry(0.15 * s, 0),
+        lampAt.x, lampAt.y, lampAt.z,
+      );
+      const light = new THREE.PointLight(0xffa54d, 0, 11, 1.7);
+      light.position.set(lampAt.x, lampAt.y, lampAt.z);
+      light.visible = false;
+      group.add(light);
+      interiorLights.push({ light, x: house.x, z: house.z });
+    }
     // Telhado de duas águas com beiral e cumeeira.
     boxLocal(roof, 3.45, 0.18, 5.35, -1.48, 3.42, 0, 0.62);
     boxLocal(roof, 3.45, 0.18, 5.35, 1.48, 3.42, 0, -0.62);
@@ -315,6 +435,7 @@ export function buildVillage(): Village {
     for (const lx of [-2.3, -1.55, 1.55, 2.3]) wallCollider(lx, 2.18);
     const door = rotateLocal(house, 0, 3.1);
     houseDoors.push(new THREE.Vector3(door.x, floorY + 1.25 * s, door.z));
+    yield;
   }
 
   // Porto: píer de madeira sobre a água, postes, defensas,
@@ -378,7 +499,57 @@ export function buildVillage(): Village {
   colliders.push({ x: signX, z: signZ, radius: 0.25, topY: signY + 2.7 });
   const signPosition = new THREE.Vector3(signX, signY + 2.0, signZ);
 
+  yield;
   batch.build(group);
+
+  // Luz dos postes: praça e caminho do porto, só à noite (v16).
+  const lampLights: Array<{
+    light: THREE.PointLight; x: number; z: number;
+  }> = [];
+  for (const [x, z] of [
+    [VILLAGE_CENTER.x, VILLAGE_CENTER.z + 0.5], [0, 64],
+  ] as const) {
+    const light = new THREE.PointLight(0xffa54d, 0, 17, 1.7);
+    light.position.set(x, terrainHeight(x, z) + 3.3, z);
+    light.visible = false;
+    group.add(light);
+    lampLights.push({ light, x, z });
+  }
+
+  // Janela lendo a luz real (v16): um fator de noite manda no
+  // vidro, no emissivo e nas luzes — nunca um sem o outro.
+  let nightFactor = 0;
+  const dayGlass = new THREE.Color(0x8fb4c4);
+  const warmGlass = new THREE.Color(0xffc978);
+  const darkGlass = new THREE.Color(0x10161f);
+  const dayLamp = new THREE.Color(0xd8cfb8);
+  const warmLamp = new THREE.Color(0xffd9a0);
+  const updateLighting = (
+    daylight: number, playerX: number, playerZ: number,
+  ): void => {
+    const t = Math.min(1, Math.max(0, (0.55 - daylight) / 0.55));
+    nightFactor = t * t * (3 - 2 * t);
+    const n = nightFactor;
+    MATS.windowLit.color.copy(dayGlass).lerp(warmGlass, n);
+    MATS.windowLit.emissiveIntensity = 1.7 * n;
+    MATS.windowLit.opacity = 0.5 + 0.38 * n;
+    MATS.windowDark.color.copy(dayGlass).lerp(darkGlass, n);
+    MATS.windowDark.emissiveIntensity = 0;
+    MATS.windowDark.opacity = 0.55 + 0.25 * n;
+    MATS.lampGlow.color.copy(dayLamp).lerp(warmLamp, n);
+    MATS.lampGlow.emissiveIntensity = 2.3 * n;
+    for (const { light, x, z } of interiorLights) {
+      const near = Math.hypot(x - playerX, z - playerZ) < 70;
+      light.visible = n > 0.03 && near;
+      light.intensity = 11 * n;
+    }
+    for (const { light, x, z } of lampLights) {
+      const near = Math.hypot(x - playerX, z - playerZ) < 80;
+      light.visible = n > 0.03 && near;
+      light.intensity = 15 * n;
+    }
+  };
+  updateLighting(1, 0, 0);
 
   const platformHeightAt = (
     x: number, z: number, feetY: number,
@@ -430,5 +601,16 @@ export function buildVillage(): Village {
     insideInterior,
     signPosition,
     houseDoors,
+    litHouses,
+    updateLighting,
+    lightingState: () => ({
+      nightFactor,
+      litEmissive: MATS.windowLit.emissiveIntensity,
+      darkEmissive: MATS.windowDark.emissiveIntensity,
+      lampEmissive: MATS.lampGlow.emissiveIntensity,
+      interiorLightsOn: interiorLights.filter(
+        ({ light }) => light.visible && light.intensity > 0,
+      ).length,
+    }),
   };
 }

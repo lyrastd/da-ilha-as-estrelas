@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import {
   advanceGameHours, dayPeriod, formatHour, hourOfDay, START_HOUR,
+  sunState,
 } from './daynight';
 import { BookView, buildBookPages, buildLoosePage } from './book';
 import {
@@ -9,7 +10,9 @@ import {
 } from './density';
 import { iconSvg } from './icons';
 import { ArmView } from './armview';
-import { buildHandViewModels } from './handview';
+import {
+  buildHandViewModelsSteps, buildToolModelsSteps,
+} from './handview';
 import {
   Exploration, cabinSpec, fullCabinComponents, fullWreckComponents,
   migrateLegacyWreck, wreckSpec,
@@ -82,7 +85,7 @@ import {
 import {
   ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, CROSSING_ROUTE_HALF_WIDTH,
   ISLAND_PROFILES, ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
-  VILLAGE_PORT, arrivalPoint, crossingDestination, globalPosition,
+  VILLAGE_PORT, crossingDestination, globalPosition,
   insideVillageBuiltArea, mergeSave, partitionSave, seaCurrentAt,
   type IslandId,
 } from './world';
@@ -342,6 +345,45 @@ export interface VoyageState {
   swimming?: boolean;
   cargoLog: PhysicalLog | null;
   heldLog: PhysicalLog | null;
+}
+
+/**
+ * Estado do jogador que viaja entre ilhas (v16): transferido
+ * por objeto no rebasing da travessia contínua, sem passar por
+ * recarregar a página. Barco/troncos já vêm com z deslocado
+ * para o referencial da ilha de destino.
+ */
+export interface TravelerState {
+  inventory: Inventory;
+  crafted: CraftedItem[];
+  looseParts: LoosePart[];
+  discoveries: string[];
+  equippedId: string | null;
+  shellEquipped: boolean;
+  bookTaken: boolean;
+  pagesTaken: BookSpot[];
+  bookPage: number;
+  skewerMeat: { toolId: string; roast: RoastState } | null;
+  gameHours: number;
+  graphics: GraphicsSettings;
+  notebook: NotebookState | null;
+  projects: ActiveProject[];
+  completedSelections: Record<string, ConstructionSelection>;
+  craftMode: 'inventar' | 'alvo';
+  craftTarget: string | null;
+  fusionSelection: ConstructionSelection;
+  boat: PlacedStructure | null;
+  cargoLog: PhysicalLog | null;
+  heldLog: PhysicalLog | null;
+  /** Mão/braço herdados (v16): não reconstruir nem recarregar GLB. */
+  hand: {
+    group: THREE.Group;
+    models: Map<ToolKind, THREE.Group>;
+    shell: THREE.Group | null;
+    shellWater: THREE.Mesh | null;
+    skewerMeat: THREE.Mesh | null;
+    armView: ArmView | null;
+  } | null;
 }
 
 const dummy = new THREE.Object3D();
@@ -653,6 +695,28 @@ interface CampfireVisual {
 
 export class ResourceSystem {
   readonly group = new THREE.Group();
+  /** Ilha desta instância (v16): cada pacote é de uma ilha. */
+  readonly islandId: IslandId;
+  /**
+   * Instância vigente (v16): a dormente pré-montada além da
+   * névoa não responde input/HUD nem grava o save do jogador.
+   */
+  active = false;
+  private abort = new AbortController();
+  private hudBuilt = false;
+  private inputBound = false;
+  private cameraRef: THREE.PerspectiveCamera;
+  private deferredBuild = false;
+  /**
+   * Pedido de travessia contínua (v16): cruzou o meio do
+   * caminho; o main rebasa se o destino já estiver pronto.
+   * Retorna true se o rebasing aconteceu neste quadro.
+   */
+  onCrossingRequest: ((destination: IslandId) => boolean) | null = null;
+  private crossingPending: IslandId | null = null;
+  /** Seção da construção em fatias (bancada mede a pior). */
+  constructLabel = 'inicio';
+  private landSightedDone = false;
   /** Opções gráficas vigentes (menu, v18); persistem neste save. */
   graphicsSettings: GraphicsSettings;
   /** Relógio do jogo: horas acumuladas (dia = 12 min reais). */
@@ -673,7 +737,7 @@ export class ResourceSystem {
     return hourOfDay(this.gameHours);
   }
   /** Colisores dos pontos de exploração (main soma aos da vegetação). */
-  readonly colliders: CircleCollider[];
+  colliders: CircleCollider[] = [];
   private items: ResourceItem[] = [];
   private meshes = new Map<ResourceType, ChunkedInstances>();
   /** Instâncias das porções coletáveis (frutinhas / lâminas). */
@@ -718,8 +782,7 @@ export class ResourceSystem {
   private fishingLine: THREE.Line | null = null;
   /** Barco embarcado agora + pontes com o jogador (main liga). */
   private boatAboard: PlacedStructure | null = null;
-  /** Travessia v14: fade de mar aberto antes de trocar a ilha. */
-  private crossing: { destination: IslandId; t: number } | null = null;
+  /** Travessia legada no save (v14/v15): só chegada inicial. */
   private voyage: VoyageState | null = null;
   /** Chegada de travessia: main posiciona o jogador (barco ou nado). */
   arrival: {
@@ -764,14 +827,14 @@ export class ResourceSystem {
     t: number;
     duration: number;
   } | null = null;
-  private wildlife: Wildlife;
-  private ring: THREE.Mesh;
+  private wildlife!: Wildlife;
+  private ring!: THREE.Mesh;
   private ringPhase = 0;
 
   // --- Camada 3 ---
   private vegetation: Vegetation;
   private exploration: Exploration;
-  private interactables: Interactable[];
+  private interactables!: Interactable[];
   private crafted: CraftedItem[] = [];
   private looseParts: LoosePart[] = [];
   private discoveries = new Set<string>();
@@ -842,7 +905,7 @@ export class ResourceSystem {
   private lastPlayerPos = new THREE.Vector3();
   private lastCamDir = new THREE.Vector3(0, 0, -1);
   private craftSeq = 0;
-  private bookView = new BookView();
+  private bookView: BookView;
   private bookPage = 0;
   /** Zonas de resistência dos arbustos/tufos (atravessar desacelera). */
   private brushZones: Array<SlowZone & { y: number; id: string }> = [];
@@ -910,8 +973,13 @@ export class ResourceSystem {
     vegetation: Vegetation,
     camera: THREE.PerspectiveCamera,
     graphicsSettings?: GraphicsSettings,
+    options: { deferred?: boolean; islandId?: IslandId } = {},
   ) {
     this.group.name = 'recursos';
+    this.islandId = options.islandId ?? ACTIVE_ISLAND;
+    this.deferredBuild = options.deferred === true;
+    this.cameraRef = camera;
+    this.bookView = new BookView(this.abort.signal);
     this.vegetation = vegetation;
     this.graphicsSettings = graphicsSettings
       ?? defaultGraphicsSettings(Math.min(window.innerWidth, window.innerHeight) < 700);
@@ -932,8 +1000,7 @@ export class ResourceSystem {
     this.treeGrid = new PointGrid(
       vegetation.treeSpots.map((tree, index) => ({ x: tree.x, z: tree.z, index })), 8,
     );
-    this.exploration = new Exploration();
-    this.colliders = this.exploration.colliders;
+    this.exploration = new Exploration(options.deferred === true);
     this.group.add(this.exploration.group);
     this.group.add(this.placedGroup);
     this.group.add(this.placementGroup);
@@ -943,10 +1010,44 @@ export class ResourceSystem {
     this.fishingGroup.visible = false;
     this.group.add(this.fishingGroup);
     this.buildPlacementPreview();
+    if (!options.deferred) {
+      const steps = this.constructSteps();
+      let step = steps.next();
+      while (!step.done) step = steps.next();
+      this.activate();
+      if (this.arrival) {
+        // Chegada legada (save v14/v15 com travessia gravada):
+        // som e aviso no evento real; grava sem a travessia.
+        sounds.landSighted({ x: this.arrival.x, z: this.arrival.z });
+        this.showTextPopup(
+          this.arrival.island === 'vila'
+            ? 'Terra à vista — a vila e seu porto ao norte'
+            : 'Terra à vista — de volta à ilha do naufrágio',
+          this.boatAboard?.kind,
+        );
+        this.save();
+      }
+    }
+  }
+
+  /**
+   * Construção em fatias (v16): exploração, fontes, malhas,
+   * fauna, save da ilha, troncos e mão — cada seção cede o
+   * quadro para a travessia não travar enquanto o destino
+   * nasce além da névoa.
+   */
+  *constructSteps(): Generator<void, void> {
+    const vegetation = this.vegetation;
+    const camera = this.cameraRef;
+    this.constructLabel = 'exploracao';
+    yield* this.exploration.constructSteps();
+    this.colliders = this.exploration.colliders;
     this.wireExploration();
     this.interactables = this.exploration.interactables();
+    yield;
 
-    this.placeItems(vegetation.treeSpots, vegetation.rockSpots);
+    this.constructLabel = 'fontes';
+    yield* this.placeItemsSteps(vegetation.treeSpots, vegetation.rockSpots);
     // Arbusto de fruta segura mais (fator 0,42 no centro); tufo alto
     // de fibra segura menos (0,68). Raio acompanha o tamanho visual.
     const brushSpec: Partial<Record<ResourceType, { radius: number; factor: number }>> = {
@@ -968,9 +1069,13 @@ export class ResourceSystem {
         factor: brushSpec[i.type]!.factor,
       }));
     this.brushGrid = new PointGrid(this.brushZones, 6);
-    this.buildMeshes();
+    yield;
+    this.constructLabel = 'malhas-fontes';
+    yield* this.buildMeshesSteps();
+    yield;
     // Camada 4: animais, carcaças, buracos e soterrados. Os
     // callbacks ligam o sistema ao inventário/HUD/save daqui.
+    this.constructLabel = 'fauna';
     this.wildlife = new Wildlife({
       gainItem: (id) => this.gainItem(id, 1),
       popup: (text, icon) => this.showTextPopup(text, icon),
@@ -982,11 +1087,12 @@ export class ResourceSystem {
       },
       save: () => this.save(),
       excavationChanged: (x, z) => this.onExcavationChanged(x, z),
-    });
+    }, true);
+    yield* this.wildlife.constructSteps();
     // Bicho não atravessa tronco/pedra/estrutura e sente o
     // arbusto: colisores reais da vegetação + dinâmicos do
     // naufrágio/cabana/mesas, e as mesmas zonas do jogador.
-    this.wildlife.attachEnvironment(
+    yield* this.wildlife.attachEnvironmentSteps(
       // Vegetação/pedras + caverna (estático da exploração):
       // bicho não atravessa nenhum dos dois (v7).
       [...vegetation.colliders, ...this.exploration.colliders],
@@ -1021,24 +1127,39 @@ export class ResourceSystem {
     this.group.add(this.logGroup);
     this.group.add(this.yardPreviewGroup);
     this.buildYardPreview();
+    yield;
+    this.constructLabel = 'save';
     this.loadSave();
+    this.constructLabel = 'troncos';
     this.initLayer5();
+    yield;
     // Save antigo ganhou a população redistribuída: grava a
     // versão nova para a migração acontecer uma vez só, com
     // inventário/construções/livro/buracos já carregados.
     if (this.wildlife.populationMigrated) this.save();
     // Save com buracos: vegetação/objetos assentam onde o solo
     // sumiu e estruturas conferem o apoio restante já na entrada.
-    this.vegetation.settleExcavation(
+    this.constructLabel = 'assentar';
+    yield* this.vegetation.settleExcavationSteps(
       (x, z) => this.groundHeightAt(x, z),
       (x, z) => this.wildlife.depressionAt(x, z),
     );
+    yield;
     this.settleItemsOnLoad();
+    yield;
     this.evaluateAllSupports(true);
-    for (const item of this.items) this.refreshInstance(item);
+    yield;
+    let refreshed = 0;
+    for (const item of this.items) {
+      this.refreshInstance(item);
+      if (++refreshed % 60 === 0) yield;
+    }
     this.itemGrid = new PointGrid(this.items, 8);
     this.exploration.refresh();
+    yield;
+    this.constructLabel = 'estruturas';
     this.rebuildPlaced();
+    yield;
     for (const [index, state] of this.treeState) {
       if (state.felledUntil > Date.now()) vegetation.setTreeFelled(index, true);
     }
@@ -1056,27 +1177,270 @@ export class ResourceSystem {
     this.ring.visible = false;
     this.group.add(this.ring);
 
-    // Ferramenta na mão (primeira pessoa), presa à câmera.
-    this.buildHandModels();
+    // Ferramenta na mão (primeira pessoa), presa à câmera ao
+    // ativar — a instância dormente não rouba a mão do jogador.
+    yield;
+    this.constructLabel = 'mao';
+    // Dormente não constrói mão/braço (v16): herda os da ilha
+    // de partida no rebasing — sem reconstruir modelos nem
+    // recarregar o GLB no meio da travessia.
+    if (!this.deferredBuild) yield* this.buildHandModelsSteps();
+    this.constructLabel = 'mao-layout';
+    yield;
     this.layoutHand(camera);
-    camera.add(this.handGroup);
+    this.constructLabel = 'mao-refresh';
+    yield;
     this.refreshHand();
+  }
 
-    this.buildHud();
-    this.bindInput();
-    this.updateObjective();
-    if (this.arrival) {
-      // Terra à vista: som e aviso no evento real da chegada;
-      // grava já sem a travessia para não duplicar o barco.
-      sounds.landSighted({ x: this.arrival.x, z: this.arrival.z });
-      this.showTextPopup(
-        this.arrival.island === 'vila'
-          ? 'Terra à vista — a vila e seu porto ao norte'
-          : 'Terra à vista — de volta à ilha do naufrágio',
-        this.boatAboard?.kind,
-      );
-      this.save();
+  /**
+   * Vira a instância vigente (v16): mão na câmera, HUD e input
+   * passam a ser dela. A dormente nunca chamou isto.
+   */
+  activate(): void {
+    this.active = true;
+    this.cameraRef.add(this.handGroup);
+    if (!this.hudBuilt) {
+      this.buildHud();
+      this.hudBuilt = true;
+    } else {
+      this.refreshCounts();
+      this.refreshPanel();
+      this.refreshHotbar();
     }
+    if (!this.inputBound) {
+      this.bindInput();
+      this.inputBound = true;
+    }
+    this.updateObjective();
+    this.refreshHand();
+    this.refreshPrompt();
+  }
+
+  /** Sai de cena (v16): solta mão, listeners e livro. */
+  deactivate(): void {
+    this.active = false;
+    this.handGroup.removeFromParent();
+    this.bookView.close(true);
+    this.abort.abort();
+  }
+
+  /** Descarta a ilha antiga atrás da névoa (v16). */
+  dispose(): void {
+    this.deactivate();
+    this.group.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh && !(object as THREE.Points).isPoints) return;
+      mesh.geometry?.dispose();
+      const materials = Array.isArray(mesh.material)
+        ? mesh.material : [mesh.material];
+      for (const material of materials) material?.dispose();
+    });
+    this.handGroup.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry?.dispose();
+      const materials = Array.isArray(mesh.material)
+        ? mesh.material : [mesh.material];
+      for (const material of materials) material?.dispose();
+    });
+  }
+
+  /**
+   * Exporta o viajante deslocando barco/troncos de `shiftZ`
+   * para o referencial do destino (v16). Barco e troncos que
+   * viajam saem desta ilha — salvar depois não duplica nada.
+   */
+  exportTravelerState(shiftZ: number): TravelerState {
+    const boat = this.boatAboard;
+    const cargoLog = boat?.boat?.cargoLogId
+      ? this.logs.find((l) => l.id === boat.boat!.cargoLogId) ?? null
+      : null;
+    const heldLog = this.heldLog();
+    if (boat) {
+      boat.z += shiftZ;
+      this.placed = this.placed.filter((pl) => pl !== boat);
+      this.boatAboard = null;
+    }
+    const traveling = new Set(
+      [cargoLog?.id, heldLog?.id].filter(Boolean) as string[],
+    );
+    for (const log of [cargoLog, heldLog]) {
+      if (log) log.z += shiftZ;
+    }
+    if (cargoLog) cargoLog.state = 'barco';
+    this.logs = this.logs.filter((l) => !traveling.has(l.id));
+    if (heldLog) this.heldLogId = null;
+    this.voyage = null;
+    const handGroup = this.handGroup;
+    handGroup.removeFromParent();
+    this.handGroup = new THREE.Group();
+    this.armView = null;
+    return {
+      inventory: this.inventory,
+      crafted: this.crafted,
+      looseParts: this.looseParts,
+      discoveries: [...this.discoveries],
+      equippedId: this.equippedId,
+      shellEquipped: this.shellEquipped,
+      bookTaken: this.exploration.state.bookTaken,
+      pagesTaken: [...this.exploration.state.pagesTaken],
+      bookPage: this.bookPage,
+      skewerMeat: this.skewerMeat,
+      gameHours: this.gameHours,
+      graphics: this.graphicsSettings,
+      notebook: this.notebook,
+      projects: this.projects,
+      completedSelections: this.completedSelections,
+      craftMode: this.craftMode,
+      craftTarget: this.craftTarget,
+      fusionSelection: this.fusionSelection,
+      boat,
+      cargoLog,
+      heldLog,
+      hand: {
+        group: handGroup,
+        models: this.handModels,
+        shell: this.shellModel,
+        shellWater: this.shellWaterMesh,
+        skewerMeat: this.fallbackSkewerMeat,
+        armView: this.armView,
+      },
+    };
+  }
+
+  /** Recebe o viajante no rebasing (v16), já no referencial daqui. */
+  applyTravelerState(
+    state: TravelerState, playerPos?: THREE.Vector3,
+  ): void {
+    if (playerPos) {
+      this.lastPlayerPos.copy(playerPos);
+      this.currentPlayerPos = playerPos;
+    }
+    this.inventory = state.inventory;
+    this.crafted = state.crafted;
+    this.looseParts = state.looseParts;
+    this.discoveries = new Set(state.discoveries);
+    this.discoveries.add(this.islandId === 'vila' ? 'vila' : 'retorno');
+    this.equippedId = state.equippedId;
+    this.shellEquipped = state.shellEquipped;
+    this.exploration.state.bookTaken = state.bookTaken;
+    this.exploration.state.pagesTaken = [...state.pagesTaken];
+    this.bookPage = state.bookPage;
+    this.skewerMeat = state.skewerMeat;
+    this.roastHold = false;
+    this.gameHours = state.gameHours;
+    this.wildlife.gameHours = state.gameHours;
+    this.graphicsSettings = state.graphics;
+    this.notebook = state.notebook;
+    this.projects = state.projects;
+    this.completedSelections = state.completedSelections;
+    this.craftMode = state.craftMode;
+    this.craftTarget = state.craftTarget;
+    this.fusionSelection = state.fusionSelection;
+    this.voyage = null;
+    this.arrival = null;
+    this.crossingPending = null;
+    this.landSightedDone = false;
+    this.dockedAtPort = false;
+    // Troncos que viajam: id novo se colidir com tronco daqui.
+    const adoptLog = (log: PhysicalLog | null): PhysicalLog | null => {
+      if (!log) return null;
+      if (this.logs.some((l) => l.id === log.id)) {
+        log.id = `log-${this.logNextId++}`;
+      }
+      this.logs.push(log);
+      return log;
+    };
+    const cargoLog = adoptLog(state.cargoLog);
+    const heldLog = adoptLog(state.heldLog);
+    if (heldLog) this.heldLogId = heldLog.id;
+    if (state.boat?.boat) {
+      if (cargoLog) state.boat.boat.cargoLogId = cargoLog.id;
+      this.placed.push(state.boat);
+      this.boatAboard = state.boat;
+    }
+    if (state.hand) {
+      this.handGroup = state.hand.group;
+      this.handModels = state.hand.models;
+      this.shellModel = state.hand.shell;
+      this.shellWaterMesh = state.hand.shellWater;
+      this.fallbackSkewerMeat = state.hand.skewerMeat;
+      this.armView = state.hand.armView;
+      this.armView?.setOnReady(() => this.refreshHand());
+      this.layoutHand(this.cameraRef);
+    }
+    this.rebuildPlaced();
+    this.rebuildLogVisuals();
+    this.exploration.refresh();
+    this.refreshHand();
+    this.updateObjective();
+  }
+
+  /** Janelas da vila lendo a luz real (v16), se houver vila. */
+  updateVillageLighting(
+    daylight: number, playerX: number, playerZ: number,
+  ): void {
+    this.exploration.village?.updateLighting(daylight, playerX, playerZ);
+  }
+
+  /** Estado das janelas p/ bancada/teste (v16). */
+  villageLightingState(): Record<string, unknown> | null {
+    const village = this.exploration.village;
+    if (!village) return null;
+    return { litHouses: village.litHouses, ...village.lightingState() };
+  }
+
+  /**
+   * Ilha dormente pré-montada (v16): só o visual acompanha —
+   * impostores, streaming, janelas da vila e fauna longe do
+   * jogador no referencial dela. Input/HUD/save, nunca.
+   */
+  updateDormantVisuals(
+    dt: number,
+    camLocal: THREE.Vector3,
+    daylight: number,
+    playerLocalX: number,
+    playerLocalZ: number,
+    gameHours: number,
+  ): void {
+    if (this.active) return;
+    this.gameHours = gameHours;
+    this.wildlife.gameHours = gameHours;
+    this.exploration.update(dt);
+    this.exploration.updateBillboards(camLocal);
+    this.updateStructureBillboards(camLocal);
+    this.updateVillageLighting(daylight, playerLocalX, playerLocalZ);
+    const sets = this.streamSets;
+    for (let i = 0; i < Math.min(3, sets.length); i++) {
+      sets[this.streamCursor % sets.length]
+        .updateVisibility(camLocal, 2);
+      this.streamCursor++;
+    }
+    tmpVec.set(playerLocalX, CONFIG.player.swimEyeHeight, playerLocalZ);
+    this.wildlife.update(dt, tmpVec, tmpDir, 0);
+  }
+
+  /** Streaming inicial da ilha pré-montada ao ficar pronta (v16). */
+  refreshStreamVisibility(camLocal: THREE.Vector3): void {
+    for (const set of this.streamSets) {
+      set.updateVisibility(camLocal, Infinity);
+    }
+    this.exploration.updateBillboards(camLocal);
+    this.updateStructureBillboards(camLocal);
+  }
+
+  /** Terra à vista quando a costa de destino entra na névoa (v16). */
+  noteLandSighted(pos: { x: number; z: number }): void {
+    if (this.landSightedDone) return;
+    this.landSightedDone = true;
+    sounds.landSighted(pos);
+    this.showTextPopup(
+      this.islandId === 'origem'
+        ? 'Terra à vista — a vila e seu porto ao norte'
+        : 'Terra à vista — de volta à ilha do naufrágio',
+      this.boatAboard?.kind,
+    );
   }
 
   private wireExploration(): void {
@@ -2070,10 +2434,10 @@ export class ResourceSystem {
 
   // --- Posicionamento determinístico por bioma ---------------------------
 
-  private placeItems(
+  private *placeItemsSteps(
     treeSpots: readonly { x: number; z: number }[],
     rockSpots: readonly RockSpot[],
-  ): void {
+  ): Generator<void, void> {
     const rng = makeRng(CONFIG.seed ^ 0xca2a);
     const { spawn } = CONFIG.player;
     const counts = CONFIG.resources.counts;
@@ -2174,7 +2538,9 @@ export class ResourceSystem {
     for (const type of TYPES) {
       let placed = 0;
       let guard = counts[type] * 300;
+      let attempts = 0;
       while (placed < counts[type] && guard-- > 0) {
+        if (++attempts % 200 === 0) yield;
         // O primeiro de cada tipo nasce perto do spawn: o jogador
         // encontra algo coletável logo no começo, sem procurar a ilha toda.
         const nearSpawn = placed === 0;
@@ -2188,7 +2554,7 @@ export class ResourceSystem {
           z = out.z;
         }
         const h = terrainHeight(x, z);
-        if (ACTIVE_ISLAND === 'vila' && insideVillageBuiltArea(x, z)) continue;
+        if (this.islandId === 'vila' && insideVillageBuiltArea(x, z)) continue;
         if (!accept(type, x, z, h, terrainSlope(x, z))
           || !farEnough(type, x, z)) continue;
         // Arbusto/fonte não sobrepõe tronco (observação do Thiago).
@@ -2312,6 +2678,7 @@ export class ResourceSystem {
         placedGrid.insert(item);
         placed++;
       }
+      yield;
     }
   }
 
@@ -2323,8 +2690,9 @@ export class ResourceSystem {
     return 92;
   }
 
-  private buildMeshes(): void {
+  private *buildMeshesSteps(): Generator<void, void> {
     for (const type of TYPES) {
+      yield;
       const items = this.items.filter((i) => i.type === type);
       if (type === 'concha') {
         // Uma instância por concha: conjunto variado por ponto,
@@ -2551,7 +2919,7 @@ export class ResourceSystem {
       // v14: save dividido — jogador (viaja) + ilha ativa (fica).
       // Save antigo inteiro migra como jogador + ilha de origem.
       const sharedRaw = window.localStorage.getItem(SHARED_SAVE_KEY);
-      const islandRaw = window.localStorage.getItem(ISLAND_SAVE_KEYS[ACTIVE_ISLAND]);
+      const islandRaw = window.localStorage.getItem(ISLAND_SAVE_KEYS[this.islandId]);
       let merged: Record<string, unknown> | null = null;
       if (sharedRaw || islandRaw) {
         merged = mergeSave(
@@ -2563,7 +2931,7 @@ export class ResourceSystem {
           ?? window.localStorage.getItem(OLD_SAVE_KEY);
         if (raw) {
           const legacy = JSON.parse(raw) as Record<string, unknown>;
-          if (ACTIVE_ISLAND === 'origem') {
+          if (this.islandId === 'origem') {
             merged = legacy;
           } else {
             // Ativa é a vila mas só há save antigo: jogador viaja,
@@ -2944,7 +3312,7 @@ export class ResourceSystem {
       // tronco segurado nascem na ilha de destino com o jogador já
       // a bordo; a nado, só o jogador (e o tronco segurado) chega,
       // nadando rumo à costa.
-      if (data.voyage && data.voyage.destination === ACTIVE_ISLAND
+      if (data.voyage && data.voyage.destination === this.islandId
         && ((data.voyage.boat && BOAT_KINDS.includes(data.voyage.boat.kind))
           || data.voyage.swimming === true)) {
         const voyage = data.voyage;
@@ -2966,7 +3334,7 @@ export class ResourceSystem {
           this.boatAboard = boat;
         }
         this.arrival = {
-          x: voyage.x, z: voyage.z, rot: voyage.rot, island: ACTIVE_ISLAND,
+          x: voyage.x, z: voyage.z, rot: voyage.rot, island: this.islandId,
           swimming: voyage.swimming === true && !this.boatAboard,
         };
         const addLog = (log: PhysicalLog | null): void => {
@@ -2978,7 +3346,7 @@ export class ResourceSystem {
         addLog(voyage.heldLog);
         if (voyage.heldLog) this.heldLogId = voyage.heldLog.id;
         this.voyage = null;
-        this.discoveries.add(ACTIVE_ISLAND === 'vila' ? 'vila' : 'retorno');
+        this.discoveries.add(this.islandId === 'vila' ? 'vila' : 'retorno');
       }
     } catch {
       // localStorage indisponível (arquivo local restrito): joga sem salvar.
@@ -3067,11 +3435,18 @@ export class ResourceSystem {
         },
       };
       const parts = partitionSave(data as unknown as Record<string, unknown>);
-      window.localStorage.setItem(SHARED_SAVE_KEY, JSON.stringify(parts.shared));
+      // Dormente pré-montada (v16) só grava a partição da
+      // própria ilha; o save do jogador e a chave da ilha
+      // ativa são da instância vigente, nunca dela.
+      if (this.active) {
+        window.localStorage.setItem(
+          SHARED_SAVE_KEY, JSON.stringify(parts.shared),
+        );
+        window.localStorage.setItem(ACTIVE_ISLAND_KEY, this.islandId);
+      }
       window.localStorage.setItem(
-        ISLAND_SAVE_KEYS[ACTIVE_ISLAND], JSON.stringify(parts.island),
+        ISLAND_SAVE_KEYS[this.islandId], JSON.stringify(parts.island),
       );
-      window.localStorage.setItem(ACTIVE_ISLAND_KEY, ACTIVE_ISLAND);
     } catch {
       // Sem persistência neste contexto; o jogo segue normalmente.
     }
@@ -3096,7 +3471,9 @@ export class ResourceSystem {
         this.countEls.set(id, count);
         this.chipEls.set(id, chip);
       }
-      this.inventoryEl.addEventListener('click', () => this.togglePanel());
+      this.inventoryEl.addEventListener(
+        'click', () => this.togglePanel(), { signal: this.abort.signal },
+      );
     }
     this.refreshCounts();
     this.refreshPanel();
@@ -4028,7 +4405,7 @@ export class ResourceSystem {
     if (!this.objectiveEl) return;
     const total = ITEM_IDS.reduce((sum, id) => sum + this.total(id), 0);
     let text: string;
-    if (ACTIVE_ISLAND === 'vila') {
+    if (this.islandId === 'vila') {
       text = 'Vila: casas, praça e porto — atracar no píer e explorar a ilha';
     } else if (this.discoveries.size === 0) {
       text = total >= 3
@@ -4098,7 +4475,11 @@ export class ResourceSystem {
   // --- Interação ----------------------------------------------------------
 
   private bindInput(): void {
+    // Listeners morrem com a instância (v16): ilha antiga
+    // descartada não responde input nem duplica toggles.
+    const signal = this.abort.signal;
     window.addEventListener('keydown', (e) => {
+      if (!this.active) return;
       if (this.bookView.isOpen) {
         if (e.code === 'ArrowRight') this.bookView.turn(1);
         else if (e.code === 'ArrowLeft') this.bookView.turn(-1);
@@ -4132,7 +4513,7 @@ export class ResourceSystem {
         if (tool) this.equip(tool.id);
         else if (index === this.crafted.length) this.equipShell();
       }
-    });
+    }, { signal });
     // Clique com ferramenta na mão = golpe/usar (desktop, pointer
     // lock). O primeiro clique só captura o mouse; os seguintes usam.
     window.addEventListener('mousedown', (e) => {
@@ -4156,12 +4537,12 @@ export class ResourceSystem {
         return;
       }
       if (this.equipped() || this.shellEquipped) this.useTool();
-    });
-    window.addEventListener('mouseup', () => this.stopRoastHold());
-    window.addEventListener('blur', () => this.stopRoastHold());
+    }, { signal });
+    window.addEventListener('mouseup', () => this.stopRoastHold(), { signal });
+    window.addEventListener('blur', () => this.stopRoastHold(), { signal });
     window.addEventListener('keyup', (e) => {
       if (e.code === 'KeyE') this.stopRoastHold();
-    });
+    }, { signal });
     if (this.collectBtn) {
       const collect = (e: Event) => {
         e.preventDefault();
@@ -4170,13 +4551,13 @@ export class ResourceSystem {
         else if (this.canRoastHold()) this.startRoastHold();
         else this.interact();
       };
-      this.collectBtn.addEventListener('touchstart', collect, { passive: false });
-      this.collectBtn.addEventListener('pointerdown', collect);
+      this.collectBtn.addEventListener('touchstart', collect, { passive: false, signal });
+      this.collectBtn.addEventListener('pointerdown', collect, { signal });
       const release = () => this.stopRoastHold();
-      this.collectBtn.addEventListener('touchend', release);
-      this.collectBtn.addEventListener('pointerup', release);
-      this.collectBtn.addEventListener('pointerleave', release);
-      this.collectBtn.addEventListener('pointercancel', release);
+      this.collectBtn.addEventListener('touchend', release, { signal });
+      this.collectBtn.addEventListener('pointerup', release, { signal });
+      this.collectBtn.addEventListener('pointerleave', release, { signal });
+      this.collectBtn.addEventListener('pointercancel', release, { signal });
     }
     if (this.useBtn) {
       const use = (e: Event) => {
@@ -4188,27 +4569,27 @@ export class ResourceSystem {
         }
         this.useTool();
       };
-      this.useBtn.addEventListener('touchstart', use, { passive: false });
-      this.useBtn.addEventListener('pointerdown', use);
+      this.useBtn.addEventListener('touchstart', use, { passive: false, signal });
+      this.useBtn.addEventListener('pointerdown', use, { signal });
       const release = () => this.stopRoastHold();
-      this.useBtn.addEventListener('touchend', release);
-      this.useBtn.addEventListener('pointerup', release);
-      this.useBtn.addEventListener('pointerleave', release);
-      this.useBtn.addEventListener('pointercancel', release);
+      this.useBtn.addEventListener('touchend', release, { signal });
+      this.useBtn.addEventListener('pointerup', release, { signal });
+      this.useBtn.addEventListener('pointerleave', release, { signal });
+      this.useBtn.addEventListener('pointercancel', release, { signal });
     }
-    document.getElementById('btn-fuse')?.addEventListener('click', () => this.tryFuse());
+    document.getElementById('btn-fuse')?.addEventListener('click', () => this.tryFuse(), { signal });
     document.getElementById('btn-craft-invent')?.addEventListener(
-      'click', () => this.setCraftMode('inventar'),
+      'click', () => this.setCraftMode('inventar'), { signal },
     );
     document.getElementById('btn-craft-target')?.addEventListener(
-      'click', () => this.setCraftMode('alvo'),
+      'click', () => this.setCraftMode('alvo'), { signal },
     );
     document.querySelectorAll('.backpack-tab').forEach((el) => {
       el.addEventListener('click', () => {
         this.setBackpackTab((el as HTMLElement).dataset.tab as typeof this.backpackTab);
-      });
+      }, { signal });
     });
-    document.getElementById('btn-book')?.addEventListener('click', () => this.openBook());
+    document.getElementById('btn-book')?.addEventListener('click', () => this.openBook(), { signal });
     if (this.resetBtn) {
       this.resetBtn.addEventListener('click', () => {
         if (!this.resetArmed) {
@@ -4218,10 +4599,10 @@ export class ResourceSystem {
         }
         this.resetAll();
         this.togglePanel(false);
-      });
+      }, { signal });
     }
-    document.getElementById('btn-close-backpack')?.addEventListener('click', () => this.togglePanel(false));
-    document.getElementById('btn-close-campfire')?.addEventListener('click', () => this.closeCampfirePanel());
+    document.getElementById('btn-close-backpack')?.addEventListener('click', () => this.togglePanel(false), { signal });
+    document.getElementById('btn-close-campfire')?.addEventListener('click', () => this.closeCampfirePanel(), { signal });
     window.addEventListener('contextmenu', (e) => {
       if (this.yardPlacementMode) {
         e.preventDefault();
@@ -4231,7 +4612,7 @@ export class ResourceSystem {
         e.preventDefault();
         this.cancelCampfirePlacement();
       }
-    });
+    }, { signal });
   }
 
   private resetAll(): void {
@@ -5458,17 +5839,19 @@ export class ResourceSystem {
   private handScale = 1;
   private handTiltZ = 0.3;
 
-  private buildHandModels(): void {
-    const built = buildHandViewModels();
+  private *buildHandModelsSteps(): Generator<void, void> {
+    const built = yield* buildHandViewModelsSteps();
     this.handModels = built.models;
     this.shellModel = built.shell;
     this.fallbackSkewerMeat = built.skewerMeat;
     this.shellWaterMesh = built.shellWater;
     this.handGroup.add(built.shell);
     for (const model of built.models.values()) this.handGroup.add(model);
+    yield;
     // Braço importado por cima: quando o GLB carrega, ele assume o
     // viewmodel; se falhar, a mão procedural continua (nunca invisível).
-    this.armView = new ArmView(() => this.refreshHand());
+    const toolModels = yield* buildToolModelsSteps();
+    this.armView = new ArmView(() => this.refreshHand(), toolModels);
     this.handGroup.add(this.armView.group);
   }
 
@@ -5633,7 +6016,7 @@ export class ResourceSystem {
    * caminho, rumo à outra ilha — segurar W cruza e troca a ilha.
    */
   benchVoyage(): Record<string, unknown> {
-    const toVillage = ACTIVE_ISLAND === 'origem';
+    const toVillage = this.islandId === 'origem';
     const boat: PlacedStructure = {
       kind: 'barco',
       x: 0, y: -0.04, z: toVillage ? -238 : 238,
@@ -5647,7 +6030,7 @@ export class ResourceSystem {
     this.rebuildPlaced();
     this.save();
     return {
-      island: ACTIVE_ISLAND, x: boat.x, z: boat.z, rot: boat.rot,
+      island: this.islandId, x: boat.x, z: boat.z, rot: boat.rot,
       pedra: this.inventory.pedra,
     };
   }
@@ -5658,13 +6041,13 @@ export class ResourceSystem {
    * corrente e troca a ilha, sem barco.
    */
   benchSwimVoyage(): Record<string, unknown> {
-    const toVillage = ACTIVE_ISLAND === 'origem';
+    const toVillage = this.islandId === 'origem';
     this.boatAboard = null;
     this.onBoatMode?.(false);
     this.inventory.pedra = Math.max(this.inventory.pedra, 7);
     this.save();
     return {
-      island: ACTIVE_ISLAND, x: 0, z: toVillage ? -238 : 238,
+      island: this.islandId, x: 0, z: toVillage ? -238 : 238,
       rot: toVillage ? Math.PI : 0, pedra: this.inventory.pedra,
       swimming: true,
     };
@@ -6450,7 +6833,7 @@ export class ResourceSystem {
     let z = pl.z + sideZ * 2.2 * sign;
     let feetY = Math.max(this.groundHeightAt(x, z), -0.6);
     // Atracado no porto da vila, desembarca no convés do píer.
-    if (ACTIVE_ISLAND === 'vila'
+    if (this.islandId === 'vila'
       && Math.abs(pl.x - VILLAGE_PORT.x) <= VILLAGE_PORT.halfWidth + 3
       && pl.z > 72 && pl.z < VILLAGE_PORT.seaZ + 3) {
       x = VILLAGE_PORT.x;
@@ -6477,60 +6860,31 @@ export class ResourceSystem {
   }
 
   /**
-   * Travessia entre ilhas (v14 embarcado, v15 também a nado):
-   * cruzou o meio do caminho, a ilha atual sai de cena — fade de
-   * mar aberto, salva jogador × ilha separados, o barco (com
-   * carga e tronco segurado) ou só o nadador viaja no save do
-   * jogador e a página recarrega só com a ilha de destino.
-   * Nunca duas ilhas carregadas.
+   * Travessia contínua entre ilhas (v16, embarcado ou a nado):
+   * cruzou o meio do caminho, pede o rebasing ao main — a ilha
+   * de destino já nasceu além da névoa, pré-montada em fatias
+   * durante a navegação; jogador e destino mudam de
+   * referencial juntos, sem fade, sem recarregar, e a ilha
+   * antiga é apagada atrás. Se o destino ainda estiver
+   * montando, segue navegando e o pedido repete no próximo
+   * quadro — ainda longe da costa de destino.
    */
-  private startCrossing(
+  private requestCrossing(
     destination: IslandId,
     boat: PlacedStructure | null,
     swimmerPos?: THREE.Vector3,
-  ): void {
-    if (this.crossing || (boat && !boat.boat)) return;
-    this.crossing = { destination, t: 0 };
-    sounds.openSea(boat ?? swimmerPos);
-    this.showTextPopup(
-      'Mar aberto — a ilha ficou para trás', boat?.kind,
-    );
-    const fade = document.getElementById('voyage-fade');
-    if (fade) fade.classList.add('on');
-    window.setTimeout(() => {
-      const arrival = arrivalPoint(
-        destination, boat?.x ?? swimmerPos?.x ?? 0,
+  ): boolean {
+    if (boat && !boat.boat) return false;
+    if (this.crossingPending !== destination) {
+      this.crossingPending = destination;
+      sounds.openSea(boat ?? swimmerPos);
+      this.showTextPopup(
+        'Mar aberto — a ilha ficou para trás', boat?.kind,
       );
-      const cargoLog = boat?.boat?.cargoLogId
-        ? this.logs.find((l) => l.id === boat.boat!.cargoLogId) ?? null
-        : null;
-      const heldLog = this.heldLog();
-      // Barco e troncos que viajam saem da ilha de partida.
-      if (boat) this.placed = this.placed.filter((pl) => pl !== boat);
-      const traveling = new Set(
-        [cargoLog?.id, heldLog?.id].filter(Boolean) as string[],
-      );
-      this.logs = this.logs.filter((l) => !traveling.has(l.id));
-      if (heldLog) this.heldLogId = null;
-      this.voyage = {
-        destination,
-        x: arrival.x,
-        z: arrival.z,
-        rot: arrival.rot,
-        boat: boat ? { ...boat, boat: { ...boat.boat! } } : null,
-        swimming: !boat,
-        cargoLog: cargoLog ? { ...cargoLog, state: 'barco' } : null,
-        heldLog: heldLog ? { ...heldLog } : null,
-      };
-      this.save();
-      try {
-        window.localStorage.setItem(ACTIVE_ISLAND_KEY, destination);
-        window.sessionStorage.setItem('ilha-iniciar-direto', '1');
-      } catch {
-        // Sem storage a travessia não persiste; recarrega mesmo assim.
-      }
-      window.location.reload();
-    }, 1400);
+    }
+    const done = this.onCrossingRequest?.(destination) ?? false;
+    if (done) this.crossingPending = null;
+    return done;
   }
 
   /**
@@ -6541,7 +6895,7 @@ export class ResourceSystem {
    * empurra de volta (sem prender: sempre dá para contornar).
    */
   private updateSwimCrossing(dt: number, playerPos: THREE.Vector3): void {
-    if (this.boatAboard || this.crossing) return;
+    if (this.boatAboard) return;
     const ground = this.groundHeightAt(playerPos.x, playerPos.z);
     const swimming = ground < -CONFIG.player.swimDepth
       && playerPos.y <= CONFIG.player.swimEyeHeight + 0.3;
@@ -6550,16 +6904,16 @@ export class ResourceSystem {
       return;
     }
     const destination = crossingDestination(
-      ACTIVE_ISLAND, playerPos.x, playerPos.z,
+      this.islandId, playerPos.x, playerPos.z,
     );
     if (destination
       && Math.abs(playerPos.x) <= CROSSING_ROUTE_HALF_WIDTH) {
-      this.startCrossing(destination, null, playerPos);
+      this.requestCrossing(destination, null, playerPos);
       return;
     }
     const dist = Math.hypot(playerPos.x, playerPos.z);
     if (dist < 150) return;
-    const current = seaCurrentAt(ACTIVE_ISLAND, playerPos.x, playerPos.z);
+    const current = seaCurrentAt(this.islandId, playerPos.x, playerPos.z);
     this.swimCurrentWarnT -= dt;
     if (current.route >= 0.5) {
       // No canal: avisa uma vez que a corrente é contrária e cansa,
@@ -6568,7 +6922,7 @@ export class ResourceSystem {
         this.swimRouteWarned = true;
         sounds.openSea(playerPos);
         this.showTextPopup(
-          ACTIVE_ISLAND === 'origem'
+          this.islandId === 'origem'
             ? 'Corrente contrária — nadando cansa, mas a vila fica ao norte'
             : 'Corrente contrária — nadando cansa, mas a origem fica ao sul',
         );
@@ -6577,7 +6931,7 @@ export class ResourceSystem {
       this.swimCurrentWarnT = 6;
       sounds.openSea(playerPos);
       this.showTextPopup(
-        ACTIVE_ISLAND === 'origem'
+        this.islandId === 'origem'
           ? 'A corrente empurra de volta — a outra ilha fica ao norte'
           : 'A corrente empurra de volta — a ilha de origem fica ao sul',
       );
@@ -6616,7 +6970,7 @@ export class ResourceSystem {
         else ctx.lineTo(px(x), pz(z));
       });
       ctx.closePath();
-      ctx.fillStyle = id === ACTIVE_ISLAND ? '#7fae56' : '#5d7d4a';
+      ctx.fillStyle = id === this.islandId ? '#7fae56' : '#5d7d4a';
       ctx.fill();
       ctx.strokeStyle = '#e8dcc2';
       ctx.lineWidth = 1.4;
@@ -6635,7 +6989,7 @@ export class ResourceSystem {
         ctx.fillText('porto', px(0), pz(profile.center.z + 112));
       }
     }
-    const global = globalPosition(ACTIVE_ISLAND, playerPos.x, playerPos.z);
+    const global = globalPosition(this.islandId, playerPos.x, playerPos.z);
     ctx.beginPath();
     ctx.arc(px(global.x), pz(global.z), 4.2, 0, Math.PI * 2);
     ctx.fillStyle = '#ffd97a';
@@ -6762,15 +7116,19 @@ export class ResourceSystem {
     }
     pl.x += fx * boat.speed * dt;
     pl.z += fz * boat.speed * dt;
-    // Travessia (v14): cruzar o meio do caminho troca a ilha.
-    const destination = crossingDestination(ACTIVE_ISLAND, pl.x, pl.z);
+    // Travessia contínua (v16): cruzar o meio do caminho pede
+    // o rebasing; se aconteceu, esta instância saiu de cena e
+    // o resto do quadro é da ilha de destino.
+    const destination = crossingDestination(this.islandId, pl.x, pl.z);
     if (destination && Math.abs(pl.x) <= CROSSING_ROUTE_HALF_WIDTH) {
-      this.startCrossing(destination, pl);
+      if (this.requestCrossing(destination, pl)) return;
     }
     // Fora da rota, a corrente do mar aberto segura o barco:
     // navegar a perder de vista só entre as duas ilhas.
     const fromCenter = Math.hypot(pl.x, pl.z);
-    if (fromCenter > 305) {
+    // Com travessia pendente no canal, o limite não prende o
+    // barco de volta enquanto o destino termina de montar.
+    if (fromCenter > 305 && !this.crossingPending) {
       const back = 305 / fromCenter;
       pl.x *= back;
       pl.z *= back;
@@ -6780,7 +7138,7 @@ export class ResourceSystem {
         this.currentWarnT = 6;
         sounds.openSea(pl);
         this.showTextPopup(
-          ACTIVE_ISLAND === 'origem'
+          this.islandId === 'origem'
             ? 'A corrente segura o barco — a outra ilha fica ao norte'
             : 'A corrente segura o barco — a ilha de origem fica ao sul',
           pl.kind,
@@ -6788,7 +7146,7 @@ export class ResourceSystem {
       }
     }
     // Porto da vila: casco encostando no píer atraca de verdade.
-    if (ACTIVE_ISLAND === 'vila') {
+    if (this.islandId === 'vila') {
       const nearPier = Math.abs(pl.x - VILLAGE_PORT.x)
         <= VILLAGE_PORT.halfWidth + 2.1
         && pl.z > 74 && pl.z < VILLAGE_PORT.seaZ + 3;
@@ -8703,6 +9061,7 @@ export class ResourceSystem {
 
   /** Chamado a cada quadro: mira, destaque, respawn longe do jogador. */
   update(dt: number, camera: THREE.PerspectiveCamera, playerPos: THREE.Vector3): void {
+    if (!this.active) return;
     // Relógio do jogo: dia/noite, rebrota e bicho leem a mesma hora.
     this.gameHours = advanceGameHours(this.gameHours, dt);
     this.wildlife.gameHours = this.gameHours;
@@ -8741,6 +9100,11 @@ export class ResourceSystem {
     }
     camera.getWorldDirection(tmpDir);
     this.currentPlayerPos = playerPos;
+    // Janela lendo a luz real (v16): vidro/emissivo/luz interna
+    // acompanham a hora do jogo juntos.
+    this.updateVillageLighting(
+      sunState(this.hour).daylight, playerPos.x, playerPos.z,
+    );
     this.lastPlayerPos.copy(playerPos);
     // Queda de objetos/vegetação e pose de estruturas (v13).
     this.updateFallingItems(dt);
@@ -9046,7 +9410,9 @@ export class ResourceSystem {
     this.updatePortableFire(dt, playerPos);
     this.updateFishing(dt, playerPos);
     this.updateBoat(dt, playerPos);
+    if (!this.active) return; // rebasing trocou a ilha neste quadro
     this.updateSwimCrossing(dt, playerPos);
+    if (!this.active) return;
     this.updatePresses(dt);
     // Lampião/barco mirados (recolher/embarcar).
     this.aimedLamp = null;

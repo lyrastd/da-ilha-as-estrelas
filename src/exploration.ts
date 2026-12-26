@@ -8,7 +8,7 @@ import { mergeGeometries } from './geometry';
 import { footprintSamples, rotatedPoint } from './support';
 import { BillboardSprite, impostorFade } from './billboard';
 import { ACTIVE_ISLAND, VILLAGE_CENTER, VILLAGE_PORT } from './world';
-import { buildVillage, type Village } from './village';
+import { buildVillageSteps, type Village } from './village';
 
 /**
  * Camada 3 — pontos de exploração low poly procedural:
@@ -318,7 +318,7 @@ export class Exploration {
   readonly group = new THREE.Group();
   readonly colliders: CircleCollider[] = [];
   readonly bookSpot: BookSpot;
-  readonly spots: Record<BookSpot, { x: number; z: number }>;
+  spots!: Record<BookSpot, { x: number; z: number }>;
   state: ExplorationState = {
     bookTaken: false,
     pagesTaken: [],
@@ -372,25 +372,42 @@ export class Exploration {
   onTakePage: ((spot: BookSpot) => void) | null = null;
   onVillageSign: (() => void) | null = null;
   onVillageHouse: (() => void) | null = null;
-  readonly village: Village | null;
+  village: Village | null = null;
 
-  constructor() {
+  constructor(deferred = false) {
     this.group.name = 'exploracao';
     this.bookSpot = drawBookSpot(CONFIG.seed);
-    const { naufragio: wreck, cabana: cabin, caverna: cave } = explorationSpots();
+    if (!deferred) {
+      const steps = this.constructSteps();
+      let step = steps.next();
+      while (!step.done) step = steps.next();
+    }
+  }
+
+  /**
+   * Construção em fatias (v16): a ilha de destino pré-monta em
+   * segundo plano durante a travessia, sem travar o quadro.
+   */
+  *constructSteps(): Generator<void, void> {
+    const { naufragio: wreck, cabana: cabin, caverna: cave } =
+      explorationSpots();
     this.spots = { naufragio: wreck, cabana: cabin, caverna: cave };
+    yield;
     if (ACTIVE_ISLAND === 'vila') {
       // Segunda ilha: vila + porto no lugar dos pontos da origem.
       // Livro, páginas e descobertas são do jogador e viajam.
-      this.village = buildVillage();
+      this.village = yield* buildVillageSteps();
       this.group.add(this.village.group);
       this.colliders.push(...this.village.colliders);
       return;
     }
     this.village = null;
     this.buildWreck(wreck);
+    yield;
     this.buildCabin(cabin);
+    yield;
     this.buildCave(cave);
+    yield;
     this.placeBookAndPages();
     // Estrutura longe vira a imagem dela (v7); perto, modelo.
     this.wreckBillboard = new BillboardSprite('naufragio', {

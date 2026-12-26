@@ -96,38 +96,43 @@ export function billboardTexture(kind: BillboardKind): THREE.CanvasTexture {
       });
     case 'arvore':
       return canvasTexture(kind, (ctx, s) => {
-        // Tronco + copa facetada na proporção do modelo (copa
-        // baixa encaixada, centro ~2,75 de ~4,4 de altura total).
+        // Mata da origem (v16): copa em lóbulos agrupados com
+        // ombros e topo, fuste bifurcado entrando nela — a
+        // silhueta do impostor acompanha o modelo novo, larga
+        // e baixa, diferente do pinheiro/palmeira da vila.
+        const lobe = (
+          cx: number, cy: number, r: number, color: string,
+        ): void => {
+          const points: Array<[number, number]> = [];
+          const n = 9;
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI * 2;
+            const rr = r * (1 + 0.12 * Math.sin(a * 3 + cx * 9));
+            points.push([
+              (cx + Math.cos(a) * rr) * s,
+              (cy + Math.sin(a) * rr * 0.86) * s,
+            ]);
+          }
+          polygon(ctx, points, color);
+        };
+        // Fuste bifurcado + galhos ligando à copa.
         polygon(ctx, [
-          [s * 0.465, s * 0.99], [s * 0.535, s * 0.99],
+          [s * 0.455, s * 0.99], [s * 0.545, s * 0.99],
           [s * 0.515, s * 0.58], [s * 0.485, s * 0.58],
         ], '#6d4a2c');
         polygon(ctx, [
-          [s * 0.5, s * 0.62], [s * 0.34, s * 0.44], [s * 0.42, s * 0.46],
-          [s * 0.5, s * 0.56],
+          [s * 0.5, s * 0.64], [s * 0.3, s * 0.46],
+          [s * 0.35, s * 0.435], [s * 0.515, s * 0.59],
         ], '#5d3f24');
         polygon(ctx, [
-          [s * 0.5, s * 0.62], [s * 0.67, s * 0.42], [s * 0.58, s * 0.45],
-          [s * 0.5, s * 0.56],
+          [s * 0.5, s * 0.64], [s * 0.71, s * 0.44],
+          [s * 0.66, s * 0.415], [s * 0.485, s * 0.59],
         ], '#5d3f24');
-        const canopy: Array<[number, number]> = [
-          [0.5, 0.03], [0.72, 0.14], [0.86, 0.34], [0.8, 0.56],
-          [0.62, 0.68], [0.38, 0.68], [0.2, 0.56], [0.14, 0.34],
-          [0.28, 0.14],
-        ];
-        polygon(ctx, canopy.map(([x, y]) => [x * s, y * s]), '#3e6b2f');
-        polygon(ctx, [
-          [s * 0.5, s * 0.03], [s * 0.72, s * 0.14], [s * 0.62, s * 0.4],
-          [s * 0.42, s * 0.36], [s * 0.28, s * 0.14],
-        ], '#527f3d');
-        polygon(ctx, [
-          [s * 0.14, s * 0.34], [s * 0.42, s * 0.36], [s * 0.38, s * 0.68],
-          [s * 0.2, s * 0.56],
-        ], '#335c28');
-        polygon(ctx, [
-          [s * 0.62, s * 0.4], [s * 0.86, s * 0.34], [s * 0.8, s * 0.56],
-          [s * 0.62, s * 0.68],
-        ], '#456f34');
+        lobe(0.5, 0.34, 0.31, '#3e6b2f');
+        lobe(0.23, 0.47, 0.2, '#35602a');
+        lobe(0.77, 0.45, 0.21, '#456f34');
+        lobe(0.5, 0.15, 0.2, '#527f3d');
+        lobe(0.38, 0.3, 0.17, '#4a7a38');
       });
     case 'pinheiro':
       return canvasTexture(kind, (ctx, s) => {
@@ -328,7 +333,10 @@ const BILLBOARD_VERT = /* glsl */ `
     vUv = uv;
     vColor = instanceColor;
     float seed = instanceSeedAlpha.x;
-    vec3 center = instanceOffset;
+    // Centro no mundo de verdade (v16): a ilha de destino
+    // pré-montada vive deslocada além da névoa; o impostor
+    // acompanha o grupo, não fica na origem do referencial.
+    vec3 center = (modelMatrix * vec4(instanceOffset, 1.0)).xyz;
     vec3 toCam = cameraPosition - center;
     vDist = length(toCam);
     vec3 viewDir = toCam / max(vDist, 0.001);

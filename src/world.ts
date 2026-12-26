@@ -1,13 +1,15 @@
 /**
- * Mundo de duas ilhas (Camada 5 · v14) — lógica pura e perfis.
+ * Mundo de duas ilhas (Camada 5 · v14, travessia contínua v16) —
+ * lógica pura e perfis.
  *
- * Só UMA ilha existe carregada por vez. As duas ocupam o mesmo
- * espaço local (centro em 0,0, raio de 95 m) e diferem por seed,
- * costa, relevo, vegetação, fauna e construções; no mapa global
- * provisório a vila fica 500 m ao norte da ilha de origem. Navegar
- * para o norte a perder de vista cruza o meio do caminho: a ilha
- * atual é salva, sai da memória e a outra nasce além da névoa,
- * com inventário, caderno e o barco viajando com o jogador.
+ * As duas ocupam o mesmo espaço local (centro em 0,0, raio de
+ * 95 m) e diferem por seed, costa, relevo, vegetação, fauna e
+ * construções; no mapa global provisório a vila fica 500 m ao
+ * norte da ilha de origem. Navegando/nadando para o mar aberto,
+ * a ilha de destino é pré-montada em segundo plano, deslocada
+ * além da névoa, em fatias por quadro; cruzar o meio do caminho
+ * só rebasa as coordenadas (jogador e destino mudam juntos,
+ * sem fade, sem recarregar) e a ilha antiga é apagada atrás.
  * Voltar é o mesmo gesto para o sul, a partir do porto da vila.
  */
 
@@ -209,9 +211,11 @@ export function isIslandId(value: unknown): value is IslandId {
 }
 
 /**
- * Ilha ativa desta abertura. Lida uma vez, na carga dos módulos:
- * trocar de ilha é recarregar o mundo com o outro perfil, então a
- * anterior sai da memória de verdade — nunca duas carregadas.
+ * Ilha ativa: começa na guardada e muda no rebasing da
+ * travessia contínua (v16), sem recarregar a página. Durante a
+ * pré-montagem da ilha de destino, cada fatia de construção roda
+ * com o perfil dela e devolve o perfil vigente ao terminar —
+ * a ilha onde o jogador está nunca sente a troca.
  */
 function readActiveIsland(): IslandId {
   try {
@@ -223,8 +227,52 @@ function readActiveIsland(): IslandId {
   }
 }
 
-export const ACTIVE_ISLAND: IslandId = readActiveIsland();
-export const ACTIVE_PROFILE: IslandProfile = ISLAND_PROFILES[ACTIVE_ISLAND];
+export let ACTIVE_ISLAND: IslandId = readActiveIsland();
+export let ACTIVE_PROFILE: IslandProfile = ISLAND_PROFILES[ACTIVE_ISLAND];
+
+/** Troca a ilha vigente (rebasing da travessia, v16). */
+export function setActiveIsland(id: IslandId): void {
+  ACTIVE_ISLAND = id;
+  ACTIVE_PROFILE = ISLAND_PROFILES[id];
+}
+
+/**
+ * Roda uma fatia de construção com o perfil de `id` vigente e
+ * restaura o anterior ao sair — é assim que a ilha de destino
+ * nasce em segundo plano sem perturbar a ilha atual (v16).
+ */
+export function withIsland<T>(id: IslandId, fn: () => T): T {
+  const previous = ACTIVE_ISLAND;
+  if (previous === id) return fn();
+  setActiveIsland(id);
+  try {
+    return fn();
+  } finally {
+    setActiveIsland(previous);
+  }
+}
+
+/**
+ * Deslocamento do centro de `destination` no referencial da
+ * ilha `from` (v16): a vila pré-montada fica 500 m ao norte de
+ * quem sai da origem; a origem, 500 m ao sul de quem volta.
+ */
+export function destinationOffsetZ(from: IslandId, destination: IslandId): number {
+  return ISLAND_PROFILES[destination].center.z
+    - ISLAND_PROFILES[from].center.z;
+}
+
+/**
+ * Pré-montagem deve começar? Mar aberto no canal da travessia,
+ * já longe da costa — tempo de sobra para montar em fatias
+ * antes do meio do caminho, a remo, vela, motor ou nado (v16).
+ */
+export function shouldPreloadDestination(
+  id: IslandId, x: number, z: number,
+): boolean {
+  const along = (id === 'origem' ? -1 : 1) * z;
+  return along > 92 && Math.abs(x) <= CROSSING_ROUTE_HALF_WIDTH + 20;
+}
 
 export function otherIsland(id: IslandId): IslandId {
   return id === 'origem' ? 'vila' : 'origem';

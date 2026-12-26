@@ -313,8 +313,11 @@ export class ArmView {
   private aspect = 16 / 9;
   private wrap: THREE.Group | null = null;
 
-  constructor(private onReady: () => void) {
-    const built = buildToolModels();
+  constructor(
+    private onReady: () => void,
+    prebuilt?: ReturnType<typeof buildToolModels>,
+  ) {
+    const built = prebuilt ?? buildToolModels();
     this.tools = built.models;
     this.skewerMeat = built.skewerMeat;
     this.shell = built.shell;
@@ -482,6 +485,11 @@ export class ArmView {
     const res = await fetch(bracoGlbUrl);
     if (!res.ok) throw new Error(`GLB ${res.status}`);
     return res.arrayBuffer();
+  }
+
+  /** Troca o dono do aviso de pronto (herança no rebasing, v16). */
+  setOnReady(onReady: () => void): void {
+    this.onReady = onReady;
   }
 
   /** Aspecto da tela, p/ composição em retrato (celular em pé). */

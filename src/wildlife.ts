@@ -1190,7 +1190,7 @@ export class Wildlife {
     x: number; z: number; material: string; hits: number;
   } | null = null;
   private crackMesh: THREE.Mesh | null = null;
-  private buried: BuriedSpot[];
+  private buried!: BuriedSpot[];
   private buriedTaken = new Set<number>();
   private buriedRevealed = new Set<number>();
   private buriedGroup = new THREE.Group();
@@ -1238,15 +1238,25 @@ export class Wildlife {
     life: number;
   }> = [];
 
-  constructor(private cb: Layer4Callbacks) {
+  constructor(private cb: Layer4Callbacks, deferred = false) {
     this.group.name = 'vida-selvagem';
     this.group.add(this.buriedGroup);
+    if (!deferred) {
+      const steps = this.constructSteps();
+      let step = steps.next();
+      while (!step.done) step = steps.next();
+    }
+  }
+
+  /** Fauna em fatias (v16): uma espécie por vez, sem travar. */
+  *constructSteps(): Generator<void, void> {
     this.buried = buriedSpots(
       CONFIG.seed, terrainHeight, terrainSlope, 9,
       ACTIVE_ISLAND === 'vila'
         ? (x, z) => !insideVillageBuiltArea(x, z)
         : undefined,
     );
+    yield;
     for (const species of SPECIES_LIST) {
       // População inicial já distribuída pelos habitats, com vida
       // visível perto da praia do spawn (a exclusão antiga de
@@ -1256,6 +1266,7 @@ export class Wildlife {
       for (let i = 0; i < (ACTIVE_PROFILE.faunaCounts[species] ?? SPECIES[species].count); i++) {
         this.animals.push(this.spawnAnimal(species, i, spots[i]));
       }
+      yield;
     }
     this.rebuildBuriedMarkers();
   }
@@ -1280,6 +1291,19 @@ export class Wildlife {
     dynamicColliders?: () => CircleCollider[],
     roots?: () => RootObstacle[],
   ): void {
+    const steps = this.attachEnvironmentSteps(
+      staticColliders, brushZones, dynamicColliders, roots,
+    );
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+  }
+
+  *attachEnvironmentSteps(
+    staticColliders: readonly CircleCollider[],
+    brushZones: readonly AnimalBrushZone[],
+    dynamicColliders?: () => CircleCollider[],
+    roots?: () => RootObstacle[],
+  ): Generator<void, void> {
     this.staticObstacles = [...staticColliders];
     this.brushZones = [...brushZones];
     this.dynamicObstacles = dynamicColliders ?? null;
@@ -1290,7 +1314,9 @@ export class Wildlife {
     // Nascimento conferido com o mundo ligado (v7): quem
     // nasceu dentro de tronco/pedra/construção ou sobreposto a
     // outro bicho muda para o chão livre mais perto do lugar.
+    let checked = 0;
     for (const animal of this.animals) {
+      if (++checked % 6 === 0) yield;
       if (animal.state === 'morto' || animal.state === 'sumido') continue;
       const pos = animal.group.position;
       if (!this.placementFree(animal, pos.x, pos.z)) {

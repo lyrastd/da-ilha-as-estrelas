@@ -357,6 +357,21 @@ function makeSeabedMaterial(): THREE.MeshStandardMaterial {
  * olhando para qualquer lado. Altura, cor e deformação idênticas.
  */
 export function buildTerrain(): THREE.Group {
+  const steps = buildTerrainSteps();
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/**
+ * Terreno em fatias (v16): a ilha de destino pré-monta em
+ * segundo plano durante a travessia, um pedaço por quadro,
+ * sem travar o quadro de quem navega. O grupo nasce primeiro
+ * e vai enchendo deslocado além da névoa.
+ */
+export function* buildTerrainSteps(
+  group: THREE.Group = new THREE.Group(),
+): Generator<void, THREE.Group> {
   const { terrainSize, terrainSegments } = CONFIG.island;
   const geo = new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegments, terrainSegments);
   geo.rotateX(-Math.PI / 2);
@@ -378,6 +393,7 @@ export function buildTerrain(): THREE.Group {
     indexedColors[i * 3] = color.r;
     indexedColors[i * 3 + 1] = color.g;
     indexedColors[i * 3 + 2] = color.b;
+    if (i % 768 === 767) yield;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(indexedColors, 3));
 
@@ -396,8 +412,8 @@ export function buildTerrain(): THREE.Group {
   // vértice e a luz interpola entre vértices, sem linha dura.
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   const seabedMat = makeSeabedMaterial();
-  const group = new THREE.Group();
   group.name = 'terreno';
+  yield;
   const TILES = 24;
   const tileSize = terrainSize / TILES;
   const normals = flat.attributes.normal as THREE.BufferAttribute;
@@ -441,6 +457,7 @@ export function buildTerrain(): THREE.Group {
       targetCol.push(colors[i], colors[i + 1], colors[i + 2]);
       targetNor.push(norArrAll[i], norArrAll[i + 1], norArrAll[i + 2]);
     }
+    if (f % 3072 === 3069) yield;
   }
   for (let tx = 0; tx < TILES; tx++) {
     for (let tz = 0; tz < TILES; tz++) {
@@ -513,6 +530,7 @@ export function buildTerrain(): THREE.Group {
       mesh.userData.seabedLodTriangles =
         lod.userData.seabedTriangles ?? 0;
       group.add(lod);
+      if ((tx * TILES + tz) % 8 === 7) yield;
     }
   }
   flat.dispose();
@@ -1615,6 +1633,10 @@ export interface Vegetation {
     groundHeightAt: (x: number, z: number) => number,
     depressionAt: (x: number, z: number) => number,
   ) => void;
+  settleExcavationSteps: (
+    groundHeightAt: (x: number, z: number) => number,
+    depressionAt: (x: number, z: number) => number,
+  ) => Generator<void, void>;
   /** Pedra renascida volta ao ponto original (e cai de novo se houver buraco). */
   resetRock: (index: number) => void;
 }
@@ -1657,10 +1679,26 @@ function scatter(
   scaleRange: [number, number],
   weight?: (x: number, z: number, h: number) => number,
 ): Placement[] {
+  const steps = scatterSteps(count, rng, accept, scaleRange, weight);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** Sorteio em fatias (v16): pré-montagem sem travar o quadro. */
+function* scatterSteps(
+  count: number,
+  rng: () => number,
+  accept: (h: number, slope: number) => boolean,
+  scaleRange: [number, number],
+  weight?: (x: number, z: number, h: number) => number,
+): Generator<void, Placement[]> {
   const out: Placement[] = [];
   const { radius } = CONFIG.island;
   let guard = count * 400;
+  let attempts = 0;
   while (out.length < count && guard-- > 0) {
+    if (++attempts % 120 === 0) yield;
     const angle = rng() * Math.PI * 2;
     const dist = Math.sqrt(rng()) * radius * 1.02;
     const x = Math.cos(angle) * dist;
@@ -1725,7 +1763,21 @@ export function grassColor(height: number, tint: number): THREE.Color {
 }
 
 export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation {
-  const group = new THREE.Group();
+  const steps = buildVegetationSteps(clearings);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/**
+ * Vegetação em fatias (v16): cada seção (árvores, pedras,
+ * grama, mato, flores, corpos soltos) cede o quadro entre si;
+ * a ilha de destino nasce além da névoa sem travar quem navega.
+ */
+export function* buildVegetationSteps(
+  clearings: readonly Clearing[] = [],
+  group: THREE.Group = new THREE.Group(),
+): Generator<void, Vegetation> {
   group.name = 'vegetacao';
   // Conjuntos instanciados em blocos espaciais (v16): cada tipo
   // entra aqui para o corte por distância/enquadramento.
@@ -1750,10 +1802,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // Clareira no nascimento: filtra o sorteio (mesma seed, sem res-sortear).
   // Relevo novo tem topo ~13,5 m: mata cobre platôs e colinas,
   // rarefazendo só no alto (density.ts) e na praia aberta.
-  const treeSpots = scatter(
+  const treeSpots = (yield* scatterSteps(
     trees, rng, (h, s) => h > 1.1 && h < 18 && s < 0.68, [0.8, 1.7],
     (x, z, h) => treeDensity(x, z, h, clearings),
-  ).filter(farFromSpawn);
+  )).filter(farFromSpawn);
+  yield;
   for (const p of treeSpots) {
     colliders.push({ x: p.x, z: p.z, radius: 0.28 * p.scale });
   }
@@ -1767,10 +1820,34 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // raio vertical ~1,63 = ~1,12) fica bem abaixo do topo do tronco (2,6),
   // então a copa encaixa no tronco em vez de flutuar acima dele.
   const villageTrees = ACTIVE_PROFILE.treeKind === 'pinheiro-palmeira';
+  // Tronco da mata (v16, no padrão da ilha nova): base larga de
+  // raiz, fuste afunilando e bifurcação em dois fustes que
+  // mergulham na copa — silhueta de árvore, não poste com bola.
+  // Pinheiro/palmeira da vila mantêm o fuste único fino: as
+  // espécies continuam diferentes entre as ilhas.
   const trunkGeo = villageTrees
-    ? new THREE.CylinderGeometry(0.12, 0.24, 3.5, 6)
-    : new THREE.CylinderGeometry(0.18, 0.3, 2.6, 6);
-  trunkGeo.translate(0, villageTrees ? 1.75 : 1.3, 0);
+    ? (() => {
+      const geo = new THREE.CylinderGeometry(0.12, 0.24, 3.5, 6);
+      geo.translate(0, 1.75, 0);
+      return geo;
+    })()
+    : (() => {
+      const parts: THREE.BufferGeometry[] = [];
+      const base = new THREE.CylinderGeometry(0.34, 0.52, 0.55, 7);
+      base.translate(0, 0.22, 0);
+      parts.push(base);
+      const fuste = new THREE.CylinderGeometry(0.17, 0.3, 2.3, 7);
+      fuste.translate(0, 1.45, 0);
+      parts.push(fuste);
+      for (const side of [-1, 1]) {
+        const fork = new THREE.CylinderGeometry(0.07, 0.14, 1.5, 6);
+        fork.translate(0, 0.75, 0);
+        fork.applyMatrix4(new THREE.Matrix4().makeRotationZ(side * 0.42));
+        fork.translate(0, 2.35, 0);
+        parts.push(fork);
+      }
+      return mergeGeometries(parts);
+    })();
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
   // Troncos com cor por instância: madeiras diferentes (marrom,
   // avermelhada, clara, escura) sem instância nova.
@@ -1789,6 +1866,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const trunkInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
   });
+  yield;
   const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 500, impostor: true });
   const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
   // Espécies da vila (v14): pinheiro em camadas cônicas e
@@ -1797,10 +1875,26 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const isPalm = (p: Placement): boolean => villageTrees && p.tint >= 0.68;
   const makeCanopyGeo = (kind: 'mata' | 'pinheiro' | 'palmeira'): THREE.BufferGeometry => {
     if (kind === 'mata') {
-      const geo = new THREE.IcosahedronGeometry(1.55, 0);
-      geo.scale(1, 1.05, 1);
-      geo.translate(0, 2.75, 0);
-      return geo;
+      // Copa em lóbulos agrupados (v16): massa larga com
+      // ombros laterais e topo, base descendo até encostar no
+      // fuste bifurcado e nos galhos — nada de bola única
+      // flutuando. Larga/baixa ou alta/estreita sai da escala
+      // da instância (tint), mesma geometria.
+      const lobes: Array<[number, number, number, number]> = [
+        [0, 3.15, 0, 1.5],
+        [-0.95, 2.62, 0.28, 1.02],
+        [0.98, 2.7, -0.22, 1.06],
+        [0.22, 2.5, 0.92, 0.94],
+        [-0.3, 2.55, -0.9, 0.9],
+        [0.05, 3.95, 0.08, 1.02],
+      ];
+      return mergeGeometries(lobes.map(([x, y, z, r], i) => {
+        const geo = new THREE.IcosahedronGeometry(r, 0);
+        geo.scale(1, 0.86, 1);
+        geo.applyMatrix4(new THREE.Matrix4().makeRotationY(i * 1.13));
+        geo.translate(x, y, z);
+        return geo;
+      }));
     }
     if (kind === 'pinheiro') {
       const tiers: THREE.BufferGeometry[] = [];
@@ -1833,12 +1927,14 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     }
     return mergeGeometries(fronds);
   };
+  yield;
   const canopies = chunked(
     makeCanopyGeo(villageTrees ? 'pinheiro' : 'mata'),
     canopyMat,
     treeSpots,
     { name: 'copas', castShadow: true, maxDistance: 500, impostor: true },
   );
+  yield;
   const palmCanopies = villageTrees ? chunked(
     makeCanopyGeo('palmeira'),
     canopyMat,
@@ -1860,6 +1956,16 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const composeCanopy = (p: Placement, palm: boolean): void => {
     composeTree(p);
     if (villageTrees && isPalm(p) !== palm) dummy.scale.setScalar(0.0001);
+    if (!villageTrees) {
+      // Duas leituras da copa da mata (v16): larga e baixa ou
+      // alta e estreita, pelo tint da árvore.
+      const tall = p.tint > 0.55;
+      dummy.scale.set(
+        p.scale * (tall ? 0.88 : 1.12),
+        p.scale * (tall ? 1.16 : 0.94),
+        p.scale * (tall ? 0.88 : 1.12),
+      );
+    }
   };
   fillInstances(canopies, treeSpots, (p) => composeCanopy(p, false), (p) => {
     if (villageTrees) {
@@ -1879,24 +1985,35 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       tmpColor.setHSL(0.27 + p.tint * 0.04, 0.58, 0.34 + p.tint * 0.08).clone());
   }
 
-  // Galhos: 3 por árvore, saindo do tronco (~1,7) inclinados para dentro
-  // da copa — a ligação visual tronco→copa fica explícita de qualquer ângulo.
-  const BRANCHES_PER_TREE = 3;
+  // Galhos (v16): 5 por árvore da mata, alturas/inclinações/
+  // comprimentos variados, pontas mergulhando nos lóbulos da
+  // copa — a ligação tronco→copa fica explícita de qualquer
+  // ângulo, no padrão das árvores da ilha nova.
+  const BRANCHES_PER_TREE = 5;
+  const BRANCH_SPECS: Array<[number, number, number]> = [
+    // altura de saída, inclinação, comprimento relativo
+    [1.5, 0.8, 1.0], [1.95, 0.62, 1.12], [2.3, 0.5, 1.0],
+    [1.75, 0.9, 0.85], [2.5, 0.42, 0.8],
+  ];
   const branchGeo = new THREE.CylinderGeometry(0.045, 0.09, 1.35, 5);
   branchGeo.translate(0, 0.675, 0);
+  yield;
   const branches = chunked(
     branchGeo, trunkMat,
     treeSpots.flatMap((p) => Array.from({ length: BRANCHES_PER_TREE }, () => p)),
     { name: 'galhos-arvore', castShadow: true, maxDistance: 150, impostor: true },
   );
   const branchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  yield;
   treeSpots.forEach((p, i) => {
     for (let b = 0; b < BRANCHES_PER_TREE; b++) {
+      const [height, tilt, length] = BRANCH_SPECS[b];
       const angle = p.rotation + b * ((Math.PI * 2) / BRANCHES_PER_TREE) + p.tint * 0.7;
-      branchEuler.set(0.72, angle, 0);
-      dummy.position.set(p.x, p.y - 0.15 + 1.7 * p.scale, p.z);
+      branchEuler.set(tilt, angle, 0);
+      dummy.position.set(p.x, p.y - 0.15 + height * p.scale, p.z);
       dummy.quaternion.setFromEuler(branchEuler);
-      dummy.scale.setScalar(villageTrees ? 0.0001 : p.scale);
+      if (villageTrees) dummy.scale.setScalar(0.0001);
+      else dummy.scale.set(p.scale, p.scale * length, p.scale);
       dummy.updateMatrix();
       branches.setMatrixAt(i * BRANCHES_PER_TREE + b, dummy.matrix);
     }
@@ -1907,8 +2024,8 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // imagem dela além da faixa; derrubada some também da imagem.
   const treeBillboardItems = (palm: boolean) => treeSpots.map((p) => ({
     x: p.x, y: p.y - 0.15, z: p.z,
-    width: villageTrees && isPalm(p) !== palm ? 0.001 : 3.15 * p.scale,
-    height: (villageTrees ? 5.1 : 4.55) * p.scale,
+    width: villageTrees && isPalm(p) !== palm ? 0.001 : 4.3 * p.scale,
+    height: (villageTrees ? 5.1 : 5.15) * p.scale,
     color: tmpColor.setHSL(
       0.29 + p.tint * 0.05, 0.28, 0.58 + p.tint * 0.1,
     ).clone(),
@@ -1931,7 +2048,9 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // até lá. Fonte permanece no ciclo: toco -> árvore de novo.
   const stumpGeo = new THREE.CylinderGeometry(0.3, 0.38, 0.55, 7);
   stumpGeo.translate(0, 0.27, 0);
+  yield;
   const stumps = chunked(stumpGeo, trunkMat, treeSpots, { name: 'tocos', castShadow: true, maxDistance: 110 });
+  yield;
   treeSpots.forEach((p, i) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
     dummy.rotation.set(0, p.rotation, 0);
@@ -1952,12 +2071,14 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const rootMat = new THREE.MeshStandardMaterial({
     color: 0x5d4126, flatShading: true, roughness: 1,
   });
+  yield;
   const rootCrowns = chunked(rootCrownGeo, rootMat, treeSpots, {
     name: 'coroas-de-raiz', receiveShadow: true, maxDistance: 48,
   });
   const ROOTS_PER_TREE = 5;
   const rootSpokeGeo = new THREE.CylinderGeometry(0.035, 0.095, 1.28, 5);
   rootSpokeGeo.translate(0, 0.64, 0);
+  yield;
   const rootSpokes = chunked(
     rootSpokeGeo, rootMat,
     treeSpots.flatMap((p) => Array.from({ length: ROOTS_PER_TREE }, () => p)),
@@ -1993,6 +2114,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     }
     dummy.quaternion.identity();
   };
+  yield;
   treeSpots.forEach((_, i) => writeRoots(i, false));
 
   const felledTrees = new Set<number>();
@@ -2006,6 +2128,14 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     dummy.updateMatrix();
     trunks.setMatrixAt(index, dummy.matrix);
     if (villageTrees && isPalm(p)) dummy.scale.setScalar(0.0001);
+    if (!villageTrees && !felled) {
+      const tall = p.tint > 0.55;
+      dummy.scale.set(
+        p.scale * (tall ? 0.88 : 1.12),
+        p.scale * (tall ? 1.16 : 0.94),
+        p.scale * (tall ? 0.88 : 1.12),
+      );
+    }
     dummy.updateMatrix();
     canopies.setMatrixAt(index, dummy.matrix);
     if (palmCanopies) {
@@ -2019,11 +2149,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     dummy.updateMatrix();
     stumps.setMatrixAt(index, dummy.matrix);
     for (let b = 0; b < BRANCHES_PER_TREE; b++) {
+      const [height, tilt, length] = BRANCH_SPECS[b];
       const angle = p.rotation + b * ((Math.PI * 2) / BRANCHES_PER_TREE) + p.tint * 0.7;
-      branchEuler.set(0.72, angle, 0);
-      dummy.position.set(p.x + shake, p.y - 0.15 + 1.7 * p.scale, p.z);
+      branchEuler.set(tilt, angle, 0);
+      dummy.position.set(p.x + shake, p.y - 0.15 + height * p.scale, p.z);
       dummy.quaternion.setFromEuler(branchEuler);
-      dummy.scale.setScalar(felled || villageTrees ? 0.0001 : p.scale);
+      if (felled || villageTrees) dummy.scale.setScalar(0.0001);
+      else dummy.scale.set(p.scale, p.scale * length, p.scale);
       dummy.updateMatrix();
       branches.setMatrixAt(index * BRANCHES_PER_TREE + b, dummy.matrix);
     }
@@ -2052,11 +2184,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // pedra grande na água/na borda, coletável pela mesma regra de
   // tamanho/ferramenta, com colisor e plataforma das demais.
   const COASTAL_ROCKS = ACTIVE_PROFILE.coastalRocks;
-  const inlandRocks = scatter(
+  const inlandRocks = (yield* scatterSteps(
     rocks - COASTAL_ROCKS, rng, (h, s) => h > -0.4 && s < 0.85, [0.35, 1.9],
-  ).filter((p) => p.scale < SPAWN_ROCK_SCALE || farFromSpawn(p));
+  )).filter((p) => p.scale < SPAWN_ROCK_SCALE || farFromSpawn(p));
+  yield;
   const coastalRocks: Placement[] = [];
   for (let attempt = 0; attempt < 60000 && coastalRocks.length < COASTAL_ROCKS; attempt++) {
+    if (attempt % 1500 === 1499) yield;
     const angle = rng() * Math.PI * 2;
     const sandiness = coastSandinessAtAngle(angle);
     if (sandiness > 0.45) continue;
@@ -2110,6 +2244,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     }
     rockGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   }
+  yield;
   const rockMesh = chunked(
     rockGeo,
     new THREE.MeshStandardMaterial({
@@ -2215,15 +2350,16 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   };
   setBillboardSettings(64, 1);
 
+  yield;
   // --- Tufos de grama: 3 lâminas finas inclinadas em direções diferentes,
   // mescladas numa geometria só (continua um InstancedMesh, sem sombra).
   // Lê como tufo de grama low poly, não como pirâmide.
   // Mato não atravessa pedra: tufo que cairia dentro de uma pedra é
   // empurrado para a borda dela (sem consumir RNG; resto igual).
-  const grassSpots = scatter(
+  const grassSpots = (yield* scatterSteps(
     grassTufts, rng, (h, s) => h > 0.8 && h < 18 && s < 0.72, [0.7, 1.5],
     (x, z, h) => brushDensity(x, z, h, clearings),
-  )
+  ))
     .map((p) => {
       // Fora de pedra E de tronco: mato não atravessa nenhum dos dois.
       let out = pushOutOfRocks(p.x, p.z, rockSpots);
@@ -2282,7 +2418,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         '#include <begin_vertex>',
         `#include <begin_vertex>
         #ifdef USE_INSTANCING
-          vec3 grassWorld = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+          vec3 grassWorld = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
           vec2 grassAway = grassWorld.xz - uPlayerPos.xz;
           float grassDist = length(grassAway);
           float grassBend = smoothstep(1.25, 0.12, grassDist)
@@ -2304,7 +2440,8 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     mesh: ChunkedInstances;
     entries: Array<{ spot: Placement; instance: number }>;
   }> = [];
-  GRASS_VARIANTS.forEach((_, variant) => {
+  for (let variant = 0; variant < GRASS_VARIANTS.length; variant++) {
+    yield;
     const entries = grassSpots
       .map((spot, i) => ({ spot, i }))
       .filter(({ i }) => grassVariant(i) === variant)
@@ -2333,20 +2470,20 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       },
       (p) => grassColor(p.y, p.tint),
     );
-  });
+  }
 
   // Mato baixo rasteiro: camada esparsa (3.000, reduzida a pedido
   // do Thiago) e de tamanho uniforme cobrindo o chão (manchinhas
   // baixas), mesmo material maleável,
   // fora das pedras, RNG próprio para não mexer no resto do sorteio.
   const coverRng = makeRng(CONFIG.seed ^ 0x6a55);
-  const coverSpots = scatter(
+  const coverSpots = (yield* scatterSteps(
     CONFIG.island.groundCover,
     coverRng,
     (h, s) => h > 0.7 && h < 18 && s < 0.72,
     [0.85, 1.1],
     (x, z, h) => brushDensity(x, z, h, clearings),
-  ).map((p) => {
+  )).map((p) => {
     let out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
     out = pushOutOfTrees(out.x, out.z, treeSpots, 0.25);
     out = pushOutOfRocks(out.x, out.z, rockSpots, 0.05);
@@ -2354,6 +2491,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       ? p
       : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
   });
+  yield;
   const coverGeos: THREE.BufferGeometry[] = [];
   for (let b = 0; b < 6; b++) {
     const angle = b * ((Math.PI * 2) / 6) + 0.3;
@@ -2366,6 +2504,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     blade.applyMatrix4(m);
     coverGeos.push(blade);
   }
+  yield;
   const coverMesh = chunked(mergeGeometries(coverGeos), grassMat, coverSpots, {
     name: 'mato-baixo', maxDistance: 68,
   });
@@ -2385,13 +2524,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // branco, amarelo, rosa, roxo e laranja — espalhadas por bioma
   // baixo/médio, fora das pedras. A grama reduzida compensa.
   const flowerRng = makeRng(CONFIG.seed ^ 0xf10a);
-  const flowerSpots = scatter(
+  const flowerSpots = (yield* scatterSteps(
     CONFIG.island.decorativeFlowers,
     flowerRng,
     (h, s) => h > 0.9 && h < 16 && s < 0.65,
     [0.8, 1.25],
     (x, z, h) => brushDensity(x, z, h, clearings),
-  ).map((p) => {
+  )).map((p) => {
     let out = pushOutOfRocks(p.x, p.z, rockSpots, 0.05);
     out = pushOutOfTrees(out.x, out.z, treeSpots, 0.25);
     out = pushOutOfRocks(out.x, out.z, rockSpots, 0.05);
@@ -2399,8 +2538,10 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       ? p
       : { ...p, x: out.x, z: out.z, y: terrainHeight(out.x, out.z) };
   });
+  yield;
   const stemGeo = new THREE.CylinderGeometry(0.016, 0.024, 0.34, 4);
   stemGeo.translate(0, 0.17, 0);
+  yield;
   const stems = chunked(
     stemGeo,
     new THREE.MeshStandardMaterial({ color: 0x4c7a38, flatShading: true, roughness: 1 }),
@@ -2418,6 +2559,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const headGeo = new THREE.IcosahedronGeometry(0.085, 0);
   headGeo.scale(1, 0.72, 1);
   headGeo.translate(0, 0.37, 0);
+  yield;
   const heads = chunked(
     headGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 0.8 }),
@@ -2445,6 +2587,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     },
   );
 
+  yield;
   // --- Objetos pequenos sem apoio caem (v13) -------------------------
   // Grama, mato baixo, flor decorativa e pedra do cenário são
   // corpos soltos: cavar embaixo tira o apoio e eles descem com
@@ -2664,11 +2807,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     }
   };
 
-  const settleExcavation = (
+  const settleExcavationSteps = function* (
     groundHeightAt: (x: number, z: number) => number,
     depressionAt: (x: number, z: number) => number,
-  ): void => {
+  ): Generator<void, void> {
+    let settled = 0;
     for (const entry of looseEntries) {
+      if (++settled % 160 === 0) yield;
       const support = sampleSupport(entry, groundHeightAt, depressionAt);
       if (support.depMax <= 0.12) continue;
       const floor = entry.kind === 'pedra'
@@ -2684,6 +2829,14 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       entry.active = false;
       entry.write();
     }
+  };
+  const settleExcavation = (
+    groundHeightAt: (x: number, z: number) => number,
+    depressionAt: (x: number, z: number) => number,
+  ): void => {
+    const steps = settleExcavationSteps(groundHeightAt, depressionAt);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
   };
 
   return {
@@ -2745,6 +2898,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     },
     updateExcavation,
     settleExcavation,
+    settleExcavationSteps,
     resetRock,
   };
 }

@@ -616,7 +616,8 @@ export class BookView {
   private foldBtn: HTMLButtonElement | null;
   private coverDrag: { id: number; lastX: number; lastY: number } | null = null;
 
-  constructor() {
+  constructor(signal?: AbortSignal) {
+    const opts = signal ? { signal } : undefined;
     this.root = document.getElementById('book');
     this.objectEl = document.getElementById('book-object');
     this.spreadEl = document.getElementById('book-spread');
@@ -630,19 +631,19 @@ export class BookView {
     this.closeBtn = document.getElementById('btn-close-book') as HTMLButtonElement | null;
     this.foldBtn = document.getElementById('btn-fold-book') as HTMLButtonElement | null;
 
-    this.prevBtn?.addEventListener('click', () => this.turn(-1));
-    this.nextBtn?.addEventListener('click', () => this.turn(1));
-    this.openBtn?.addEventListener('click', () => this.openCover());
+    this.prevBtn?.addEventListener('click', () => this.turn(-1), opts);
+    this.nextBtn?.addEventListener('click', () => this.turn(1), opts);
+    this.openBtn?.addEventListener('click', () => this.openCover(), opts);
     // Guardar é direto: fecha e volta ao jogo, sem passar pelo
     // livro fechado (o Thiago não achou como guardar).
-    this.closeBtn?.addEventListener('click', () => this.close(true));
-    this.foldBtn?.addEventListener('click', () => this.close());
+    this.closeBtn?.addEventListener('click', () => this.close(true), opts);
+    this.foldBtn?.addEventListener('click', () => this.close(), opts);
     const edgeTurn = (direction: 1 | -1) => (): void => {
       if (Date.now() < this.suppressClickUntil) return;
       this.turn(direction);
     };
-    document.getElementById('book-edge-prev')?.addEventListener('click', edgeTurn(-1));
-    document.getElementById('book-edge-next')?.addEventListener('click', edgeTurn(1));
+    document.getElementById('book-edge-prev')?.addEventListener('click', edgeTurn(-1), opts);
+    document.getElementById('book-edge-next')?.addEventListener('click', edgeTurn(1), opts);
 
     // Arrastar gira a página acompanhando o dedo/mouse (folha solta
     // inclusive, para o verso e de volta); soltar completa a virada
@@ -668,7 +669,7 @@ export class BookView {
         started: false,
       };
       stage.setPointerCapture?.(e.pointerId);
-    });
+    }, opts);
     stage?.addEventListener('pointermove', (e) => {
       if (this.coverDrag && e.pointerId === this.coverDrag.id) {
         this.cover.drag(e.clientX - this.coverDrag.lastX, e.clientY - this.coverDrag.lastY);
@@ -705,7 +706,7 @@ export class BookView {
       const signed = drag.direction === 1 ? -dx : dx;
       const progress = Math.max(0, Math.min(1, signed / drag.pageWidth));
       this.setTurnProgress(progress);
-    });
+    }, opts);
     const endDrag = (e: PointerEvent, cancelled: boolean): void => {
       if (this.coverDrag && e.pointerId === this.coverDrag.id) {
         this.coverDrag = null;
@@ -732,8 +733,8 @@ export class BookView {
       );
       this.animateTurnTo(complete ? 1 : 0, complete);
     };
-    stage?.addEventListener('pointerup', (e) => endDrag(e, false));
-    stage?.addEventListener('pointercancel', (e) => endDrag(e, true));
+    stage?.addEventListener('pointerup', (e) => endDrag(e, false), opts);
+    stage?.addEventListener('pointercancel', (e) => endDrag(e, true), opts);
 
     window.addEventListener('resize', () => {
       if (!this.isOpen || !this.nav || this.loose) return;
@@ -743,7 +744,7 @@ export class BookView {
         this.renderSpread(this.nav.startPage);
         this.refreshControls();
       }
-    });
+    }, opts);
   }
 
   get isOpen(): boolean {

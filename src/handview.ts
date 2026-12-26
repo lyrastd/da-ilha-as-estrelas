@@ -27,6 +27,14 @@ interface ViewParts extends HandViewModels {
 }
 
 function buildParts(): ViewParts {
+  const steps = buildPartsSteps();
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** Modelos da mão em fatias (v16): pré-montagem sem travar. */
+function* buildPartsSteps(): Generator<void, ViewParts> {
   const models = new Map<ToolKind, THREE.Group>();
   const grips = new Map<ToolKind, number>();
   const wood = new THREE.MeshStandardMaterial({ color: 0x9a6f3e, flatShading: true, roughness: 1, emissive: 0x1c1005 });
@@ -445,6 +453,7 @@ function buildParts(): ViewParts {
   binding(axe, 0.33, 0.03);
   grips.set('machado', 0.03);
   models.set('machado', axe);
+  yield;
 
   // Adaga: cabo curto visível acima e abaixo do punho, amarra de
   // voltas de fibra e lâmina de pedra lascada encaixada no cabo,
@@ -458,6 +467,7 @@ function buildParts(): ViewParts {
   add(dagger, stoneBlade(laminaComprimento, 0.072, 0.016), stone, 0, daggerTop - 0.03, 0, 0, -0.12, 0.03);
   grips.set('adaga', 0.026);
   models.set('adaga', dagger);
+  yield;
 
   // Espada: punho curto com guarda e lâmina longa de pedra lascada.
   const sword = new THREE.Group();
@@ -468,6 +478,7 @@ function buildParts(): ViewParts {
   add(sword, stoneBlade(0.58, 0.085, 0.018), stone, 0, 0.14, 0, 0, -0.1, 0.02);
   grips.set('espada', 0.025);
   models.set('espada', sword);
+  yield;
 
   // Espada longa (v13, projeto desenhado): lâmina bem mais longa,
   // guarda larga e punho de duas mãos.
@@ -480,6 +491,7 @@ function buildParts(): ViewParts {
   add(longSword, stoneBlade(0.86, 0.09, 0.018), stone, 0, 0.17, 0, 0, -0.1, 0.02);
   grips.set('espada_longa', 0.026);
   models.set('espada_longa', longSword);
+  yield;
 
   // Faca curta: lâmina de concha em leque com sulcos, menor e
   // mais frágil que a adaga, amarrada ao cabo curto.
@@ -493,6 +505,7 @@ function buildParts(): ViewParts {
   binding(knife, 0.07, 0.024);
   grips.set('faca', 0.024);
   models.set('faca', knife);
+  yield;
 
   // Lança: haste longa na diagonal, ponta de pedra no alto.
   const spear = new THREE.Group();
@@ -502,6 +515,7 @@ function buildParts(): ViewParts {
   spear.scale.setScalar(0.68);
   grips.set('lanca', 0.024);
   models.set('lanca', spear);
+  yield;
 
   // Picareta: cabo longo, ponta curva de pedra atravessada no topo.
   const pick = new THREE.Group();
@@ -511,6 +525,7 @@ function buildParts(): ViewParts {
   add(pick, new THREE.ConeGeometry(0.06, 0.3, 6), stone, 0.12, 0.54, -0.02, 0, 0, -1.7, 1, 1, 0.5);
   grips.set('picareta', 0.028);
   models.set('picareta', pick);
+  yield;
 
   // Martelo: cabo curto, cabeça pesada de pedra dos dois lados.
   const hammer = new THREE.Group();
@@ -520,6 +535,7 @@ function buildParts(): ViewParts {
   add(hammer, new THREE.DodecahedronGeometry(0.12, 0), stone, 0.1, 0.41, -0.02, 0.7, 0.2, 0.4, 1.05, 0.9, 0.8);
   grips.set('martelo', 0.03);
   models.set('martelo', hammer);
+  yield;
 
   // Espeto de galho: haste fresca esverdeada e fina, ponta
   // descascada/apontada pálida, folhinhas perto da mão denunciando
@@ -540,6 +556,7 @@ function buildParts(): ViewParts {
   skewer.scale.setScalar(0.72);
   grips.set('espeto', 0.02);
   models.set('espeto', skewer);
+  yield;
 
   // Tocha (v12): cabo seco com mecha enrolada; chama nomeada
   // 'chama-tocha' acende/apaga pelo estado real do combustível.
@@ -557,6 +574,7 @@ function buildParts(): ViewParts {
   torchCore.visible = false;
   grips.set('tocha', 0.028);
   models.set('tocha', torch);
+  yield;
 
   // Lampião rudimentar (v12): base, cuba de concha com chama
   // protegida dentro de armação de galhos e alça.
@@ -576,6 +594,7 @@ function buildParts(): ViewParts {
   lampFlame.visible = false;
   grips.set('lampiao', 0.03);
   models.set('lampiao', lamp);
+  yield;
 
   // Vara de pesca (v12): vara longa fina, linha e boia vermelha.
   const rod = new THREE.Group();
@@ -589,6 +608,7 @@ function buildParts(): ViewParts {
   rod.scale.setScalar(0.72);
   grips.set('vara_pesca', 0.02);
   models.set('vara_pesca', rod);
+  yield;
 
   // --- Variações (quantidade/material mudam o tamanho na mão) ---
   // Machado grande: cabo grosso e cabeça dupla de pedra.
@@ -599,6 +619,7 @@ function buildParts(): ViewParts {
   binding(bigAxe, 0.4, 0.04);
   grips.set('machado_grande', 0.038);
   models.set('machado_grande', bigAxe);
+  yield;
 
   // Faca de pedra: lâmina lascada menor que a adaga, encaixada
   // direto no cabo, sem amarra.
@@ -608,6 +629,7 @@ function buildParts(): ViewParts {
   add(stoneKnife, stoneBlade(0.24, 0.064, 0.015), stone, 0, 0.085, 0, 0, -0.12, 0.04);
   grips.set('faca_pedra', 0.025);
   models.set('faca_pedra', stoneKnife);
+  yield;
 
   // Lança longa: haste bem mais comprida que a comum.
   const longSpear = new THREE.Group();
@@ -617,6 +639,7 @@ function buildParts(): ViewParts {
   longSpear.scale.setScalar(0.62);
   grips.set('lanca_longa', 0.024);
   models.set('lanca_longa', longSpear);
+  yield;
 
   // Picareta reforçada: pontas de metal e amarra dupla.
   const reinfPick = new THREE.Group();
@@ -626,6 +649,7 @@ function buildParts(): ViewParts {
   add(reinfPick, new THREE.ConeGeometry(0.065, 0.34, 6), metal, 0.14, 0.58, -0.02, 0, 0, -1.7, 1, 1, 0.5);
   grips.set('picareta_reforcada', 0.03);
   models.set('picareta_reforcada', reinfPick);
+  yield;
 
   // Martelo de pedra maciça: cabeça tripla, bem maior.
   const bigHammer = new THREE.Group();
@@ -636,6 +660,7 @@ function buildParts(): ViewParts {
   add(bigHammer, new THREE.DodecahedronGeometry(0.13, 0), stone, 0, 0.58, -0.02, 0.5, 0.4, 0.3, 1, 0.9, 0.8);
   grips.set('martelo_pedra', 0.034);
   models.set('martelo_pedra', bigHammer);
+  yield;
 
   // Pá: cabo longo com pegada no fim e lâmina larga de pedra
   // achatada, ponta arredondada — lê como pá, não como martelo.
@@ -657,6 +682,7 @@ function buildParts(): ViewParts {
   add(shovel, shovelGeo, stone, 0, 0.52, -0.015, -0.12, 1.25, 0, 1.25, 1, 1);
   grips.set('pa', 0.028);
   models.set('pa', shovel);
+  yield;
 
   for (const model of models.values()) model.visible = false;
   return {
@@ -672,11 +698,24 @@ export function buildToolModels(): HandViewModels {
   return { models, shell, shellWater, skewerMeat };
 }
 
+export function* buildToolModelsSteps(): Generator<void, HandViewModels> {
+  const { models, shell, shellWater, skewerMeat } = yield* buildPartsSteps();
+  return { models, shell, shellWater, skewerMeat };
+}
+
 /** Mão procedural + ferramenta/concha: fallback se o GLB falhar. */
 export function buildHandViewModels(): HandViewModels {
-  const parts = buildParts();
+  const steps = buildHandViewModelsSteps();
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+export function* buildHandViewModelsSteps(): Generator<void, HandViewModels> {
+  const parts = yield* buildPartsSteps();
   for (const [kind, model] of parts.models) {
     model.add(parts.buildHand(parts.grips.get(kind) ?? 0.026));
+    yield;
   }
   parts.shell.add(parts.buildCupHand());
   return {

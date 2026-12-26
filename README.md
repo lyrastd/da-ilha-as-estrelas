@@ -1386,3 +1386,41 @@ Simulação ida e volta nos testes: costa → meio do caminho em
 ~105 s nadando normal contra a corrente e com cansaço no teto,
 avanço líquido mínimo de ~1,18 m/s; chegada à outra costa em
 ~50 s com a corrente a favor depois do meio.
+
+Na Camada 5 · v16, travessia contínua (pedido do Thiago ao ir
+à segunda ilha e ver a tela de transição): sem fade, sem
+recarregar a página. Ao sair da costa pelo canal, a ilha de
+destino começa a montar em segundo plano, em fatias por quadro
+com orçamento de poucos milissegundos (terreno, vegetação,
+fontes, fauna, save e estruturas, tudo em geradores com
+yield), deslocada 500 m além da névoa e invisível até ficar
+pronta; mão/braço são herdados, sem reconstruir modelos nem
+recarregar o GLB. Cruzando o meio do caminho, o mundo é
+rebaseado: jogador, barco, troncos e inventário passam para a
+ilha nova já montada, a antiga é apagada atrás da névoa e a
+posição global não muda — ida e volta, de barco ou a nado.
+Voltar para perto da costa descarta a pré-montagem. O oceano
+passou a ler as duas costas (uniforms no shader), então a água
+perto da vila tem a profundidade da costa dela. Sons de mar
+aberto e terra à vista amarrados ao cruzar o meio e à costa
+entrando na névoa.
+
+Casas da vila com luz interna de verdade (observação do
+Thiago: janela amarela acesa sem condizer com dentro): vão
+real na parede com moldura, travessas em cruz e vidro fino.
+De dia o vidro lê o céu (azul-acinzentado, sem emissivo); à
+noite só acende casa com lampião interno de verdade — seis
+das dez têm lampião pendurado visível e luz quente que
+ilumina o interior ao entrar, as outras ficam escuras. Um
+único fator de noite manda junto em vidro, emissivo e luzes;
+postes da praça e do porto acendem igual, apagados de dia.
+
+Árvores da ilha original refeitas no padrão das da ilha nova,
+mantendo espécie diferente (pinheiro/palmeira continuam só da
+vila): tronco com base larga de raiz, fuste afunilando e
+bifurcação em dois fustes mergulhando na copa; copa em seis
+lóbulos agrupados descendo até encostar no fuste, com duas
+leituras (larga/baixa ou alta/estreita); cinco galhos de
+alturas e inclinações variadas ligando tronco à copa;
+impostor de longe redesenhado igual. Índices, colisores, toco,
+corte/renascimento e save por índice intactos.
