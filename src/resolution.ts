@@ -26,10 +26,15 @@ const UP_AFTER = 6;
 const COOLDOWN = 2.5;
 
 export class DynamicResolution {
-  /** Degrau atual (0 = resolução cheia). */
+  /** Degrau atual (0 = teto escolhido pelo jogador). */
   step = 0;
   /** Melhor degrau permitido (teto aprendido anti-oscilação). */
   private ceiling = 0;
+  /**
+   * Teto escolhido no menu (v18): o dinâmico desce a partir dele
+   * e volta até ele, nunca acima do que o jogador configurou.
+   */
+  private ceilingScale = 1;
   private emaMs = 16.7;
   private tightFor = 0;
   private slackFor = 0;
@@ -37,9 +42,24 @@ export class DynamicResolution {
   private lastUpAt = -Infinity;
   private clock = 0;
 
-  /** Escala atual sobre a densidade base. */
+  /** Escala atual sobre a densidade base, sem passar do teto. */
   get scale(): number {
-    return RESOLUTION_STEPS[this.step];
+    return Math.min(this.ceilingScale, RESOLUTION_STEPS[this.step]);
+  }
+
+  /**
+   * Novo teto do menu: recomeça nele e reaprende a oscilação.
+   * Desligar o dinâmico no menu nem chama update — vale a escala
+   * exata configurada, sem o jogo mexer sozinho.
+   */
+  setCeilingScale(scale: number): void {
+    this.ceilingScale = Math.min(1, Math.max(0.5, scale));
+    this.step = 0;
+    this.ceiling = 0;
+    this.emaMs = 16.7;
+    this.lastUpAt = -Infinity;
+    this.reset();
+    this.sinceChange = COOLDOWN;
   }
 
   /**

@@ -52,6 +52,15 @@ export class Player {
     return this.mode === 'swim';
   }
 
+  /** Menu aberto: solta teclas/joystick para não andar sozinho. */
+  clearInput(): void {
+    this.keys.clear();
+    this.joyVector = { x: 0, y: 0 };
+    this.jumpQueued = false;
+    this.touchUp = false;
+    this.touchDown = false;
+  }
+
   constructor(
     private camera: THREE.PerspectiveCamera,
     private canvas: HTMLElement,

@@ -233,6 +233,45 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v18, menu de opções gráficas bem personalizável dentro do
+jogo (botão Opções, tecla O ou pela mochila), porque o embaço
+da resolução dinâmica foi percebido. Cada opção perceptível tem
+deslizador fino próprio (`src/graphics.ts` +
+`src/graphics-menu.ts`): resolução interna 50–100%, densidade
+de pixels 0,75–3×, brilho, campo de visão, qualidade da sombra
+(desligada/256/512/1024/2048/4096), borda da sombra 0–10,
+alcance da sombra, distância de vegetação/fontes 30–200%,
+detalhe dos bichos, bichos terrestres longe, névoa começando e
+fechando a vista, nuvens, brilho do oceano e estrelas. A
+abordagem dinâmica atual tem chave explícita: ligada (padrão,
+como na v17), a resolução escolhida é o teto e o jogo pode
+descer degraus para manter a fluidez — é isso que pode embaçar;
+desligada, vale exatamente o que foi configurado, sem o jogo
+mexer sozinho, inclusive travar em 100%. Predefinições
+Desempenho/Equilibrado/Qualidade/Máxima são só atalho que
+preenche os controles, sem substituir o ajuste fino e sem
+ligar/desligar o dinâmico. Tudo aplica na hora sem recarregar,
+volta ao padrão por botão e persiste no save, sendo lido antes
+de montar o renderizador para valer já na abertura. Otimização
+invisível (blocos de corte, dirty flags, tick por distância,
+quantização) não vira opção. Closes em `preview-mao/v42-*.png`.
+Na mesma v18, montes e buracos suaves sem polígono a mais: o
+monte deixou o perfil do buraco e virou cúpula de terra
+assentada (cosseno levantado, derivada zero no topo e no pé),
+nascendo mais espalhado e espalhando a base conforme o volume
+cresce, para a altura ficar em ~38% do raio; o ombro do buraco
+alargou. Na mesma malha, a deformação escreve normal suave por
+vértice (gradiente do campo de alturas entre vizinhos) misturada
+só onde a terra foi mexida — fora dela o facetado da ilha fica —
+e a luz interpola entre vértices, sem linha dura em quina,
+aresta, borda ou fundo; a transição de cor também suavizou.
+Conservação intacta: integrais separadas de buraco e monte,
+depósito/tirada pelo volume exato, monte antigo do save
+espalha o raio uma vez na migração do bloco v3. Limite: a
+silhueta continua amostrada nos vértices da malha (~1,37 m),
+então monte muito alto ainda pode ler um topo macio de perfil.
+Closes de cima, de dentro e de perfil em `preview-mao/v43-*.png`.
+
 Na v17, sombra menor, resolução interna ajustável, simulação
 longe em câmera lenta e dados arrumados — medido na bancada v41,
 ficando só o que ganhou sem perda perceptível. Mapa de sombra

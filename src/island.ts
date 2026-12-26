@@ -249,7 +249,11 @@ export function buildTerrain(): THREE.Group {
   flat.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   flat.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 });
+  // Sem flatShading no material (v18): fora da terra mexida, a
+  // normal de face guardada em cada cópia mantém o facetado da
+  // ilha; no monte/buraco, a deformação escreve normal suave por
+  // vértice e a luz interpola entre vértices, sem linha dura.
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   const group = new THREE.Group();
   group.name = 'terreno';
   const TILES = 4;
@@ -322,6 +326,12 @@ interface DeformVertex {
   indices: number[];
   /** Faces que usam este vértice. */
   faces: number[];
+  /** Deslocamento da terra mexida neste vértice (v18). */
+  offsetValue: number;
+  /** Quanto a normal suave manda aqui: 0 facetado, 1 suave. */
+  smoothAmount: number;
+  /** Normal suave do campo de alturas neste vértice. */
+  smoothNormal: [number, number, number];
 }
 
 export function deformTerrain(
@@ -367,7 +377,10 @@ export function deformTerrain(
       const key = `${Math.round(x * 64)},${Math.round(z * 64)}`;
       let vertex = byKey.get(key);
       if (!vertex) {
-        vertex = { x, z, baseY: pos.getY(i), indices: [], faces: [] };
+        vertex = {
+          x, z, baseY: pos.getY(i), indices: [], faces: [],
+          offsetValue: 0, smoothAmount: 0, smoothNormal: [0, 1, 0],
+        };
         byKey.set(key, vertex);
         const cellKey = `${Math.floor(x / 2)},${Math.floor(z / 2)}`;
         const list = grid.get(cellKey) ?? [];
@@ -379,7 +392,9 @@ export function deformTerrain(
       if (!vertex.faces.includes(face)) vertex.faces.push(face);
     }
     mesh.userData.deformGrid = grid;
+    mesh.userData.deformByKey = byKey;
   }
+  const byKey = mesh.userData.deformByKey as Map<string, DeformVertex>;
   const vertices: DeformVertex[] = [];
   if (region) {
     const minX = Math.floor((region.x - region.radius) / 2);
@@ -400,29 +415,86 @@ export function deformTerrain(
   const soil = new THREE.Color(0x6e5233);
   const tmp = new THREE.Color();
   const faces = new Set<number>();
+  const touched = new Map<number, DeformVertex>();
+  // Passo da malha: vizinhos únicos para a normal suave (v18).
+  const step = CONFIG.island.terrainSize / CONFIG.island.terrainSegments;
+  const neighbor = (vertex: DeformVertex, dx: number, dz: number) =>
+    byKey.get(`${Math.round((vertex.x + dx) * 64)},${Math.round((vertex.z + dz) * 64)}`);
+  const offsetCache = new Map<DeformVertex, number>();
+  const offsetOf = (vertex: DeformVertex): number => {
+    let value = offsetCache.get(vertex);
+    if (value === undefined) {
+      value = offsetAt(vertex.x, vertex.z);
+      offsetCache.set(vertex, value);
+      vertex.offsetValue = value;
+    }
+    return value;
+  };
   for (const vertex of vertices) {
-    const offset = offsetAt(vertex.x, vertex.z);
+    const offset = offsetOf(vertex);
     const depth = Math.max(0, -offset);
     const mound = Math.max(0, offset);
     const y = vertex.baseY + offset;
+    // Normal suave do campo de alturas (base + terra mexida),
+    // pela diferença entre vértices vizinhos da própria malha:
+    // mesma malha, nenhum polígono a mais, custo só no entorno.
+    const east = neighbor(vertex, step, 0);
+    const west = neighbor(vertex, -step, 0);
+    const south = neighbor(vertex, 0, step);
+    const north = neighbor(vertex, 0, -step);
+    const heightOf = (v: DeformVertex) => v.baseY + offsetOf(v);
+    const gradX = east && west
+      ? (heightOf(east) - heightOf(west)) / (2 * step)
+      : east
+        ? (heightOf(east) - y) / step
+        : west
+          ? (y - heightOf(west)) / step
+          : 0;
+    const gradZ = south && north
+      ? (heightOf(south) - heightOf(north)) / (2 * step)
+      : south
+        ? (heightOf(south) - y) / step
+        : north
+          ? (y - heightOf(north)) / step
+          : 0;
+    const offsetGradX = east && west
+      ? (east.offsetValue - west.offsetValue) / (2 * step)
+      : 0;
+    const offsetGradZ = south && north
+      ? (south.offsetValue - north.offsetValue) / (2 * step)
+      : 0;
+    const influence = Math.abs(offset)
+      + 1.15 * Math.hypot(offsetGradX, offsetGradZ);
+    const smoothT = clamp((influence - 0.01) / 0.12, 0, 1);
+    vertex.smoothAmount = smoothT * smoothT * (3 - 2 * smoothT);
+    const inv = 1 / Math.hypot(gradX, 1, gradZ);
+    vertex.smoothNormal = [-gradX * inv, inv, -gradZ * inv];
+
     const first = vertex.indices[0];
     tmp.setRGB(base[first * 3], base[first * 3 + 1], base[first * 3 + 2]);
     if (depth > 0.015 || mound > 0.015) {
       // Cor da camada exposta (buraco) ou do material depositado
       // (monte), misturada pelo ombro — e a rebrota devolve o
-      // verde da textura original com as horas de jogo.
+      // verde da textura original com as horas de jogo. A curva
+      // suave tira a linha dura da transição de cor (v18).
       const exposed = exposedColorAt?.(vertex.x, vertex.z, depth, mound);
-      if (exposed) tmp.lerp(exposed.color, clamp(exposed.amount, 0, 0.97));
-      else tmp.lerp(soil, Math.min(0.97, Math.max(depth, mound) * 2.2));
+      const rawAmount = exposed
+        ? clamp(exposed.amount, 0, 0.97)
+        : Math.min(0.97, Math.max(depth, mound) * 2.2);
+      const amount = rawAmount * rawAmount * (3 - 2 * rawAmount);
+      tmp.lerp(exposed?.color ?? soil, amount);
     }
     for (const i of vertex.indices) {
       pos.setY(i, y);
       colors.setXYZ(i, tmp.r, tmp.g, tmp.b);
+      touched.set(i, vertex);
     }
     for (const face of vertex.faces) faces.add(face);
   }
-  // Normais só dos triângulos tocados (malha não-indexada,
-  // facetada: normal da face nos três vértices).
+  // Normais só dos triângulos tocados. Fora da terra mexida fica
+  // a normal da face (facetado da ilha); dentro, mistura para a
+  // normal suave do vértice — a luz interpola entre vértices e
+  // quina/aresta do monte e do buraco perdem a linha dura.
   const normals = geo.attributes.normal as THREE.BufferAttribute;
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
@@ -438,7 +510,20 @@ export function deformTerrain(
     ab.subVectors(b, a);
     ac.subVectors(c, a);
     n.crossVectors(ab, ac).normalize();
-    for (let v = 0; v < 3; v++) normals.setXYZ(i0 + v, n.x, n.y, n.z);
+    for (let v = 0; v < 3; v++) {
+      const vertex = touched.get(i0 + v);
+      const amount = vertex?.smoothAmount ?? 0;
+      if (!vertex || amount <= 0) {
+        normals.setXYZ(i0 + v, n.x, n.y, n.z);
+      } else {
+        const [sx, sy, sz] = vertex.smoothNormal;
+        const bx = n.x + (sx - n.x) * amount;
+        const by = n.y + (sy - n.y) * amount;
+        const bz = n.z + (sz - n.z) * amount;
+        const inv = 1 / (Math.hypot(bx, by, bz) || 1);
+        normals.setXYZ(i0 + v, bx * inv, by * inv, bz * inv);
+      }
+    }
   }
   pos.needsUpdate = true;
   colors.needsUpdate = true;
@@ -684,6 +769,8 @@ export interface Vegetation {
   setRockFraction: (index: number, fraction: number) => void;
   /** Corte de desenho por blocos (v16): liga/desliga pela distância. */
   updateCulling: (camPos: THREE.Vector3) => void;
+  /** Distância de desenho da vegetação do menu (v18), em escala. */
+  setDrawDistanceScale: (scale: number) => void;
   /** Portal (v16): faixa de encolhimento da grama/mato por distância. */
   setGrassRange: (near: number, far: number) => void;
   /** Grama maleável: dobra perto do jogador (uniform do shader). */
@@ -1628,6 +1715,9 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     setRockFraction,
     updateCulling: (camPos: THREE.Vector3): void => {
       for (const set of chunkedSets) set.updateVisibility(camPos);
+    },
+    setDrawDistanceScale: (scale: number): void => {
+      for (const set of chunkedSets) set.setDistanceScale(scale);
     },
     setGrassRange: (near: number, far: number): void => {
       grassUniforms.uShrinkNear.value = near;

@@ -74,7 +74,9 @@ export class ChunkedInstances {
   private readonly chunks: Chunk[] = [];
   private readonly slotMesh: THREE.InstancedMesh[] = [];
   private readonly slotLocal: number[] = [];
-  private readonly maxDistance: number;
+  /** Distância do tipo no padrão (v16); o menu escala a partir dela. */
+  private readonly baseMaxDistance: number;
+  private maxDistance: number;
   /** Quantas instâncias existem no total (índice global). */
   readonly count: number;
 
@@ -85,7 +87,8 @@ export class ChunkedInstances {
     options: ChunkedOptions,
   ) {
     this.count = positions.length;
-    this.maxDistance = options.maxDistance ?? Infinity;
+    this.baseMaxDistance = options.maxDistance ?? Infinity;
+    this.maxDistance = this.baseMaxDistance;
     const cell = options.cellSize ?? CHUNK_CELL;
     this.group.name = options.name;
 
@@ -141,6 +144,25 @@ export class ChunkedInstances {
 
   private lastCamX = Infinity;
   private lastCamZ = Infinity;
+
+  /**
+   * Distância de desenho do menu (v18): escala a distância do
+   * tipo sem mudar a proporção entre tipos. Marco sem distância
+   * máxima (árvore/pedra) continua marco em qualquer ajuste.
+   */
+  setDistanceScale(scale: number): void {
+    this.maxDistance = Number.isFinite(this.baseMaxDistance)
+      ? this.baseMaxDistance * Math.max(0.05, scale)
+      : Infinity;
+    // Invalida o cache: a próxima consulta reaplica na hora.
+    this.lastCamX = Infinity;
+    this.lastCamZ = Infinity;
+  }
+
+  /** Distância máxima vigente (bancada/teste). */
+  currentMaxDistance(): number {
+    return this.maxDistance;
+  }
 
   /** Liga/desliga blocos pela distância da câmera (barato: dezenas). */
   updateVisibility(camPos: THREE.Vector3): void {

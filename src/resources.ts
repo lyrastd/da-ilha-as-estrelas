@@ -16,6 +16,10 @@ import {
   type CabinComponentId, type Interactable, type WreckComponentId, type WreckResource,
 } from './exploration';
 import { ChunkedInstances } from './culling';
+import {
+  defaultGraphicsSettings, normalizeGraphicsSettings,
+  type GraphicsSettings,
+} from './graphics';
 import { mergeGeometries } from './geometry';
 import {
   brushSlowFactorAt, groundAlignQuaternion, pushOutOfRocks, rockClass,
@@ -239,6 +243,8 @@ interface SaveData {
   layer4?: Layer4Save;
   /** Horas totais do jogo (dia/noite e rebrota; v15). */
   gameHours?: number;
+  /** Opções gráficas do menu (v18); save antigo = padrão atual. */
+  graphics?: GraphicsSettings;
 }
 
 const dummy = new THREE.Object3D();
@@ -550,6 +556,8 @@ interface CampfireVisual {
 
 export class ResourceSystem {
   readonly group = new THREE.Group();
+  /** Opções gráficas vigentes (menu, v18); persistem neste save. */
+  graphicsSettings: GraphicsSettings;
   /** Relógio do jogo: horas acumuladas (dia = 12 min reais). */
   gameHours = START_HOUR;
   private clockSaveT = 0;
@@ -688,9 +696,15 @@ export class ResourceSystem {
   private countEls = new Map<ItemId, HTMLElement>();
   private chipEls = new Map<ItemId, HTMLElement>();
 
-  constructor(vegetation: Vegetation, camera: THREE.PerspectiveCamera) {
+  constructor(
+    vegetation: Vegetation,
+    camera: THREE.PerspectiveCamera,
+    graphicsSettings?: GraphicsSettings,
+  ) {
     this.group.name = 'recursos';
     this.vegetation = vegetation;
+    this.graphicsSettings = graphicsSettings
+      ?? defaultGraphicsSettings(Math.min(window.innerWidth, window.innerHeight) < 700);
     this.promptEl = document.getElementById('prompt');
     this.inventoryEl = document.getElementById('inventory');
     this.objectiveEl = document.getElementById('objective');
@@ -885,6 +899,29 @@ export class ResourceSystem {
   /** Jogador em interior (portal de desenho, v16). */
   insideInterior(x: number, z: number): boolean {
     return this.exploration.insideInterior(x, z);
+  }
+
+  /**
+   * Opções gráficas do menu (v18): guarda no save e aplica as
+   * distâncias que são deste sistema (fontes e bichos). O resto
+   * (resolução, sombra, névoa, céu) quem aplica é o main.
+   */
+  setGraphicsSettings(settings: GraphicsSettings, persist = true): void {
+    this.graphicsSettings = normalizeGraphicsSettings(
+      settings,
+      Math.min(window.innerWidth, window.innerHeight) < 700,
+    );
+    for (const set of this.meshes.values()) {
+      set.setDistanceScale(this.graphicsSettings.vegetationDistance);
+    }
+    for (const set of this.portionMeshes.values()) {
+      set.setDistanceScale(this.graphicsSettings.vegetationDistance);
+    }
+    this.wildlife.setAnimalDrawDistances(
+      this.graphicsSettings.animalDetailDistance,
+      this.graphicsSettings.animalDrawDistance,
+    );
+    if (persist) this.save();
   }
 
   /** Chão com buracos: apoio do jogador lê a mesma depressão. */
@@ -2184,6 +2221,12 @@ export class ResourceSystem {
         && Number.isFinite(data.gameHours) && data.gameHours >= 0) {
         this.gameHours = data.gameHours;
       }
+      if (data.graphics) {
+        this.graphicsSettings = normalizeGraphicsSettings(
+          data.graphics,
+          Math.min(window.innerWidth, window.innerHeight) < 700,
+        );
+      }
       this.wildlife.gameHours = this.gameHours;
       this.wildlife.loadSave(data.layer4, !sameLayout);
       if (sameLayout && data.trees) {
@@ -2278,6 +2321,7 @@ export class ResourceSystem {
         rocks,
         layer4: this.wildlife.saveData(),
         gameHours: this.gameHours,
+        graphics: { ...this.graphicsSettings },
       };
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
     } catch {

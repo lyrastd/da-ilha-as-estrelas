@@ -18,7 +18,7 @@ import {
 import { CONFIG } from './config';
 import { hourOfDay, START_HOUR, sunState } from './daynight';
 import {
-  EARTH_MATERIAL_COLOR, EarthField, kernelVolume, regrowthFactor,
+  EARTH_MATERIAL_COLOR, EarthField, digKernelVolume, regrowthFactor,
   type EarthMaterial,
 } from './earth';
 import { coastMetrics } from './density';
@@ -711,6 +711,16 @@ function buildAnimalModel(
 export class Wildlife {
   readonly group = new THREE.Group();
   private animals: Animal[] = [];
+  /** Detalhe fino do bicho até aqui (m); menu de opções, v18. */
+  private animalDetailDistance = 55;
+  /** Bicho terrestre desenhado até aqui (m); menu de opções, v18. */
+  private animalDrawDistance = 125;
+
+  /** Distâncias de desenho do bicho vindas do menu (v18). */
+  setAnimalDrawDistances(detailDistance: number, drawDistance: number): void {
+    this.animalDetailDistance = detailDistance;
+    this.animalDrawDistance = drawDistance;
+  }
   /** Tick por distância (v17): longe pensa em câmera lenta. */
   private simScheduler: SimScheduler | null = null;
   /**
@@ -1376,7 +1386,7 @@ export class Wildlife {
           wear: 0.02, cooldown: 0.45,
         };
       }
-      const sliceVolume = kernelVolume(DIG_RADIUS, HOLE_STEP) * 0.6;
+      const sliceVolume = digKernelVolume(DIG_RADIUS, HOLE_STEP) * 0.6;
       const taken = this.earth.takeMoundVolume(
         target.x, target.z, sliceVolume, 1.4,
       );
@@ -1540,7 +1550,7 @@ export class Wildlife {
       this.earth.digX[index] - playerPos.x,
       this.earth.digZ[index] - playerPos.z,
     ) > 3.6) return -1;
-    const sliceVolume = kernelVolume(
+    const sliceVolume = digKernelVolume(
       this.earth.digR[index], HOLE_STEP,
     ) * 0.6;
     const available = this.earth.moundVolumeNear(
@@ -1560,7 +1570,7 @@ export class Wildlife {
     if (index < 0) return false;
     const x = this.earth.digX[index];
     const z = this.earth.digZ[index];
-    const sliceVolume = kernelVolume(this.earth.digR[index], HOLE_STEP) * 0.6;
+    const sliceVolume = digKernelVolume(this.earth.digR[index], HOLE_STEP) * 0.6;
     const taken = this.earth.takeMoundVolume(x, z, sliceVolume, 4.5);
     if (taken <= 0.001) return false;
     const fraction = Math.min(1, taken / sliceVolume);
@@ -2935,7 +2945,7 @@ export class Wildlife {
 
       // Detalhe de perna/pinça/barbatana só de perto: longe fica
       // a silhueta do corpo/asa/cauda, sem pesar em draw calls.
-      const detailVisible = distPlayer < 55;
+      const detailVisible = distPlayer < this.animalDetailDistance;
       for (const [name, part] of Object.entries(animal.parts)) {
         if (name.startsWith('leg') || name.startsWith('claw') || name.startsWith('fin')
           || name.startsWith('wingTip') || name.startsWith('eye')
@@ -2943,11 +2953,12 @@ export class Wildlife {
           part.visible = detailVisible;
         }
       }
-      // Bicho terrestre longe demais (v16): além de 125 m é meia
-      // dúzia de pixels na névoa — o grupo inteiro sai do desenho
-      // (a simulação continua; ave voando fica, é silhueta no céu).
+      // Bicho terrestre longe demais (v16): além da distância do
+      // menu (125 m no padrão) é meia dúzia de pixels na névoa —
+      // o grupo inteiro sai do desenho (a simulação continua;
+      // ave voando fica, é silhueta no céu).
       if (animal.state !== 'voar') {
-        animal.group.visible = distPlayer < 125;
+        animal.group.visible = distPlayer < this.animalDrawDistance;
       }
       // Rede de segurança do peixe: se algo o colocou raso demais
       // (save antigo, empurrão), volta para água funda perto.

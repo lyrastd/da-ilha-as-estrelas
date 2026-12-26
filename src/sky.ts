@@ -15,6 +15,14 @@ export interface SkyRig {
   update: (elapsed: number, focus: THREE.Vector3, hour: number) => void;
   /** 0 = fora d'água, 1 = câmera totalmente submersa. */
   setUnderwater: (amount: number) => void;
+  /** Sombra do menu (v18): mapa, borrão e alcance ao redor do jogador. */
+  setShadowSettings: (mapSize: number, blur: number, distance: number) => void;
+  /** Nuvens do menu (v18): 0 some, 1 é a presença atual. */
+  setCloudAmount: (amount: number) => void;
+  /** Brilho das estrelas do menu (v18); 1 é o atual. */
+  setStarBrightness: (amount: number) => void;
+  /** Brilho/espuma do oceano do menu (v18); 1 é o atual. */
+  setOceanShine: (amount: number) => void;
 }
 
 const SKY_VERT = /* glsl */ `
@@ -68,6 +76,7 @@ const OCEAN_VERT = /* glsl */ `
 const OCEAN_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uDaylight;
+  uniform float uShine;
   varying vec3 vWorld;
   varying float vWave;
   void main() {
@@ -75,9 +84,9 @@ const OCEAN_FRAG = /* glsl */ `
     vec3 shallow = vec3(0.2, 0.68, 0.72);
     vec3 deep = vec3(0.05, 0.32, 0.55);
     vec3 col = mix(shallow, deep, smoothstep(70.0, 230.0, dist));
-    float sparkle = smoothstep(0.24, 0.38, vWave) * 0.22;
+    float sparkle = smoothstep(0.24, 0.38, vWave) * 0.22 * uShine;
     col += sparkle;
-    float foam = smoothstep(0.3, 0.38, vWave) * smoothstep(150.0, 95.0, dist) * 0.35;
+    float foam = smoothstep(0.3, 0.38, vWave) * smoothstep(150.0, 95.0, dist) * 0.35 * uShine;
     col = mix(col, vec3(0.95, 0.99, 1.0), foam);
     col *= mix(0.12, 1.0, uDaylight);
     gl_FragColor = vec4(col, 0.88);
@@ -135,7 +144,7 @@ export function buildSky(): SkyRig {
   const oceanMat = new THREE.ShaderMaterial({
     vertexShader: OCEAN_VERT,
     fragmentShader: OCEAN_FRAG,
-    uniforms: { uTime: { value: 0 }, uDaylight: { value: 1 } },
+    uniforms: { uTime: { value: 0 }, uDaylight: { value: 1 }, uShine: { value: 1 } },
     transparent: true,
     // DoubleSide: a superfície também é visível de baixo, ao mergulhar.
     side: THREE.DoubleSide,
@@ -285,6 +294,11 @@ export function buildSky(): SkyRig {
   group.add(sun);
   group.add(sun.target);
 
+  // Opções do menu (v18) que o ciclo dia/noite não pode sobrescrever.
+  let shadowEnabled = true;
+  let cloudAmount = 1;
+  let starBrightness = 1;
+
   let lastElapsed = 0;
   const update = (elapsed: number, focus: THREE.Vector3, hour: number) => {
     const dt = clamp(elapsed - lastElapsed, 0, 0.05);
@@ -303,14 +317,14 @@ export function buildSky(): SkyRig {
     skyMat.uniforms.uSunColor.value.setRGB(...palette.sunColor);
     skyMat.uniforms.uSunGlow.value = sunNow.night ? 0.25 : 1;
     oceanMat.uniforms.uDaylight.value = sunNow.daylight;
-    starMat.opacity = palette.starOpacity;
+    starMat.opacity = Math.min(1, palette.starOpacity * starBrightness);
     hemi.intensity = palette.hemiIntensity;
     hemi.color.setRGB(...palette.mid);
     sun.intensity = sunNow.lightIntensity;
     sun.color.setRGB(...palette.sunColor);
-    sun.castShadow = !sunNow.night;
+    sun.castShadow = shadowEnabled && !sunNow.night;
     cloudMat.color.setScalar(lerp(0.16, 1, sunNow.daylight));
-    cloudMat.opacity = lerp(0.55, 0.9, sunNow.daylight);
+    cloudMat.opacity = lerp(0.55, 0.9, sunNow.daylight) * cloudAmount;
 
     // Sombra acompanha o jogador para manter resolução onde importa.
     sun.position.copy(focus).addScaledVector(sunDir, 150);
@@ -433,5 +447,42 @@ export function buildSky(): SkyRig {
     skyMat.uniforms.uUnderwater.value = clamp(amount, 0, 1);
   };
 
-  return { group, sun, update, setUnderwater };
+  const setShadowSettings = (mapSize: number, blur: number, distance: number) => {
+    shadowEnabled = mapSize > 0;
+    sun.castShadow = shadowEnabled;
+    if (shadowEnabled
+      && (sun.shadow.mapSize.x !== mapSize || sun.shadow.mapSize.y !== mapSize)) {
+      sun.shadow.mapSize.set(mapSize, mapSize);
+      // Mapa novo no tamanho novo: o antigo sai da GPU.
+      sun.shadow.map?.dispose();
+      sun.shadow.map = null;
+    }
+    // Borrão: 0 nítida, 1 suave atual, acima espalha a borda.
+    // O tipo do mapa (PCF/PCFSoft) quem troca é o main, dono do
+    // renderizador; aqui fica o raio que o PCF usa.
+    sun.shadow.radius = Math.max(1, blur);
+    sun.shadow.camera.left = -distance;
+    sun.shadow.camera.right = distance;
+    sun.shadow.camera.top = distance;
+    sun.shadow.camera.bottom = -distance;
+    sun.shadow.camera.updateProjectionMatrix();
+  };
+
+  const setCloudAmount = (amount: number) => {
+    cloudAmount = clamp(amount, 0, 1);
+    lobeMesh.visible = cloudAmount > 0.01;
+  };
+
+  const setStarBrightness = (amount: number) => {
+    starBrightness = clamp(amount, 0, 2);
+  };
+
+  const setOceanShine = (amount: number) => {
+    oceanMat.uniforms.uShine.value = clamp(amount, 0, 2);
+  };
+
+  return {
+    group, sun, update, setUnderwater,
+    setShadowSettings, setCloudAmount, setStarBrightness, setOceanShine,
+  };
 }

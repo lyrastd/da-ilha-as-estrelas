@@ -145,6 +145,8 @@ const PATHS: Record<string, string> = {
     '<circle cx="32" cy="32" r="24" fill="none" stroke="#c9a86a" stroke-width="3.4"/><path d="M32 12 L37 32 L32 52 L27 32 Z" fill="#c9a86a"/><path d="M12 32 L32 27 L52 32 L32 37 Z" fill="#a98c5a"/>',
   seta:
     '<path d="M10 26 L38 26 L38 14 L58 32 L38 50 L38 38 L10 38 Z" fill="#8a6a3d"/>',
+  opcoes:
+    '<path d="M32 7 L37 15 L47 11 L48 22 L58 25 L54 34 L60 42 L51 47 L50 58 L40 55 L34 63 L27 56 L17 59 L16 48 L6 45 L11 36 L5 28 L15 24 L16 13 L26 16 Z" fill="#d8e2ea"/><circle cx="32" cy="35" r="11" fill="#42566a"/><circle cx="32" cy="35" r="5" fill="#ffd97a"/>',
 };
 
 /** Chaves com desenho próprio (para o teste conferir cobertura). */

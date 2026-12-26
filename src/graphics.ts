@@ -1,0 +1,217 @@
+/**
+ * Opções gráficas perceptíveis (Camada 4 · v18).
+ *
+ * O Thiago notou o embaço da resolução dinâmica e pediu o menu bem
+ * personalizável: cada opção que se vê tem controle fino próprio,
+ * predefinição é só atalho e a abordagem dinâmica atual tem uma
+ * chave explícita. Dinâmico ligado: a resolução escolhida é o teto
+ * e o jogo pode descer degraus para manter a fluidez, voltando ao
+ * teto quando sobra folga. Dinâmico desligado: vale exatamente o
+ * que ele configurou, sem o jogo mexer sozinho em nada.
+ *
+ * Otimização invisível (corte por blocos, dirty flags, tick por
+ * distância, quantização) não vira opção: não se percebe e não há
+ * o que escolher nela.
+ */
+export interface GraphicsSettings {
+  /** Abordagem dinâmica atual: ajuste automático de resolução. */
+  dynamicResolution: boolean;
+  /** Resolução interna do mundo 3D (0,50–1,00 da densidade base). */
+  resolutionScale: number;
+  /** Teto de densidade de pixels sobre a tela (1,75 = padrão atual). */
+  pixelDensityCap: number;
+  /** Mapa de sombra: 0 desliga; 256/512/1024/2048/4096. */
+  shadowMapSize: number;
+  /** Borda da sombra: 0 nítida, 1 suave (padrão atual), até 10 bem borrada. */
+  shadowBlur: number;
+  /** Alcance da sombra ao redor do jogador, em metros (70 = atual). */
+  shadowDistance: number;
+  /** Multiplicador da distância de desenho de vegetação e fontes. */
+  vegetationDistance: number;
+  /** Detalhe fino do bicho (pernas/pinças/olhos) até esta distância (m). */
+  animalDetailDistance: number;
+  /** Bicho terrestre desenhado até esta distância (m). */
+  animalDrawDistance: number;
+  /** Névoa: onde começa e onde fecha a vista, em metros. */
+  fogNear: number;
+  fogFar: number;
+  /** Campo de visão vertical da câmera, em graus. */
+  fieldOfView: number;
+  /** Brilho geral (exposição), 1,08 = padrão atual. */
+  brightness: number;
+  /** Nuvens: opacidade/presença no céu (0 some, 1 = atual). */
+  cloudAmount: number;
+  /** Brilho e espuma do oceano (1 = atual). */
+  oceanShine: number;
+  /** Brilho das estrelas à noite (1 = atual). */
+  starBrightness: number;
+}
+
+export const SHADOW_MAP_SIZES = [0, 256, 512, 1024, 2048, 4096] as const;
+
+/**
+ * Padrão = valores atuais do jogo. A sombra padrão continua
+ * dependendo da tela, como na v17: 512 no celular, 1024 na tela
+ * grande. O dinâmico continua ligado por padrão — foi ele que
+ * embaçou — mas agora dá para desligar e travar em cheia.
+ */
+export function defaultGraphicsSettings(smallScreen: boolean): GraphicsSettings {
+  return {
+    dynamicResolution: true,
+    resolutionScale: 1,
+    pixelDensityCap: 1.75,
+    shadowMapSize: smallScreen ? 512 : 1024,
+    shadowBlur: 1,
+    shadowDistance: 70,
+    vegetationDistance: 1,
+    animalDetailDistance: 55,
+    animalDrawDistance: 125,
+    fogNear: 90,
+    fogFar: 340,
+    fieldOfView: 72,
+    brightness: 1.08,
+    cloudAmount: 1,
+    oceanShine: 1,
+    starBrightness: 1,
+  };
+}
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value));
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/** Save antigo/adulterado nunca quebra o menu: tudo volta ao trilho. */
+export function normalizeGraphicsSettings(
+  raw: unknown,
+  smallScreen: boolean,
+): GraphicsSettings {
+  const base = defaultGraphicsSettings(smallScreen);
+  if (!raw || typeof raw !== 'object') return base;
+  const data = raw as Partial<Record<keyof GraphicsSettings, unknown>>;
+  const shadowRaw = numberOr(data.shadowMapSize, base.shadowMapSize);
+  const shadowMapSize = SHADOW_MAP_SIZES.reduce((best, size) =>
+    Math.abs(size - shadowRaw) < Math.abs(best - shadowRaw) ? size : best,
+  SHADOW_MAP_SIZES[0] as number);
+  const fogNear = clamp(numberOr(data.fogNear, base.fogNear), 15, 220);
+  const fogFar = clamp(
+    Math.max(numberOr(data.fogFar, base.fogFar), fogNear + 40),
+    80,
+    760,
+  );
+  return {
+    dynamicResolution: typeof data.dynamicResolution === 'boolean'
+      ? data.dynamicResolution
+      : base.dynamicResolution,
+    resolutionScale: clamp(numberOr(data.resolutionScale, base.resolutionScale), 0.5, 1),
+    pixelDensityCap: clamp(numberOr(data.pixelDensityCap, base.pixelDensityCap), 0.75, 3),
+    shadowMapSize,
+    shadowBlur: clamp(numberOr(data.shadowBlur, base.shadowBlur), 0, 10),
+    shadowDistance: clamp(numberOr(data.shadowDistance, base.shadowDistance), 30, 140),
+    vegetationDistance: clamp(
+      numberOr(data.vegetationDistance, base.vegetationDistance), 0.3, 2,
+    ),
+    animalDetailDistance: clamp(
+      numberOr(data.animalDetailDistance, base.animalDetailDistance), 10, 180,
+    ),
+    animalDrawDistance: clamp(
+      numberOr(data.animalDrawDistance, base.animalDrawDistance), 35, 340,
+    ),
+    fogNear,
+    fogFar,
+    fieldOfView: clamp(numberOr(data.fieldOfView, base.fieldOfView), 52, 102),
+    brightness: clamp(numberOr(data.brightness, base.brightness), 0.65, 1.45),
+    cloudAmount: clamp(numberOr(data.cloudAmount, base.cloudAmount), 0, 1),
+    oceanShine: clamp(numberOr(data.oceanShine, base.oceanShine), 0, 2),
+    starBrightness: clamp(numberOr(data.starBrightness, base.starBrightness), 0, 2),
+  };
+}
+
+export type GraphicsPreset = 'desempenho' | 'equilibrado' | 'qualidade' | 'maxima';
+
+/**
+ * Predefinições são atalho, não substituto do ajuste fino: aplicam
+ * um conjunto de valores aos controles, que continuam editáveis um
+ * a um depois. A chave do dinâmico não muda sozinha.
+ */
+export function graphicsPreset(
+  preset: GraphicsPreset,
+  smallScreen: boolean,
+  current: GraphicsSettings,
+): GraphicsSettings {
+  const base = defaultGraphicsSettings(smallScreen);
+  const keep = {
+    dynamicResolution: current.dynamicResolution,
+    fieldOfView: current.fieldOfView,
+    brightness: current.brightness,
+    cloudAmount: current.cloudAmount,
+    oceanShine: current.oceanShine,
+    starBrightness: current.starBrightness,
+  };
+  switch (preset) {
+    case 'desempenho':
+      return {
+        ...base, ...keep,
+        resolutionScale: 0.72,
+        pixelDensityCap: 1.25,
+        shadowMapSize: smallScreen ? 256 : 512,
+        shadowBlur: 2,
+        shadowDistance: 52,
+        vegetationDistance: 0.62,
+        animalDetailDistance: 34,
+        animalDrawDistance: 88,
+        fogNear: 62,
+        fogFar: 250,
+      };
+    case 'qualidade':
+      return {
+        ...base, ...keep,
+        resolutionScale: 1,
+        pixelDensityCap: 2.25,
+        shadowMapSize: smallScreen ? 1024 : 2048,
+        shadowBlur: 1,
+        shadowDistance: 88,
+        vegetationDistance: 1.35,
+        animalDetailDistance: 82,
+        animalDrawDistance: 180,
+        fogNear: 112,
+        fogFar: 430,
+      };
+    case 'maxima':
+      return {
+        ...base, ...keep,
+        resolutionScale: 1,
+        pixelDensityCap: 3,
+        shadowMapSize: smallScreen ? 2048 : 4096,
+        shadowBlur: 1,
+        shadowDistance: 112,
+        vegetationDistance: 1.8,
+        animalDetailDistance: 130,
+        animalDrawDistance: 280,
+        fogNear: 145,
+        fogFar: 560,
+      };
+    case 'equilibrado':
+    default:
+      return { ...base, ...keep };
+  }
+}
+
+/**
+ * Lê as opções guardadas no save do jogo (mesma chave do
+ * ResourceSystem) antes de montar o renderizador, para a escolha
+ * já valer na abertura. Sem save ou sem o campo: padrão atual.
+ */
+export function loadGraphicsSettings(smallScreen: boolean): GraphicsSettings {
+  try {
+    const raw = window.localStorage.getItem('da-ilha-as-estrelas-camada3-v1')
+      ?? window.localStorage.getItem('da-ilha-as-estrelas-camada2-v1');
+    if (!raw) return defaultGraphicsSettings(smallScreen);
+    const data = JSON.parse(raw) as { graphics?: unknown };
+    return normalizeGraphicsSettings(data.graphics, smallScreen);
+  } catch {
+    return defaultGraphicsSettings(smallScreen);
+  }
+}

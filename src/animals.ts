@@ -910,9 +910,20 @@ export interface HoleCell {
  */
 export function digKernel(t: number): number {
   if (t >= 1) return 0;
-  if (t <= 0.3) return 1;
-  const u = (t - 0.3) / 0.7;
+  if (t <= 0.24) return 1;
+  const u = (t - 0.24) / 0.76;
   return 1 - u * u * u * (u * (u * 6 - 15) + 10);
+}
+
+/**
+ * Perfil do monte (v18): cúpula de terra assentada, não pirâmide.
+ * Cosseno levantado — derivada zero no topo (sem ponta) e no pé
+ * (encosta no solo sem quina), descendo redondo entre os dois.
+ */
+export function moundKernel(t: number): number {
+  if (t >= 1) return 0;
+  if (t <= 0) return 1;
+  return (1 + Math.cos(Math.PI * t)) / 2;
 }
 
 /**

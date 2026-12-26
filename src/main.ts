@@ -8,6 +8,11 @@ import { skyPalette } from './daynight';
 import { Player } from './player';
 import { ResourceSystem } from './resources';
 import { DynamicResolution } from './resolution';
+import {
+  loadGraphicsSettings, normalizeGraphicsSettings,
+  type GraphicsSettings,
+} from './graphics';
+import { GraphicsMenu } from './graphics-menu';
 
 /**
  * Ponto de entrada: monta a ilha, o céu/oceano, os recursos coletáveis
@@ -22,33 +27,47 @@ document.querySelectorAll<HTMLElement>('[data-ui-icon]').forEach((el) => {
 const container = document.getElementById('game');
 if (!container) throw new Error('Elemento #game não encontrado');
 
+const smallScreen = (): boolean =>
+  Math.min(window.innerWidth, window.innerHeight) < 700;
+// Opções gráficas (v18) lidas do save antes de montar o
+// renderizador: a escolha já vale na abertura, sem piscar padrão.
+let graphics: GraphicsSettings = loadGraphicsSettings(smallScreen());
+
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-// Resolução interna ajustável (v17): o mundo renderiza na escala do
-// degrau atual e o canvas amplia suave para a tela cheia (CSS em
-// 100%); HUD/livro são DOM e ficam nítidos. Começa em resolução
-// cheia e só desce se o quadro apertar de forma sustentada.
+// Resolução interna ajustável (v17) com chave explícita (v18):
+// dinâmico ligado, a escala escolhida é o teto e o jogo desce
+// degraus para manter a fluidez; desligado, vale exatamente a
+// escala configurada. HUD/livro são DOM e ficam sempre nítidos.
 const dynamicRes = new DynamicResolution();
+dynamicRes.setCeilingScale(graphics.resolutionScale);
+function currentResolutionScale(): number {
+  return graphics.dynamicResolution ? dynamicRes.scale : graphics.resolutionScale;
+}
 function applyResolution(): void {
-  const base = Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio);
-  renderer.setPixelRatio(base * dynamicRes.scale);
+  const base = Math.min(window.devicePixelRatio, graphics.pixelDensityCap);
+  renderer.setPixelRatio(base * currentResolutionScale());
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 applyResolution();
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = graphics.shadowMapSize > 0;
+renderer.shadowMap.type = graphics.shadowBlur === 1
+  ? THREE.PCFSoftShadowMap
+  : THREE.PCFShadowMap;
 // Sombra só redesenha quando suja (v16): o mapa é ancorado no
 // mundo, então parado ele continua certo sem custo por quadro.
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = true;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = graphics.brightness;
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xcfe0ea, CONFIG.render.fogNear, CONFIG.render.fogFar);
+scene.fog = new THREE.Fog(0xcfe0ea, graphics.fogNear, graphics.fogFar);
 
-const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 1400);
+const camera = new THREE.PerspectiveCamera(
+  graphics.fieldOfView, window.innerWidth / window.innerHeight, 0.1, 1400,
+);
 
 const terrain = buildTerrain();
 scene.add(terrain);
@@ -65,7 +84,8 @@ scene.add(vegetation.group);
 const sky = buildSky();
 scene.add(sky.group);
 
-const resources = new ResourceSystem(vegetation, camera);
+const resources = new ResourceSystem(vegetation, camera, graphics);
+graphics = resources.graphicsSettings;
 resources.attachTerrain(terrain);
 scene.add(camera); // ferramenta na mão presa à câmera
 scene.add(resources.group);
@@ -79,6 +99,103 @@ const player = new Player(
   (x, z, feetY) => resources.brushSlowFactorAt(x, z, feetY),
   (x, z) => resources.groundHeightAt(x, z),
 );
+
+// Névoa acima e abaixo d'água; a submersão mistura as duas. A de
+// cima lê o menu (v18); a de baixo continua fixa, é água.
+const fogAbove = {
+  color: new THREE.Color(0xcfe0ea),
+  near: graphics.fogNear,
+  far: graphics.fogFar,
+};
+const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
+
+let graphicsSaveTimer = 0;
+function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
+  const previous = graphics;
+  graphics = normalizeGraphicsSettings(settings, smallScreen());
+  // Dinâmico: teto novo recomeça nele. Desligado, a escala exata
+  // configurada é aplicada e nada mexe sozinho depois.
+  if (graphics.dynamicResolution
+    && (!previous.dynamicResolution
+      || previous.resolutionScale !== graphics.resolutionScale)) {
+    dynamicRes.setCeilingScale(graphics.resolutionScale);
+  }
+  applyResolution();
+  renderer.toneMappingExposure = graphics.brightness;
+  camera.fov = graphics.fieldOfView;
+  camera.updateProjectionMatrix();
+  fogAbove.near = graphics.fogNear;
+  fogAbove.far = graphics.fogFar;
+
+  const shadowType = graphics.shadowBlur === 1
+    ? THREE.PCFSoftShadowMap
+    : THREE.PCFShadowMap;
+  const shadowEnabled = graphics.shadowMapSize > 0;
+  if (renderer.shadowMap.enabled !== shadowEnabled
+    || renderer.shadowMap.type !== shadowType) {
+    renderer.shadowMap.enabled = shadowEnabled;
+    renderer.shadowMap.type = shadowType;
+    // Trocar tipo/ligar-desligar sombra recompila os materiais.
+    scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) material.needsUpdate = true;
+    });
+  }
+  sky.setShadowSettings(
+    graphics.shadowMapSize, graphics.shadowBlur, graphics.shadowDistance,
+  );
+  renderer.shadowMap.needsUpdate = true;
+  sky.setCloudAmount(graphics.cloudAmount);
+  sky.setStarBrightness(graphics.starBrightness);
+  sky.setOceanShine(graphics.oceanShine);
+  vegetation.setDrawDistanceScale(graphics.vegetationDistance);
+  vegetation.updateCulling(camera.position);
+  // Fontes e bichos: distância guardada/aplicada pelo ResourceSystem.
+  resources.setGraphicsSettings(graphics, false);
+  if (persist) {
+    window.clearTimeout(graphicsSaveTimer);
+    resources.setGraphicsSettings(graphics, true);
+  } else {
+    // Deslizador arrastando aplica na hora e grava logo em seguida,
+    // sem escrever o save inteiro a cada milímetro do gesto.
+    window.clearTimeout(graphicsSaveTimer);
+    graphicsSaveTimer = window.setTimeout(() => {
+      resources.setGraphicsSettings(graphics, true);
+    }, 300);
+  }
+}
+
+const graphicsMenu = new GraphicsMenu(
+  graphics,
+  smallScreen,
+  (settings, final) => applyGraphics(settings, final),
+  (open) => {
+    if (open) {
+      player.clearInput();
+      if (document.pointerLockElement) document.exitPointerLock();
+    }
+  },
+);
+applyGraphics(graphics, false);
+
+window.addEventListener('keydown', (event) => {
+  if (graphicsMenu.isOpen) {
+    if (event.code === 'Escape' || event.code === 'KeyO') {
+      event.preventDefault();
+      graphicsMenu.close();
+    }
+    // Menu aberto não anda, não coleta e não abre a mochila.
+    event.stopPropagation();
+    return;
+  }
+  if (event.code === 'KeyO' && !event.repeat) {
+    event.preventDefault();
+    event.stopPropagation();
+    graphicsMenu.open();
+  }
+}, true);
 
 // A dica de controles some depois da primeira interação (ou sozinha).
 const hint = document.getElementById('hint');
@@ -99,19 +216,16 @@ let shadowHour = -Infinity;
 let shadowAt = -Infinity;
 let grassRange = 0;
 
-// Névoa acima e abaixo d'água; a submersão do jogador mistura as duas.
-const fogAbove = { color: new THREE.Color(0xcfe0ea), near: CONFIG.render.fogNear, far: CONFIG.render.fogFar };
-const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
-
 function animate(): void {
   requestAnimationFrame(animate);
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.05);
   elapsed += dt;
   // Degrau de resolução pelo tempo de quadro real (sem o teto de
-  // física): troca rara, com histerese, sem cintilação.
-  if (dynamicRes.update(rawDt)) applyResolution();
-  player.update(dt);
+  // física): troca rara, com histerese, sem cintilação. Só com o
+  // ajuste dinâmico ligado; desligado, nada mexe sozinho.
+  if (graphics.dynamicResolution && dynamicRes.update(rawDt)) applyResolution();
+  if (!graphicsMenu.isOpen) player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
   vegetation.updateCulling(camera.position);
   // Portal suave (v16): dentro da cabana/caverna, grama e mato
@@ -120,8 +234,8 @@ function animate(): void {
   const interior = resources.insideInterior(player.position.x, player.position.z);
   grassRange += ((interior ? 1 : 0) - grassRange) * Math.min(1, dt * 2.2);
   vegetation.setGrassRange(
-    52 + (22 - 52) * grassRange,
-    72 + (38 - 72) * grassRange,
+    (52 + (22 - 52) * grassRange) * graphics.vegetationDistance,
+    (72 + (38 - 72) * grassRange) * graphics.vegetationDistance,
   );
   resources.update(dt, camera, player.position);
   sky.update(elapsed, player.position, resources.hour);

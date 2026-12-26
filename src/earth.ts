@@ -1,4 +1,6 @@
-import { digKernel, HOLE_MAX_DEPTH, type DigStroke } from './animals';
+import {
+  digKernel, moundKernel, HOLE_MAX_DEPTH, type DigStroke,
+} from './animals';
 import { clamp } from './noise';
 
 /**
@@ -27,20 +29,46 @@ export const EARTH_MATERIAL_COLOR: Record<EarthMaterial, number> = {
   cascalho: 0x8d7c62, pedra: 0x6f6c64, rocha: 0x504d47, raiz: 0x5d4126,
 };
 
-/** Integral da curva de queda no disco unitário: ∫k(t)·2πt dt. */
-export const KERNEL_VOLUME = (() => {
+/** Integral de um perfil no disco unitário: ∫k(t)·2πt dt. */
+function profileIntegral(kernel: (t: number) => number): number {
   let sum = 0;
-  const steps = 400;
+  const steps = 800;
   for (let i = 0; i < steps; i++) {
     const t = (i + 0.5) / steps;
-    sum += digKernel(t) * 2 * Math.PI * t / steps;
+    sum += kernel(t) * 2 * Math.PI * t / steps;
   }
   return sum;
-})();
+}
 
-/** Volume de um golpe/monte de raio r e profundidade/altura h. */
+/** Integral do perfil do buraco (fundo utilizável, ombro redondo). */
+export const DIG_KERNEL_VOLUME = profileIntegral(digKernel);
+/**
+ * Integral do perfil do monte (cúpula assentada, v18). Menor que
+ * a do buraco: para o mesmo volume sem virar pico, o monte nasce
+ * mais espalhado (raio maior), com a mesma altura de antes.
+ */
+export const MOUND_KERNEL_VOLUME = profileIntegral(moundKernel);
+/** Compatibilidade: integral do perfil do monte. */
+export const KERNEL_VOLUME = MOUND_KERNEL_VOLUME;
+
+/** Volume de um monte de raio r e altura h, no perfil em cúpula. */
 export function kernelVolume(r: number, h: number): number {
-  return KERNEL_VOLUME * r * r * h;
+  return MOUND_KERNEL_VOLUME * r * r * h;
+}
+
+/** Volume nominal de um golpe de buraco de raio r e profundidade h. */
+export function digKernelVolume(r: number, h: number): number {
+  return DIG_KERNEL_VOLUME * r * r * h;
+}
+
+/**
+ * Raio assentado para um volume de monte (v18): terra solta não
+ * empilha em pico — conforme o volume cresce, a base espalha
+ * para a altura ficar em ~38% do raio, cúpula larga e baixa.
+ */
+export function moundRadiusForVolume(volume: number, minRadius: number): number {
+  const settled = Math.cbrt(Math.max(0, volume) / (MOUND_KERNEL_VOLUME * 0.38));
+  return Math.max(minRadius, settled);
 }
 
 const CELL = 2;
@@ -182,17 +210,23 @@ export class EarthField {
     x: number, z: number, r: number, height: number,
     material: EarthMaterial, bornHours: number, grass: boolean,
   ): number {
-    // Monte no mesmo lugar funde: volume soma, altura cresce.
+    // Monte no mesmo lugar funde: volume soma e a base espalha
+    // assentada (v18), em vez de só crescer em ponta.
     for (let i = 0; i < this.moundCount; i++) {
       if (this.moundH[i] <= 0.005) continue;
-      if (Math.hypot(this.moundX[i] - x, this.moundZ[i] - z) < 0.55
-        && Math.abs(this.moundR[i] - r) < 0.5) {
+      if (Math.hypot(this.moundX[i] - x, this.moundZ[i] - z) < 0.55) {
         const volume = kernelVolume(this.moundR[i], this.moundH[i])
           + kernelVolume(r, height);
-        this.moundH[i] = volume / (KERNEL_VOLUME * this.moundR[i] * this.moundR[i]);
+        const settledR = moundRadiusForVolume(
+          volume, Math.max(this.moundR[i], r),
+        );
+        const grew = settledR > this.moundR[i] + 0.02;
+        this.moundR[i] = settledR;
+        this.moundH[i] = volume / (MOUND_KERNEL_VOLUME * settledR * settledR);
         this.moundMaterial[i] = EARTH_MATERIALS.indexOf(material);
         this.moundBorn[i] = bornHours; // terra fresca por cima: rebrota recomeça
         this.moundGrass[i] = grass ? 1 : 0;
+        if (grew) this.rebuildGrids();
         return i;
       }
     }
@@ -240,7 +274,7 @@ export class EarthField {
       if (dz > r || dz < -r) continue;
       const dist = Math.hypot(dx, dz);
       if (dist >= r) continue;
-      const value = h * digKernel(dist / r);
+      const value = h * moundKernel(dist / r);
       if (value > height) height = value;
     }
     return height;
@@ -257,7 +291,7 @@ export class EarthField {
       const r = this.moundR[i];
       const dist = Math.hypot(x - this.moundX[i], z - this.moundZ[i]);
       if (dist >= r) continue;
-      const value = this.moundH[i] * digKernel(dist / r);
+      const value = this.moundH[i] * moundKernel(dist / r);
       if (value > height) { height = value; best = i; }
     }
     if (best < 0 || height <= 0.005) return null;
@@ -344,12 +378,12 @@ export class EarthField {
     // Leque de candidatos ao lado do buraco: direção preferida
     // primeiro, abrindo para os lados; distância ~borda do golpe.
     for (const offset of [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2, Math.PI]) {
-      for (const dist of [2.05, 2.7]) {
+      for (const dist of [2.35, 3.05]) {
         const cx = x + Math.cos(baseAngle + offset) * dist;
         const cz = z + Math.sin(baseAngle + offset) * dist;
         const h = terrainAt(cx, cz);
         const slope = slopeAt(cx, cz);
-        let score = Math.abs(offset) * 1.6 + (dist - 2.05);
+        let score = Math.abs(offset) * 1.6 + (dist - 2.35);
         if (h < 0.15) score += 6 + (0.15 - h) * 8; // água: último recurso
         score += Math.max(0, slope - 0.3) * 5;
         score += this.moundAt(cx, cz) * 1.9; // não empilha tudo num pico só
@@ -368,8 +402,12 @@ export class EarthField {
       cx -= (gx / gl) * 0.55;
       cz -= (gz / gl) * 0.55;
     }
-    const r = 1.55 * (slope > 0.32 ? 1.4 : slope > 0.18 ? 1.18 : 1);
-    const height = volume / (KERNEL_VOLUME * r * r);
+    // Raio maior que o da v17 (1,55): a cúpula guarda menos
+    // volume por altura, então a terra se espalha assentada em
+    // vez de subir em ponta — mesmo volume, mesma altura.
+    const baseR = 1.9 * (slope > 0.32 ? 1.4 : slope > 0.18 ? 1.18 : 1);
+    const r = moundRadiusForVolume(volume, baseR);
+    const height = volume / (MOUND_KERNEL_VOLUME * r * r);
     this.addMound(cx, cz, r, height, material, bornHours, grass);
     return { x: cx, z: cz, r, height };
   }
@@ -394,7 +432,7 @@ export class EarthField {
       if (taken >= volume) break;
       const available = kernelVolume(this.moundR[i], this.moundH[i]);
       const use = Math.min(available, volume - taken);
-      this.moundH[i] -= use / (KERNEL_VOLUME * this.moundR[i] * this.moundR[i]);
+      this.moundH[i] -= use / (MOUND_KERNEL_VOLUME * this.moundR[i] * this.moundR[i]);
       if (this.moundH[i] < 0.01) this.moundH[i] = 0;
       taken += use;
     }
@@ -475,8 +513,11 @@ export class EarthField {
       else {
         const volume = kernelVolume(this.moundR[near], this.moundH[near])
           + kernelVolume(this.moundR[i], this.moundH[i]);
+        this.moundR[near] = moundRadiusForVolume(
+          volume, Math.max(this.moundR[near], this.moundR[i]),
+        );
         this.moundH[near] = volume
-          / (KERNEL_VOLUME * this.moundR[near] * this.moundR[near]);
+          / (MOUND_KERNEL_VOLUME * this.moundR[near] * this.moundR[near]);
       }
     }
     const copyMound = (from: number, to: number) => {
@@ -531,7 +572,7 @@ export class EarthField {
     );
     const view = new DataView(bytes.buffer);
     view.setUint32(0, 0x45525448); // 'ERTH'
-    view.setUint32(4, 2); // versão do bloco (quantizado)
+    view.setUint32(4, 3); // v3: monte em cúpula assentada (v18)
     view.setUint32(8, this.digCount);
     view.setUint32(12, this.moundCount);
     let offset = 16;
@@ -568,7 +609,7 @@ export class EarthField {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (view.getUint32(0) !== 0x45525448) return null;
     const version = view.getUint32(4);
-    if (version !== 1 && version !== 2) return null;
+    if (version !== 1 && version !== 2 && version !== 3) return null;
     const digCount = view.getUint32(8);
     const moundCount = view.getUint32(12);
     if (digCount > MAX_ENTRIES || moundCount > MAX_ENTRIES) return null;
@@ -576,8 +617,8 @@ export class EarthField {
     field.ensureDig(Math.max(1, digCount));
     field.ensureMound(Math.max(1, moundCount));
     let offset = 16;
-    if (version === 2) {
-      // Bloco quantizado (v17).
+    if (version >= 2) {
+      // Bloco quantizado (v17; v3 só marca o perfil novo do monte).
       const expected = 16 + (digCount + moundCount) * 14;
       if (bytes.length < expected) return null;
       const getEntry = (
@@ -636,6 +677,13 @@ export class EarthField {
     }
     field.digCount = digCount;
     field.moundCount = moundCount;
+    if (version < 3) {
+      // Monte antigo tinha o perfil do buraco (integral ~1,382);
+      // na cúpula (integral ~0,934) o raio espalha na razão das
+      // raízes para guardar o mesmo volume com a mesma altura.
+      const spread = Math.sqrt(1.3823 / MOUND_KERNEL_VOLUME);
+      for (let i = 0; i < moundCount; i++) field.moundR[i] *= spread;
+    }
     field.rebuildGrids();
     return field;
   }
