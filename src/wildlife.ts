@@ -1093,9 +1093,9 @@ export class Wildlife {
   readonly group = new THREE.Group();
   private animals: Animal[] = [];
   /** Detalhe fino do bicho até aqui (m); menu de opções, v18. */
-  private animalDetailDistance = 55;
+  private animalDetailDistance = 45;
   /** Bicho terrestre desenhado até aqui (m); menu de opções, v18. */
-  private animalDrawDistance = 125;
+  private animalDrawDistance = 130;
   private weatherStreamScale = 1;
 
   /** Distâncias de desenho do bicho vindas do menu (v18). */
@@ -3475,17 +3475,17 @@ export class Wildlife {
       }
       // Streaming do bicho: fora do raio ele dorme — sem
       // simulação, sem desenho, posição guardada no registro.
-      // O raio acompanha o clima (124/132 m limpo, menos na
+      // O raio acompanha o clima (108/116 m limpo, menos na
       // chuva), sempre além do que a condição deixa ler.
       // Preso no fosso e carcaça nunca dormem: são alteração do
       // jogador e voltam exatamente como ficaram.
       if (animal.state !== 'preso') {
         if (animal.streamAwake === false
-          && distPlayer > 124 * this.weatherStreamScale) {
+          && distPlayer > 108 * this.weatherStreamScale) {
           animal.group.visible = false;
           continue;
         }
-        if (distPlayer > 132 * this.weatherStreamScale) {
+        if (distPlayer > 116 * this.weatherStreamScale) {
           animal.streamAwake = false;
           animal.group.visible = false;
           continue;
@@ -3500,7 +3500,7 @@ export class Wildlife {
       }
       // Câmera lenta longe (v17): perto (< 35 m) ou urgente, o
       // dt é o do quadro intacto — percepção/fuga idênticas.
-      // Longe, pensa 15/8/4×/s com o dt acumulado do intervalo.
+      // Longe, pensa 10/5/2,5×/s com o dt acumulado do intervalo.
       if (!this.simScheduler
         || this.simScheduler.dist.length !== this.animals.length) {
         this.simScheduler = new SimScheduler(this.animals.length);

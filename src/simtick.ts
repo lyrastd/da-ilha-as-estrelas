@@ -7,8 +7,9 @@
  * poucas vezes por segundo e recebe o dt acumulado do intervalo,
  * então anda/pasta/voa na mesma velocidade média, só com passos
  * de simulação maiores onde ninguém lê detalhe:
- *   < 35 m: todo quadro   35–70 m: 15×/s
- *   70–110 m: 8×/s        > 110 m: 4×/s
+ *   < 35 m: todo quadro   35–60 m: 10×/s
+ *   60–95 m: 5×/s         > 95 m: 2,5×/s (v5: longe dorme
+ *   mais cedo e pensa mais espaçado; perto idêntico)
  * Urgente (identificou o jogador, atraso de reação correndo,
  * fugindo, preso no fosso, caindo) volta a tempo real em
  * qualquer distância.
@@ -24,9 +25,9 @@
  */
 export function tickInterval(dist: number): number {
   if (dist < 35) return 0; // tempo real
-  if (dist < 70) return 1 / 15;
-  if (dist < 110) return 1 / 8;
-  return 1 / 4;
+  if (dist < 60) return 1 / 10;
+  if (dist < 95) return 1 / 5;
+  return 1 / 2.5;
 }
 
 export class SimScheduler {
@@ -41,7 +42,7 @@ export class SimScheduler {
     this.interval = new Float32Array(count);
     for (let i = 0; i < count; i++) {
       // Fase espalhada (razão áurea): ticks longe não sincronizam.
-      this.acc[i] = ((i * 0.618034) % 1) * 0.25;
+      this.acc[i] = ((i * 0.618034) % 1) * 0.4;
     }
   }
 
@@ -60,7 +61,7 @@ export class SimScheduler {
     }
     this.acc[i] += dt;
     if (this.acc[i] < interval) return 0;
-    const simDt = Math.min(this.acc[i], 0.34);
+    const simDt = Math.min(this.acc[i], 0.5);
     this.acc[i] = 0;
     return simDt;
   }

@@ -15,15 +15,15 @@
 export const RESOLUTION_STEPS = [1, 0.85, 0.72, 0.6, 0.5] as const;
 
 /** Quadro acima disso (ms, média móvel) = apertado: descer. */
-const DOWN_MS = 19;
+const DOWN_MS = 18.2;
 /** Quadro abaixo disso (ms, média móvel) = folga: pode subir. */
-const UP_MS = 17.2;
+const UP_MS = 16.8;
 /** Tempo apertado sustentado antes de descer (s). */
-const DOWN_AFTER = 1.2;
+const DOWN_AFTER = 0.45;
 /** Tempo com folga sustentado antes de subir (s). */
 const UP_AFTER = 6;
 /** Espera mínima entre trocas de degrau (s). */
-const COOLDOWN = 2.5;
+const COOLDOWN = 0.9;
 
 export class DynamicResolution {
   /** Degrau atual (0 = teto escolhido pelo jogador). */
@@ -67,19 +67,24 @@ export class DynamicResolution {
    * degrau mudou e o renderizador precisa reaplicar o tamanho.
    */
   update(dt: number): boolean {
-    if (!(dt > 0) || dt > 0.25) return false; // aba oculta/travada
-    this.clock += dt;
-    this.sinceChange += dt;
-    const ms = dt * 1000;
+    if (!(dt > 0)) return false;
+    // Quadro acima de 250 ms não é ignorado (v5): é justamente
+    // o travamento feio que precisa descer degrau. Entra
+    // limitado a 100 ms na média e 250 ms nos temporizadores;
+    // aba oculta volta, desce um degrau e sobe com a folga.
+    const sampleDt = Math.min(dt, 0.25);
+    this.clock += sampleDt;
+    this.sinceChange += sampleDt;
+    const ms = Math.min(dt * 1000, 100);
     // Média móvel rápida o bastante para reagir, lenta para não
     // perseguir um quadro isolado de carregamento.
-    this.emaMs += (ms - this.emaMs) * Math.min(1, dt * 2.5);
+    this.emaMs += (ms - this.emaMs) * Math.min(1, sampleDt * 4);
 
     if (this.emaMs > DOWN_MS) {
-      this.tightFor += dt;
+      this.tightFor += sampleDt;
       this.slackFor = 0;
     } else if (this.emaMs < UP_MS) {
-      this.slackFor += dt;
+      this.slackFor += sampleDt;
       this.tightFor = 0;
     } else {
       this.tightFor = 0;
@@ -93,7 +98,13 @@ export class DynamicResolution {
       if (this.clock - this.lastUpAt < 20) {
         this.ceiling = Math.max(this.ceiling, this.step + 1);
       }
-      this.step++;
+      // Travando feio (média acima de 34 ms): desce dois
+      // degraus de uma vez — um só não tira do sufoco e o
+      // jogador sente segundos de travamento até o próximo.
+      this.step = Math.min(
+        RESOLUTION_STEPS.length - 1,
+        this.step + (this.emaMs > 34 ? 2 : 1),
+      );
       this.reset();
       return true;
     }

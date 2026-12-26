@@ -319,6 +319,23 @@ Bancada SwiftShader no mesmo spawn: 241.070 → 217.720
 triângulos, 953 → 872 chamadas, 0,91 → 1,12 fps relativos.
 Closes em `preview-mao/v55-*.png`; bancada `preview-mao/v55.mjs`.
 
+Na Camada 5 · v5, ataque medido ao travamento restante, item a
+item: sombra com âncora quantizada de 13 m e redesenho raro
+(só ao sair de 26 m dela ou o sol andar 0,08 h, no máximo a
+cada 4 s), alcance padrão 70 → 52 m; terreno em pedaços com
+LOD por distância (detalhado < 72 m, simplificado > 88 m com
+saia na borda; pedaço com terra mexida nunca simplifica, casca
+intacta); bicho longe dormindo mais cedo (108/116 m) e tick
+mais espaçado (10/5/2,5×/s, perto e urgente em tempo real);
+resolução dinâmica descendo em 0,45 s de aperto, dois degraus
+de uma vez no travamento feio e sem ignorar quadro acima de
+250 ms — era esse descarte que impedia descer justamente
+quando travava. Bancada SwiftShader no spawn olhando a mata
+(relativa): 1,08 → 1,33 fps, pior quadro 967 → 800 ms,
+179.328 → 167.096 triângulos, 792 → 775 chamadas, resolução
+descendo a 0,50 sozinha na bancada. Close em
+`preview-mao/v57-depois2.png`; bancada `preview-mao/v57.mjs`.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,

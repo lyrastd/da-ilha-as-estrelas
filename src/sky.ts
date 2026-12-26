@@ -355,9 +355,15 @@ export function buildSky(): SkyRig {
     cloudMat.opacity = Math.min(1, lerp(0.55, 0.9, sunNow.daylight)
       + (weather?.cloudCover ?? 0) * 0.18) * cloudAmount;
 
-    // Sombra acompanha o jogador para manter resolução onde importa.
-    sun.position.copy(focus).addScaledVector(sunDir, 150);
-    sun.target.position.copy(focus);
+    // Sombra acompanha o jogador em âncora quantizada (v5):
+    // a luz só muda de lugar em degraus de 13 m, então entre
+    // redesenhos o mapa continua alinhado com quem projeta —
+    // redesenhar vira evento raro, não custo de andar.
+    const anchorX = Math.round(focus.x / 13) * 13;
+    const anchorZ = Math.round(focus.z / 13) * 13;
+    sun.position.set(anchorX, focus.y, anchorZ)
+      .addScaledVector(sunDir, 150);
+    sun.target.position.set(anchorX, focus.y, anchorZ);
 
     // Domo e oceano centrados no jogador: horizonte nunca "acaba".
     skyDome.position.set(focus.x, 0, focus.z);

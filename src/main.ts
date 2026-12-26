@@ -4,6 +4,7 @@ import { explorationSpots } from './exploration';
 import { iconSvg } from './icons';
 import {
   buildTerrain, buildVegetation, setTerrainWetness, terrainHeight,
+  updateTerrainLod,
 } from './island';
 import { buildSky } from './sky';
 import { skyPalette } from './daynight';
@@ -239,6 +240,7 @@ const shadowAnchor = new THREE.Vector3(Infinity, 0, Infinity);
 let shadowHour = -Infinity;
 let shadowAt = -Infinity;
 let grassRange = 0;
+let terrainLodLow = 0;
 
 function animate(): void {
   requestAnimationFrame(animate);
@@ -280,6 +282,8 @@ function animate(): void {
       );
     }
     climate = nextClimate;
+    // LOD do terreno na mesma fatia de 4 Hz do clima (v5).
+    terrainLodLow = updateTerrainLod(terrain, camera.position);
     resources.setWeather(climate);
     sky.setWeather(climate);
     sounds.weather(climate.rain, climate.wind, climate.thunder);
@@ -297,13 +301,13 @@ function animate(): void {
     elapsed, player.position,
     climateHourOverride === null ? resources.hour : climateHourOverride % 24,
   );
-  // Sombra sem pico coincidente (v4): só quando o sol/jogador
-  // andaram de verdade, no máximo a cada 2,5 s, e nunca no
-  // mesmo quadro em que blocos de streaming trocaram — adia
-  // um quadro em vez de somar os dois custos.
-  if ((player.position.distanceTo(shadowAnchor) > 18
-    || Math.abs(resources.hour - shadowHour) > 0.05)
-    && elapsed - shadowAt > 2.5
+  // Sombra só quando quem projeta se mexeu de verdade (v5):
+  // âncora quantizada no céu, redesenho só ao sair de 26 m
+  // dela ou o sol andar 0,08 h, no máximo a cada 4 s e nunca
+  // no quadro da troca de bloco — adia em vez de somar custos.
+  if ((player.position.distanceTo(shadowAnchor) > 26
+    || Math.abs(resources.hour - shadowHour) > 0.08)
+    && elapsed - shadowAt > 4
     && streamChanges === 0) {
     renderer.shadowMap.needsUpdate = true;
     shadowAnchor.copy(player.position);
@@ -353,6 +357,9 @@ function animate(): void {
       .reduce((sum, n) => sum + n, 0),
   },
   climate,
+  terrainLodLow,
+  resolutionScale: currentResolutionScale(),
+  shadowDistance: graphics.shadowDistance,
 });
 (window as unknown as {
   __ilhaClima?: (totalHours: number | null) => void;

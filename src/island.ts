@@ -332,11 +332,116 @@ export function buildTerrain(): THREE.Group {
         minX: minX - 2, maxX: minX + tileSize + 2,
         minZ: minZ - 2, maxZ: minZ + tileSize + 2,
       };
+      mesh.userData.tileCenter = {
+        x: minX + tileSize / 2, z: minZ + tileSize / 2,
+      };
       group.add(mesh);
+      // LOD do terreno (Camada 5 · v5): cada pedaço ganha uma
+      // versão simplificada (passo dobrado, metade dos
+      // triângulos, saia na borda escondendo a junta com o
+      // vizinho detalhado). Longe ela desenha; perto, a malha
+      // de sempre. Pedaço com terra mexida nunca simplifica —
+      // buraco, monte e casca ficam intactos.
+      const lod = buildTerrainLodTile(minX, minZ, tileSize, mat);
+      lod.userData.tileCenter = mesh.userData.tileCenter;
+      mesh.userData.lodMesh = lod;
+      group.add(lod);
     }
   }
   flat.dispose();
   return group;
+}
+
+/** Pedaço simplificado do terreno: mesma altura/cor, passo 2×. */
+function buildTerrainLodTile(
+  minX: number, minZ: number, tileSize: number,
+  mat: THREE.Material,
+): THREE.Mesh {
+  const step = (CONFIG.island.terrainSize
+    / CONFIG.island.terrainSegments) * 2;
+  const div = Math.max(1, Math.round(tileSize / step));
+  const pos: number[] = [];
+  const col: number[] = [];
+  const point = (ix: number, iz: number) => {
+    const x = minX + ix * step;
+    const z = minZ + iz * step;
+    const y = terrainHeight(x, z);
+    const c = terrainColor(
+      x, z, y, terrainSlope(x, z), terrainVariationAt(x, z),
+    );
+    return { x, y, z, c };
+  };
+  const push = (pt: ReturnType<typeof point>, dy = 0) => {
+    pos.push(pt.x, pt.y + dy, pt.z);
+    col.push(pt.c.r, pt.c.g, pt.c.b);
+  };
+  for (let iz = 0; iz < div; iz++) {
+    for (let ix = 0; ix < div; ix++) {
+      const a = point(ix, iz);
+      const b = point(ix, iz + 1);
+      const c = point(ix + 1, iz);
+      const d = point(ix + 1, iz + 1);
+      push(a); push(b); push(c);
+      push(b); push(d); push(c);
+    }
+  }
+  // Saia de 2,5 m na borda: a junta com o vizinho detalhado
+  // nunca abre fresta para o céu/oceano.
+  const edge: ReturnType<typeof point>[] = [];
+  for (let i = 0; i <= div; i++) edge.push(point(i, 0));
+  for (let i = 1; i <= div; i++) edge.push(point(div, i));
+  for (let i = div - 1; i >= 0; i--) edge.push(point(i, div));
+  for (let i = div - 1; i >= 1; i--) edge.push(point(0, i));
+  for (let i = 0; i < edge.length; i++) {
+    const a = edge[i];
+    const b = edge[(i + 1) % edge.length];
+    push(a); push(b); push(a, -2.5);
+    push(b); push(b, -2.5); push(a, -2.5);
+    push(a); push(a, -2.5); push(b);
+    push(b); push(a, -2.5); push(b, -2.5);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  mesh.name = 'terreno-lod';
+  mesh.visible = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  return mesh;
+}
+
+/**
+ * Troca detalhe/simplificado por distância, com histerese
+ * (perto < 72 m detalhado, longe > 88 m simplificado) para não
+ * cintilar andando na fronteira. Chamado a 4 Hz pelo main,
+ * junto do clima — custo fora do caminho do quadro.
+ * Retorna quantos pedaços estão simplificados.
+ */
+export function updateTerrainLod(
+  terrain: THREE.Object3D,
+  focus: { x: number; z: number },
+): number {
+  let low = 0;
+  for (const child of terrain.children) {
+    if (child.name !== 'terreno') continue;
+    const center = child.userData.tileCenter as
+      { x: number; z: number } | undefined;
+    const lod = child.userData.lodMesh as THREE.Mesh | undefined;
+    if (!center || !lod) continue;
+    const dist = Math.hypot(center.x - focus.x, center.z - focus.z);
+    const wasLow = child.userData.lodLow === true;
+    const isLow = !child.userData.earthMoved
+      && (wasLow ? dist > 72 : dist > 88);
+    child.userData.lodLow = isLow;
+    child.visible = !isLow;
+    lod.visible = isLow;
+    if (isLow) low++;
+  }
+  return low;
 }
 
 /** Terra molhada escurece e ganha um fio de brilho; seca volta. */
@@ -344,7 +449,8 @@ export function setTerrainWetness(terrain: THREE.Object3D, wetness: number): voi
   const wet = clamp(wetness, 0, 1);
   terrain.traverse((object) => {
     const mesh = object as THREE.Mesh;
-    if (!mesh.isMesh || mesh.name !== 'terreno') return;
+    if (!mesh.isMesh || (mesh.name !== 'terreno'
+      && mesh.name !== 'terreno-lod')) return;
     const material = mesh.material as THREE.MeshStandardMaterial;
     const shade = 1 - wet * 0.30;
     material.color.setRGB(shade * 0.94, shade * 0.97, shade);
@@ -404,6 +510,7 @@ export function deformTerrain(
   // golpe; sem região (carregar save), deforma todos uma vez.
   if (!(terrain as THREE.Mesh).isMesh) {
     for (const child of terrain.children) {
+      if (child.name === 'terreno-lod') continue;
       const bounds = child.userData.tileBounds as
         { minX: number; maxX: number; minZ: number; maxZ: number } | undefined;
       if (region && bounds
@@ -411,6 +518,8 @@ export function deformTerrain(
           || region.x - region.radius > bounds.maxX
           || region.z + region.radius < bounds.minZ
           || region.z - region.radius > bounds.maxZ)) continue;
+      // Terra mexida neste pedaço: LOD nunca simplifica aqui.
+      if (region) child.userData.earthMoved = true;
       deformTerrain(child, offsetAt, region, exposedColorAt, visualSink);
     }
     return;
@@ -488,6 +597,7 @@ export function deformTerrain(
   };
   for (const vertex of vertices) {
     const offset = offsetOf(vertex);
+    if (offset !== 0) mesh.userData.earthMoved = true;
     const depth = Math.max(0, -offset);
     const mound = Math.max(0, offset);
     const y = vertex.baseY + offset;
