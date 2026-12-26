@@ -6,6 +6,7 @@ import { drawBookSpot, type BookSpot, type ItemId, type ToolKind } from './items
 import { makeRng } from './noise';
 import { mergeGeometries } from './geometry';
 import { footprintSamples, rotatedPoint } from './support';
+import { BillboardSprite, impostorFade } from './billboard';
 
 /**
  * Camada 3 — pontos de exploração low poly procedural:
@@ -341,6 +342,12 @@ export class Exploration {
   /** Chão escavado (ligado pelos recursos) p/ livro nos escombros. */
   private groundProvider: ((x: number, z: number) => number) | null = null;
   private cabinComponentGroups = new Map<CabinComponentId, THREE.Group>();
+  /** Impostores distantes das estruturas (v7). */
+  private wreckBillboard: BillboardSprite | null = null;
+  private cabinBillboard: BillboardSprite | null = null;
+  private caveBillboard: BillboardSprite | null = null;
+  private billboardDistance = 64;
+  private billboardQuality = 1;
   private cabinPieces: Array<{ id: CabinComponentId; obj: THREE.Object3D; threshold: number }> = [];
   /** Altura do piso da cabana (mundo) e rotação dela. */
   private cabinFloorY = 0;
@@ -363,6 +370,23 @@ export class Exploration {
     this.buildCabin(cabin);
     this.buildCave(cave);
     this.placeBookAndPages();
+    // Estrutura longe vira a imagem dela (v7); perto, modelo.
+    this.wreckBillboard = new BillboardSprite('naufragio', {
+      x: wreck.x, y: this.wreckBaseY, z: wreck.z, width: 11, height: 7.6,
+    }, 'naufragio-billboard');
+    this.cabinBillboard = new BillboardSprite('cabana', {
+      x: cabin.x, y: this.cabinBaseFloorY - 0.4, z: cabin.z,
+      width: 6.6, height: 4.8,
+    }, 'cabana-billboard');
+    this.caveBillboard = new BillboardSprite('caverna', {
+      x: cave.x, y: terrainHeight(cave.x, cave.z) - 0.3, z: cave.z,
+      width: 7.4, height: 5.2,
+    }, 'caverna-billboard');
+    this.group.add(
+      this.wreckBillboard.mesh,
+      this.cabinBillboard.mesh,
+      this.caveBillboard.mesh,
+    );
     this.refresh();
   }
 
@@ -900,6 +924,71 @@ export class Exploration {
       || Math.abs(this.cabinPose.tiltX - before.tiltX) > 0.0004
       || Math.abs(this.cabinPose.tiltZ - before.tiltZ) > 0.0004) {
       this.applyCabinPose();
+    }
+  }
+
+  /** Distância/qualidade do billboard (menu/dinâmico, v7). */
+  setBillboardSettings(distance: number, quality: number): void {
+    this.billboardDistance = distance;
+    this.billboardQuality = quality;
+    for (const sprite of [
+      this.wreckBillboard, this.cabinBillboard, this.caveBillboard,
+    ]) sprite?.setQuality(quality);
+  }
+
+  /** Luz da hora nos impostores das estruturas. */
+  setBillboardTint(color: THREE.Color): void {
+    for (const sprite of [
+      this.wreckBillboard, this.cabinBillboard, this.caveBillboard,
+    ]) sprite?.setTint(color);
+  }
+
+  /**
+   * Troca modelo↔imagem das estruturas pela distância, com
+   * desvanecimento na faixa — sem pop. Estrutura esgotada não
+   * volta nem como imagem; livro/página só perto do modelo.
+   */
+  updateBillboards(camPos: THREE.Vector3): void {
+    const near = this.billboardDistance;
+    const band = Math.min(30, Math.max(12, near * 0.3))
+      * (1.18 - this.billboardQuality * 0.16);
+    const far = near + band;
+    const apply = (
+      spot: { x: number; z: number },
+      sprite: BillboardSprite | null,
+      models: THREE.Object3D[],
+      gone: boolean,
+      alpha = 1,
+    ): number => {
+      const dist = Math.hypot(spot.x - camPos.x, spot.z - camPos.z);
+      const fade = impostorFade(dist, near, far);
+      sprite?.setOpacity(gone ? 0 : fade);
+      sprite?.setAlpha(alpha);
+      for (const model of models) model.visible = !gone && fade < 1;
+      return dist;
+    };
+    apply(this.spots.naufragio, this.wreckBillboard,
+      [this.wreckGroup], this.wreckGone);
+    const cabinDist = apply(this.spots.cabana, this.cabinBillboard,
+      [this.cabinGroup, this.cabinYardGroup], this.cabinGone,
+      this.cabinCollapsed ? 0.5 : 1);
+    if (this.cabinBillboard) {
+      this.cabinBillboard.setSize(6.6, this.cabinCollapsed ? 2.4 : 4.8);
+      this.cabinBillboard.setPosition(
+        this.spots.cabana.x, this.cabinFloorY - 0.4, this.spots.cabana.z,
+      );
+    }
+    apply(this.spots.caverna, this.caveBillboard, [this.caveGroup], false);
+    void cabinDist;
+    for (const [spot, mesh] of this.bookMeshes) {
+      const p = this.spots[spot];
+      mesh.visible = spot === this.bookSpot && !this.state.bookTaken
+        && Math.hypot(p.x - camPos.x, p.z - camPos.z) < far;
+    }
+    for (const [spot, mesh] of this.pageMeshes) {
+      const p = this.spots[spot];
+      mesh.visible = !this.state.pagesTaken.includes(spot)
+        && Math.hypot(p.x - camPos.x, p.z - camPos.z) < far;
     }
   }
 

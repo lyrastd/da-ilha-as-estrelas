@@ -4,6 +4,7 @@ import {
   EXCAVATION_VERSION, HOLE_MAX_DEPTH, HOLE_MAX_LEVEL,
   HOLE_MIN_FLOOR_Y, HOLE_STEP, SPECIES, SPECIES_LIST, TRAP_DEPTH,
   animalBrushFactorAt, animalGroupId, animalPathBlocked,
+  animalPlacementFree, resolveAnimalSeparation,
   animalWaterState, buriedSpots, carcassPrompt, carcassStage,
   compactStrokes, diggableSoil, excavationHit, fleeCommitment,
   groupAlarmDelay, habitatOk, huntDamage, initialAnimalSpots,
@@ -12,7 +13,8 @@ import {
   rootAllowedDepression, stepFlightAltitude, stepFlightReference,
   rootSoilLayer, rootZoneAtPoint, rootZoneRadius, soilLayerAt,
   stepPerception,
-  type AnimalBrushZone, type AnimalObstacle, type AnimalTemperament,
+  type AnimalBody, type AnimalBrushZone, type AnimalObstacle,
+  type AnimalTemperament,
   type AnimalWaterState, type BuriedSpot, type DigStroke,
   type HoleCell, type RootObstacle, type SoilLayer, type Species,
 } from './animals';
@@ -1201,10 +1203,23 @@ export class Wildlife {
     this.staticGridBuilt = false;
     this.refreshRoots();
     this.rebuildEnvironmentGrid();
-    // Quem nasceu dentro de tronco/pedra sai para a borda já.
+    // Nascimento conferido com o mundo ligado (v7): quem
+    // nasceu dentro de tronco/pedra/construção ou sobreposto a
+    // outro bicho muda para o chão livre mais perto do lugar.
     for (const animal of this.animals) {
       if (animal.state === 'morto' || animal.state === 'sumido') continue;
-      this.resolveObstacleCollision(animal);
+      const pos = animal.group.position;
+      if (!this.placementFree(animal, pos.x, pos.z)) {
+        const free = this.findFreeNear(animal, pos.x, pos.z, 18);
+        if (free) {
+          pos.x = free.x;
+          pos.z = free.z;
+          animal.target = { ...free };
+        } else {
+          this.resolveObstacleCollision(animal);
+          this.separateAnimal(animal);
+        }
+      }
       this.placeOnGround(animal, 0, true);
     }
   }
@@ -1357,6 +1372,84 @@ export class Wildlife {
     pos.x = resolved.x;
     pos.z = resolved.z;
     return resolved.hit;
+  }
+
+  /** Corpos dos outros bichos vivos (carcaça também ocupa chão). */
+  private otherBodies(self: Animal, x: number, z: number, reach = 7): AnimalBody[] {
+    const out: AnimalBody[] = [];
+    for (const other of this.animals) {
+      if (other === self || other.state === 'sumido') continue;
+      const p = other.group.position;
+      if (Math.hypot(p.x - x, p.z - z) > reach) continue;
+      out.push({
+        x: p.x, z: p.z,
+        radius: SPECIES[other.species].bodyRadius * other.scale,
+        feetY: this.animalFeetY(other),
+        height: this.animalBodyHeight(other),
+      });
+    }
+    return out;
+  }
+
+  private placementFeetY(species: Species, x: number, z: number): number {
+    if (species === 'peixe') return -1.25;
+    const ground = this.groundHeightAt(x, z);
+    return species === 'borboleta' ? ground + 0.93 : ground;
+  }
+
+  /**
+   * Nascimento/reciclagem só em espaço livre (v7): fora de
+   * pedra, árvore, construção e naufrágio, sem sobrepor outro
+   * bicho. Sem lugar livre, não nasce ali.
+   */
+  private placementFree(animal: Animal, x: number, z: number): boolean {
+    return animalPlacementFree(
+      { x, z },
+      SPECIES[animal.species].bodyRadius * animal.scale,
+      this.placementFeetY(animal.species, x, z),
+      this.animalBodyHeight(animal),
+      this.nearbyObstacles(x, z, 5.5, animal.species),
+      this.otherBodies(animal, x, z),
+      0.1,
+    );
+  }
+
+  /** Chão livre em espiral ao redor do ponto, no habitat. */
+  private findFreeNear(
+    animal: Animal, cx: number, cz: number, maxRadius: number,
+  ): { x: number; z: number } | null {
+    for (let i = 0; i < 420; i++) {
+      const angle = i * 2.39996 + animal.index;
+      const radius = 0.7 + (i / 420) * maxRadius;
+      const x = cx + Math.cos(angle) * radius;
+      const z = cz + Math.sin(angle) * radius;
+      if (!this.habitatOk(animal.species, x, z)) continue;
+      if (this.placementFree(animal, x, z)) return { x, z };
+    }
+    return null;
+  }
+
+  /** Corpo não atravessa corpo: separa e reconfere obstáculo. */
+  private separateAnimal(animal: Animal): boolean {
+    if (animal.state === 'morto' || animal.state === 'sumido') return false;
+    const pos = animal.group.position;
+    let hit = false;
+    for (let pass = 0; pass < 3; pass++) {
+      const resolved = resolveAnimalSeparation(
+        { x: pos.x, z: pos.z },
+        SPECIES[animal.species].bodyRadius * animal.scale,
+        this.animalFeetY(animal),
+        this.animalBodyHeight(animal),
+        this.otherBodies(animal, pos.x, pos.z, 4),
+        animal.heading,
+      );
+      pos.x = resolved.x;
+      pos.z = resolved.z;
+      hit = hit || resolved.hit;
+      if (this.resolveObstacleCollision(animal)) hit = true;
+      if (!resolved.hit) break;
+    }
+    return hit;
   }
 
   private deform(region?: { x: number; z: number; radius: number }): void {
@@ -2207,7 +2300,10 @@ export class Wildlife {
     playerPos: THREE.Vector3 | null,
     camDir: THREE.Vector3 | null,
     rng: () => number,
+    self?: Animal,
   ): { x: number; z: number } | null {
+    const free = (x: number, z: number): boolean => !self
+      || this.placementFree(self, x, z);
     // Primeiro na região do jogador (30–55 m, fora do cone
     // central): repovoar não exila para o outro lado da ilha,
     // mas também não entrega presa fácil no caminho (v5).
@@ -2217,7 +2313,7 @@ export class Wildlife {
         const dist = 30 + rng() * 25;
         const x = playerPos.x + Math.cos(angle) * dist;
         const z = playerPos.z + Math.sin(angle) * dist;
-        if (!this.habitatOk(species, x, z)) continue;
+        if (!this.habitatOk(species, x, z) || !free(x, z)) continue;
         if (camDir && dist < 55) {
           tmpVec.set(x - playerPos.x, 0, z - playerPos.z).normalize();
           if (tmpVec.x * camDir.x + tmpVec.z * camDir.z > 0.3) continue;
@@ -2231,7 +2327,7 @@ export class Wildlife {
         ? rng() * 68 : species === 'lagarto' ? 24 + rng() * 72 : 42 + rng() * 64;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
-      if (!this.habitatOk(species, x, z)) continue;
+      if (!this.habitatOk(species, x, z) || !free(x, z)) continue;
       if (playerPos) {
         // Reciclagem fora da vista, mas sem empurrar a população
         // para o outro lado da ilha: 22 m e fora do cone central
@@ -3008,6 +3104,14 @@ export class Wildlife {
         );
         animal.heading = Math.PI / 2;
       }
+      const rp = animal.group.position;
+      if (animal.state !== 'voar' && !this.placementFree(animal, rp.x, rp.z)) {
+        const free = this.findFreeNear(animal, rp.x, rp.z, 18);
+        if (free) {
+          rp.x = free.x;
+          rp.z = free.z;
+        }
+      }
       this.placeOnGround(animal);
     }
   }
@@ -3030,6 +3134,7 @@ export class Wildlife {
         const x = centroid.x + Math.cos(angle) * radius;
         const z = centroid.z + Math.sin(angle) * radius;
         if (!this.habitatOk(animal.species, x, z)) continue;
+        if (!this.placementFree(animal, x, z)) continue;
         const dist = Math.hypot(x - playerPos.x, z - playerPos.z);
         if (dist < 26) continue;
         if (dist < 60) {
@@ -3039,7 +3144,7 @@ export class Wildlife {
         point = { x, z };
       }
     }
-    point ??= this.habitatPoint(animal.species, playerPos, camDir, animal.rng);
+    point ??= this.habitatPoint(animal.species, playerPos, camDir, animal.rng, animal);
     if (!point) return;
     animal.group.position.set(point.x, 0, point.z);
     animal.hp = SPECIES[animal.species].hp;
@@ -3059,6 +3164,7 @@ export class Wildlife {
     this.restoreAliveVisual(animal);
     animal.group.visible = true;
     this.resolveObstacleCollision(animal);
+    this.separateAnimal(animal);
     this.placeOnGround(animal);
   }
 
@@ -3208,9 +3314,21 @@ export class Wildlife {
           ? animal.flyY
           : this.groundHeightAt(x, z) + animal.flyHeight - 0.22)
         : this.groundHeightAt(x, z);
+    // Corpo vizinho também é sólido no rumo (v7): fugindo em
+    // grupo ninguém atravessa o companheiro.
+    const bodyObstacles: AnimalObstacle[] = this.otherBodies(
+      animal, pos.x, pos.z, 6,
+    ).map((body) => ({
+      x: body.x, z: body.z, radius: body.radius,
+      centerY: body.feetY + body.height / 2,
+      verticalRadius: Math.max(0.18, body.height / 2),
+    }));
     const pathClear = (x: number, z: number): boolean => !animalPathBlocked(
       { x: pos.x, z: pos.z }, { x, z }, bodyRadius,
-      this.nearbyObstacles((pos.x + x) / 2, (pos.z + z) / 2, 4.2, animal.species),
+      [
+        ...this.nearbyObstacles((pos.x + x) / 2, (pos.z + z) / 2, 4.2, animal.species),
+        ...bodyObstacles,
+      ],
       feetAt(x, z), this.animalBodyHeight(animal),
     );
     const brushAt = (x: number, z: number): number => {
@@ -3280,6 +3398,7 @@ export class Wildlife {
       // Cercado por pedra/tronco/margem: freia, desliza para
       // fora do colisor e gira para o lado de desvio dele.
       this.resolveObstacleCollision(animal);
+      this.separateAnimal(animal);
       animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 8));
       animal.heading += dt * 1.7 * animal.avoidSide;
       animal.brushFactor = brushAt(pos.x, pos.z);
@@ -3371,6 +3490,7 @@ export class Wildlife {
         // Encostou: o próximo rumo contorna pelo lado estável.
         animal.speed *= 0.82;
       }
+      this.separateAnimal(animal);
     }
     const fleeBlend = smoothstep(spec.walkSpeed, spec.fleeSpeed, animal.speed);
     const stride = animal.species === 'porco' ? lerp(0.68, 1.08, fleeBlend)
@@ -3581,7 +3701,7 @@ export class Wildlife {
       // Rede de segurança do peixe: se algo o colocou raso demais
       // (save antigo, empurrão), volta para água funda perto.
       if (animal.species === 'peixe' && terrainHeight(pos.x, pos.z) > -0.85) {
-        const point = this.habitatPoint('peixe', playerPos, camDir, animal.rng);
+        const point = this.habitatPoint('peixe', playerPos, camDir, animal.rng, animal);
         if (point) {
           pos.x = point.x;
           pos.z = point.z;
@@ -3595,7 +3715,8 @@ export class Wildlife {
       // Rede de segurança: ninguém fica dentro de tronco,
       // pedra ou copa — nem quem nasceu/reciclou encostado,
       // nem ave descendo para pousar sobre um colisor.
-      if (this.resolveObstacleCollision(animal)) {
+      if (this.resolveObstacleCollision(animal)
+        || this.separateAnimal(animal)) {
         this.placeOnGround(animal, 0, true);
       }
       const perception = this.updatePerception(
@@ -3746,6 +3867,7 @@ export class Wildlife {
           // Descer não pode enfiar a ave na copa/pedra: resolve
           // na nova altura antes de assentar o corpo.
           this.resolveObstacleCollision(animal);
+          this.separateAnimal(animal);
           this.placeOnGround(animal, dtTick);
           this.animateAnimal(animal, dtTick, animal.speed);
           continue;

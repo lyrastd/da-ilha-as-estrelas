@@ -12,6 +12,15 @@
  * Otimização invisível (corte por blocos, dirty flags, tick por
  * distância, quantização) não vira opção: não se percebe e não há
  * o que escolher nela.
+ *
+ * Regra do Thiago (Camada 5 · v7): com a adaptação dinâmica
+ * LIGADA, os ajustes manuais de desempenho ficam desabilitados
+ * no menu — visíveis mas travados, quem manda é o dinâmico
+ * (resolução, nitidez, sombra, distâncias, névoa, ambiente e
+ * billboarding apertam/afrouxam pelo desempenho). Desligou, os
+ * manuais voltam a valer exatamente como configurados. Som,
+ * campo de visão e brilho são gosto do jogador, não desempenho:
+ * continuam dele nos dois modos.
  */
 export interface GraphicsSettings {
   /** Abordagem dinâmica atual: ajuste automático de resolução. */
@@ -40,6 +49,15 @@ export interface GraphicsSettings {
   animalDetailDistance: number;
   /** Bicho terrestre desenhado até esta distância (m). */
   animalDrawDistance: number;
+  /**
+   * Billboard/impostor (v7): a partir desta distância árvore,
+   * pedra grande e estrutura viram a imagem deles mesmos;
+   * perto disso, modelo de verdade. Menor = impostor mais cedo.
+   */
+  billboardDistance: number;
+  /** Qualidade do billboard (0,5–1,5): densidade do vapor da
+   * nuvem e firmeza da silhueta/desvanecimento do impostor. */
+  billboardQuality: number;
   /** Névoa: onde começa e onde fecha a vista, em metros. */
   fogNear: number;
   fogFar: number;
@@ -80,6 +98,8 @@ export function defaultGraphicsSettings(smallScreen: boolean): GraphicsSettings 
     vegetationDistance: 1,
     animalDetailDistance: 45,
     animalDrawDistance: 130,
+    billboardDistance: 64,
+    billboardQuality: 1,
     // Névoa discreta de tempo limpo (Camada 5 · v2).
     fogNear: 160,
     fogFar: 460,
@@ -142,6 +162,12 @@ export function normalizeGraphicsSettings(
     animalDrawDistance: clamp(
       numberOr(data.animalDrawDistance, base.animalDrawDistance), 35, 420,
     ),
+    billboardDistance: clamp(
+      numberOr(data.billboardDistance, base.billboardDistance), 30, 160,
+    ),
+    billboardQuality: clamp(
+      numberOr(data.billboardQuality, base.billboardQuality), 0.5, 1.5,
+    ),
     fogNear,
     fogFar,
     fieldOfView: clamp(numberOr(data.fieldOfView, base.fieldOfView), 52, 102),
@@ -193,6 +219,8 @@ export function graphicsPreset(
         vegetationDistance: 0.62,
         animalDetailDistance: 34,
         animalDrawDistance: 88,
+        billboardDistance: 44,
+        billboardQuality: 0.7,
         fogNear: 110,
         fogFar: 360,
       };
@@ -208,6 +236,8 @@ export function graphicsPreset(
         vegetationDistance: 1.35,
         animalDetailDistance: 82,
         animalDrawDistance: 180,
+        billboardDistance: 92,
+        billboardQuality: 1.25,
         fogNear: 180,
         fogFar: 560,
       };
@@ -223,6 +253,8 @@ export function graphicsPreset(
         vegetationDistance: 1.8,
         animalDetailDistance: 130,
         animalDrawDistance: 280,
+        billboardDistance: 130,
+        billboardQuality: 1.5,
         fogNear: 200,
         fogFar: 700,
       };
@@ -252,19 +284,55 @@ export function loadGraphicsSettings(smallScreen: boolean): GraphicsSettings {
 /**
  * Intensidade efetiva do filtro de nitidez (v19).
  *
- * Dinâmico ligado: acompanha sozinha o degrau de resolução —
- * cheia não precisa de realce (0), e quanto menor a resolução
- * interna, maior a fração da intensidade configurada, em curva
- * suave para não saltar entre degraus. Dinâmico desligado: vale
- * exatamente a intensidade que o jogador configurou, em qualquer
- * resolução. Filtro desligado ou intensidade zero: sem passada.
+ * Dinâmico ligado: quem manda é o dinâmico (v7) — intensidade
+ * própria acompanhando o degrau de resolução, cheia sem realce
+ * e degrau menor realçando mais, sem ler o ajuste manual
+ * travado. Dinâmico desligado: vale exatamente a intensidade
+ * que o jogador configurou, em qualquer resolução. Filtro
+ * desligado no manual: sem passada.
  */
 export function effectiveSharpness(
   settings: GraphicsSettings,
   resolutionScale: number,
 ): number {
-  if (!settings.sharpnessEnabled || settings.sharpnessIntensity <= 0) return 0;
-  if (!settings.dynamicResolution) return settings.sharpnessIntensity;
+  if (!settings.dynamicResolution) {
+    if (!settings.sharpnessEnabled || settings.sharpnessIntensity <= 0) return 0;
+    return settings.sharpnessIntensity;
+  }
   const t = clamp((1 - resolutionScale) / 0.5, 0, 1);
-  return settings.sharpnessIntensity * t * t * (3 - 2 * t);
+  return 0.65 * t * t * (3 - 2 * t);
+}
+
+/**
+ * Ajustes que realmente valem (v7). Dinâmico desligado: os
+ * manuais, exatamente como configurados. Dinâmico ligado: quem
+ * manda é a adaptação — base equilibrada apertando conforme o
+ * degrau de resolução vigente (pressão), sem ler os manuais
+ * travados no menu. Som, campo de visão e brilho são gosto e
+ * atravessam nos dois modos. Os manuais guardados não são
+ * apagados: desligar o dinâmico devolve todos eles.
+ */
+export function effectiveGraphicsSettings(
+  settings: GraphicsSettings,
+  smallScreen: boolean,
+  resolutionScale = 1,
+): GraphicsSettings {
+  if (!settings.dynamicResolution) return settings;
+  const base = defaultGraphicsSettings(smallScreen);
+  const pressure = clamp((1 - resolutionScale) / 0.5, 0, 1);
+  const lerp = (a: number, b: number): number => a + (b - a) * pressure;
+  return {
+    ...base,
+    dynamicResolution: true,
+    fieldOfView: settings.fieldOfView,
+    brightness: settings.brightness,
+    soundEnabled: settings.soundEnabled,
+    soundVolume: settings.soundVolume,
+    shadowDistance: lerp(52, 40),
+    vegetationDistance: lerp(1, 0.68),
+    animalDetailDistance: lerp(45, 32),
+    animalDrawDistance: lerp(130, 92),
+    billboardDistance: lerp(82, 42),
+    billboardQuality: lerp(1.15, 0.65),
+  };
 }

@@ -3,6 +3,7 @@ import { CONFIG } from './config';
 import { skyPalette, sunState } from './daynight';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 import type { ClimateState } from './climate';
+import { BillboardInstances } from './billboard';
 
 /**
  * Céu, oceano, nuvens e luz — dia e noite pela hora do jogo
@@ -20,6 +21,8 @@ export interface SkyRig {
   setShadowSettings: (mapSize: number, blur: number, distance: number) => void;
   /** Nuvens do menu (v18): 0 some, 1 é a presença atual. */
   setCloudAmount: (amount: number) => void;
+  /** Qualidade do billboard (v7): densidade do vapor da nuvem. */
+  setBillboardQuality: (quality: number) => void;
   /** Brilho das estrelas do menu (v18); 1 é o atual. */
   setStarBrightness: (amount: number) => void;
   /** Brilho/espuma do oceano do menu (v18); 1 é o atual. */
@@ -166,12 +169,15 @@ export function buildSky(): SkyRig {
   ocean.name = 'oceano';
   group.add(ocean);
 
-  // --- Sistema de nuvens volumétricas -----------------------------------
-  // Aglomerados de lóbulos 3D low poly (icosaedros achatados) num único
-  // InstancedMesh; cada nuvem tem forma aleatória própria (lóbulos com
-  // deslocamento/raio sorteados) e estado leve: posição, velocidade,
-  // coesão. Vento com direção/velocidade mudando devagar; paralaxe por
-  // altura (altas mais lentas = cisalhamento natural entre camadas).
+  // --- Sistema de nuvens em billboard (v7) ------------------------------
+  // Vapor, não sólido: poucos sprites macios por nuvem, sempre de
+  // frente para a câmera e adaptáveis ao ângulo (de frente densos,
+  // de raspão finos). Cada nuvem tem forma aleatória própria (tufos
+  // com deslocamento/raio sorteados) e estado leve: posição,
+  // velocidade, coesão. Vento com direção/velocidade mudando
+  // devagar; paralaxe por altura (altas mais lentas = cisalhamento
+  // natural entre camadas). Altas o bastante para o sprite não
+  // entregar o truque sobre a cabeça; nuvem baixa é rara.
   //
   // Fusão: nuvens que se encostam (centros a menos da soma dos raios)
   // alinham a velocidade, atraem-se devagar e a coesão sobe — os lóbulos
@@ -184,19 +190,11 @@ export function buildSky(): SkyRig {
   // vento de -FIELD_RADIUS (700 m, fogFar é 520) do lado de onde o vento
   // vem; atravessam o céu e só reciclam após sair pelo outro lado.
   const rng = makeRng(CONFIG.seed ^ 0xc10d);
-  const cloudMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    flatShading: true,
-    roughness: 1,
-    transparent: true,
-    opacity: 0.9,
-    depthWrite: false,
-  });
   const FIELD_RADIUS = CONFIG.render.fogFar + 180; // 700
   const RECYCLE_ALONG = CONFIG.render.fogFar + 160; // 680
   const FIELD_HALF_WIDTH = 430;
-  const CLOUD_COUNT = 26;
-  const LOBES_PER_CLOUD = 6;
+  const CLOUD_COUNT = 34;
+  const LOBES_PER_CLOUD = 5;
 
   interface Lobe {
     /** Deslocamento local sorteado (forma aleatória da nuvem). */
@@ -238,8 +236,8 @@ export function buildSky(): SkyRig {
   };
 
   for (let i = 0; i < CLOUD_COUNT; i++) {
-    const height = 48 + rng() * 40;
-    const baseScale = 1.5 + rng() * 1.9;
+    const height = 58 + Math.pow(rng(), 1.7) * 54;
+    const baseScale = 1.7 + rng() * 2.2;
     const lobes: Lobe[] = [];
     let maxReach = 0;
     for (let l = 0; l < LOBES_PER_CLOUD; l++) {
@@ -259,8 +257,8 @@ export function buildSky(): SkyRig {
       pos: new THREE.Vector3(),
       vel: new THREE.Vector2(),
       height,
-      // Paralaxe/cisalhamento: baixa (48 m) a 1,15× o vento; alta (88 m), 0,55×.
-      speedFactor: lerp(1.15, 0.55, (height - 48) / 40),
+      // Paralaxe/cisalhamento: baixa (58 m) a 1,05× o vento; alta (112 m), 0,5×.
+      speedFactor: lerp(1.05, 0.5, (height - 58) / 54),
       baseScale,
       radius: maxReach * baseScale,
       yaw: rng() * Math.PI * 2,
@@ -274,12 +272,26 @@ export function buildSky(): SkyRig {
     clouds.push(cloud);
   }
 
-  const lobeGeo = new THREE.IcosahedronGeometry(1, 0);
-  const lobeMesh = new THREE.InstancedMesh(lobeGeo, cloudMat, CLOUD_COUNT * LOBES_PER_CLOUD);
-  lobeMesh.name = 'nuvens';
-  lobeMesh.frustumCulled = false;
-  group.add(lobeMesh);
-  const lobeDummy = new THREE.Object3D();
+  const cloudBillboards = new BillboardInstances(
+    'nuvem',
+    clouds.flatMap((cloud, ci) => cloud.lobes.map((lobe, li) => ({
+      x: cloud.pos.x + lobe.offset.x,
+      y: cloud.height + lobe.offset.y,
+      z: cloud.pos.z + lobe.offset.z,
+      width: lobe.radius * 3.9,
+      height: lobe.radius * 2.5,
+      seed: ((ci * LOBES_PER_CLOUD + li) * 0.618034) % 1,
+      alpha: 0.85,
+    }))),
+    {
+      name: 'nuvens-billboard', spherical: true, centered: true,
+      depthWrite: false, renderOrder: 2, cellSize: 10000,
+    },
+  );
+  cloudBillboards.setFade(0, 0.001, 1);
+  cloudBillboards.updateVisibility(new THREE.Vector3(), true);
+  group.add(cloudBillboards.group);
+  const cloudTint = new THREE.Color();
 
   // Luzes: hemisfério suave + sol direcional com sombra econômica.
   const hemi = new THREE.HemisphereLight(0xbfdcff, 0x6d7a52, 0.85);
@@ -350,10 +362,20 @@ export function buildSky(): SkyRig {
     sun.intensity = sunNow.lightIntensity * (1 - (weather?.cloudCover ?? 0) * 0.58);
     sun.color.setRGB(...palette.sunColor);
     sun.castShadow = shadowEnabled && !sunNow.night;
-    cloudMat.color.setScalar(lerp(0.16, 1, sunNow.daylight)
-      * (1 - (weather?.cloudCover ?? 0) * 0.42));
-    cloudMat.opacity = Math.min(1, lerp(0.55, 0.9, sunNow.daylight)
-      + (weather?.cloudCover ?? 0) * 0.18) * cloudAmount;
+    // Vapor tingido pela hora: branco de dia, quente no
+    // entardecer, azul-escuro à noite, cinza fechando na chuva.
+    const cloudLight = lerp(0.2, 1, sunNow.daylight)
+      * (1 - (weather?.cloudCover ?? 0) * 0.42);
+    cloudTint.setRGB(
+      cloudLight * lerp(1, palette.sunColor[0], (1 - sunNow.daylight) * 0.55),
+      cloudLight * lerp(1, palette.sunColor[1], (1 - sunNow.daylight) * 0.55),
+      cloudLight * lerp(1, palette.sunColor[2], (1 - sunNow.daylight) * 0.55),
+    );
+    cloudBillboards.setTint(
+      cloudTint,
+      Math.min(1, lerp(0.5, 0.92, sunNow.daylight)
+        + (weather?.cloudCover ?? 0) * 0.2) * cloudAmount,
+    );
 
     // Sombra acompanha o jogador em âncora quantizada (v5):
     // a luz só muda de lugar em degraus de 13 m, então entre
@@ -381,7 +403,7 @@ export function buildSky(): SkyRig {
     const gust = Math.sin(elapsed * (Math.PI * 2) / 95) * 0.5 + Math.sin(elapsed * (Math.PI * 2) / 37 + 2.1) * 0.5;
 
     // Fusão: pares que se encostam alinham velocidade, atraem-se e ganham
-    // coesão. 26 nuvens = 325 pares, barato. Altura parecida funde mais
+    // coesão. 34 nuvens = 561 pares, barato. Altura parecida funde mais
     // fácil; camadas distantes cisalham em vez de fundir.
     for (let i = 0; i < clouds.length; i++) {
       for (let j = i + 1; j < clouds.length; j++) {
@@ -465,19 +487,19 @@ export function buildSky(): SkyRig {
         ox += windDir.x * lobe.side * split;
         oz += windDir.y * lobe.side * split;
 
-        lobeDummy.position.set(
+        const r = lobe.radius * s;
+        cloudBillboards.setTransform(
+          instance++,
           cloud.pos.x + ox * s,
           cloud.height + lobe.offset.y * s * lerp(0.7, 1, cloud.cohesion),
           cloud.pos.z + oz * s,
+          r * 3.9 * stretch,
+          r * 2.5,
+          // Coesão alta = vapor denso fundido; dispersa afina.
+          lerp(0.48, 0.88, cloud.cohesion),
         );
-        lobeDummy.rotation.set(0, lobe.rotation, 0);
-        const r = lobe.radius * s;
-        lobeDummy.scale.set(r, r * 0.52, r);
-        lobeDummy.updateMatrix();
-        lobeMesh.setMatrixAt(instance++, lobeDummy.matrix);
       }
     }
-    lobeMesh.instanceMatrix.needsUpdate = true;
   };
 
   const setUnderwater = (amount: number) => {
@@ -507,7 +529,11 @@ export function buildSky(): SkyRig {
 
   const setCloudAmount = (amount: number) => {
     cloudAmount = clamp(amount, 0, 1);
-    lobeMesh.visible = cloudAmount > 0.01;
+    cloudBillboards.group.visible = cloudAmount > 0.01;
+  };
+
+  const setBillboardQuality = (quality: number) => {
+    cloudBillboards.setFade(0, 0.001, clamp(quality, 0.5, 1.5));
   };
 
   const setStarBrightness = (amount: number) => {
@@ -524,7 +550,8 @@ export function buildSky(): SkyRig {
 
   return {
     group, sun, update, setUnderwater,
-    setShadowSettings, setCloudAmount, setStarBrightness, setOceanShine,
+    setShadowSettings, setCloudAmount, setBillboardQuality,
+    setStarBrightness, setOceanShine,
     setWeather,
   };
 }

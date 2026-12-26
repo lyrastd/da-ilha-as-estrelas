@@ -717,7 +717,8 @@ export function initialAnimalSpots(
         const z = center.z + Math.sin(angle) * radius;
         if (!ok(x, z)) continue;
         if (distSpawn(x, z) < SPAWN_MIN_DIST[species]) continue;
-        if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 0.9)) continue;
+        if (spots.some((s) => Math.hypot(s.x - x, s.z - z)
+          < spec.bodyRadius * 2.6 + 0.25)) continue;
         placed = { x, z };
       }
       // Sem lugar no raio do grupo (costa estreita): nasce no
@@ -725,12 +726,16 @@ export function initialAnimalSpots(
       // ele para a vara/bando andando.
       if (!placed) {
         let bestScore = Infinity;
-        for (let i = 0; i < 300; i++) {
+        for (let i = 0; i < 600; i++) {
           const angle = rng() * Math.PI * 2;
-          const radius = rng() * 16;
+          const radius = rng() * 22;
           const x = center.x + Math.cos(angle) * radius;
           const z = center.z + Math.sin(angle) * radius;
           if (!ok(x, z) || distSpawn(x, z) < SPAWN_MIN_DIST[species]) continue;
+          // Nunca sobreposto: nem no último recurso nasce dentro
+          // do companheiro de grupo (v7).
+          if (spots.some((s) => Math.hypot(s.x - x, s.z - z)
+            < spec.bodyRadius * 2.6 + 0.25)) continue;
           const score = Math.hypot(x - center.x, z - center.z);
           if (score < bestScore) {
             bestScore = score;
@@ -738,7 +743,22 @@ export function initialAnimalSpots(
           }
         }
       }
-      spots.push(placed ?? { ...center });
+      // Sem lugar livre no habitat do grupo: desloca em espiral
+      // até achar chão sem sobreposição, nunca o centro ocupado.
+      if (!placed) {
+        for (let i = 0; i < 240 && !placed; i++) {
+          const angle = i * 2.39996;
+          const radius = 1 + i * 0.14;
+          const x = center.x + Math.cos(angle) * radius;
+          const z = center.z + Math.sin(angle) * radius;
+          if (spots.some((s) => Math.hypot(s.x - x, s.z - z)
+            < spec.bodyRadius * 2.6 + 0.25)) continue;
+          if (ok(x, z) && distSpawn(x, z) >= SPAWN_MIN_DIST[species]) {
+            placed = { x, z };
+          }
+        }
+      }
+      spots.push(placed ?? { x: center.x + 24, z: center.z });
     }
   });
   return spots;
@@ -839,6 +859,91 @@ export function resolveAnimalCollision(
       }
       x = obstacle.x + (dx / dist) * radius;
       z = obstacle.z + (dz / dist) * radius;
+    }
+    if (!moved) break;
+  }
+  return { x, z, hit };
+}
+
+/** Corpo de outro bicho para nascimento/separação (v7). */
+export interface AnimalBody {
+  x: number;
+  z: number;
+  radius: number;
+  feetY: number;
+  height: number;
+}
+
+function bodiesOverlapVertically(
+  feetY: number, height: number, other: AnimalBody,
+): boolean {
+  return feetY < other.feetY + other.height
+    && other.feetY < feetY + height;
+}
+
+/**
+ * Espaço livre de verdade para nascer/reciclar (regra do
+ * Thiago, v7): fora de pedra, árvore, construção e naufrágio
+ * e sem corpo sobreposto a outro bicho. Altura conta: ave
+ * voando sobre o porco não está sobreposta; peixe sob a
+ * garça também não.
+ */
+export function animalPlacementFree(
+  point: { x: number; z: number },
+  bodyRadius: number,
+  feetY: number,
+  bodyHeight: number,
+  obstacles: readonly AnimalObstacle[],
+  others: readonly AnimalBody[],
+  margin = 0.08,
+): boolean {
+  for (const obstacle of obstacles) {
+    const radius = animalObstacleRadius(obstacle, feetY, bodyHeight);
+    if (radius <= 0) continue;
+    if (Math.hypot(point.x - obstacle.x, point.z - obstacle.z)
+      < radius + bodyRadius + margin) return false;
+  }
+  for (const other of others) {
+    if (!bodiesOverlapVertically(feetY, bodyHeight, other)) continue;
+    if (Math.hypot(point.x - other.x, point.z - other.z)
+      < bodyRadius + other.radius + margin) return false;
+  }
+  return true;
+}
+
+/**
+ * Separação entre corpos em movimento (v7): fugindo em grupo,
+ * ninguém atravessa nem fica dentro do outro — empurra o
+ * centro para a borda do corpo vizinho, deslizando.
+ */
+export function resolveAnimalSeparation(
+  point: { x: number; z: number },
+  bodyRadius: number,
+  feetY: number,
+  bodyHeight: number,
+  others: readonly AnimalBody[],
+  fallbackHeading = 0,
+): { x: number; z: number; hit: boolean } {
+  let { x, z } = point;
+  let hit = false;
+  for (let pass = 0; pass < 6; pass++) {
+    let moved = false;
+    for (const other of others) {
+      if (!bodiesOverlapVertically(feetY, bodyHeight, other)) continue;
+      const radius = bodyRadius + other.radius + 0.03;
+      let dx = x - other.x;
+      let dz = z - other.z;
+      let dist = Math.hypot(dx, dz);
+      if (dist >= radius) continue;
+      hit = true;
+      moved = true;
+      if (dist < 1e-6) {
+        dx = Math.sin(fallbackHeading);
+        dz = Math.cos(fallbackHeading);
+        dist = 1;
+      }
+      x = other.x + (dx / dist) * radius;
+      z = other.z + (dz / dist) * radius;
     }
     if (!moved) break;
   }

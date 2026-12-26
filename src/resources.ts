@@ -52,6 +52,9 @@ import {
 } from './logs';
 import { footstepStride } from './sound-events';
 import {
+  BillboardSprite, impostorFade, type BillboardKind,
+} from './billboard';
+import {
   collapseDirection, evaluateStructureSupport, footprintSamples,
   looseBodyAt, pointSupported, rotatedPoint, stepLooseBody,
   type LooseBody, type LooseBodyOptions, type SupportPoint,
@@ -662,6 +665,12 @@ export class ResourceSystem {
   private placed: PlacedStructure[] = [];
   /** Grupo visual e animação de pose de cada estrutura colocada. */
   private placedGroups = new Map<PlacedStructure, THREE.Group>();
+  /** Impostor distante de cada estrutura colocada (v7). */
+  private placedBillboards = new Map<PlacedStructure, BillboardSprite>();
+  private yardBillboard: BillboardSprite | null = null;
+  private billboardDistance = 64;
+  private billboardQuality = 1;
+  private effectiveVegetationDistance = 1;
   private placedPoseTarget = new Map<PlacedStructure, {
     drop: number; tiltX: number; tiltZ: number;
   }>();
@@ -845,7 +854,9 @@ export class ResourceSystem {
     // arbusto: colisores reais da vegetação + dinâmicos do
     // naufrágio/cabana/mesas, e as mesmas zonas do jogador.
     this.wildlife.attachEnvironment(
-      vegetation.colliders,
+      // Vegetação/pedras + caverna (estático da exploração):
+      // bicho não atravessa nenhum dos dois (v7).
+      [...vegetation.colliders, ...this.exploration.colliders],
       this.brushZones,
       () => this.dynamicColliders(),
       // Bases de raiz: árvore viva resiste no entorno; toco
@@ -1017,7 +1028,7 @@ export class ResourceSystem {
     this.weatherWind = climate.wind;
     if (Math.abs(climate.streamScale - this.weatherStreamScale) > 0.02) {
       this.weatherStreamScale = climate.streamScale;
-      const scale = this.graphicsSettings.vegetationDistance
+      const scale = this.effectiveVegetationDistance
         * this.weatherStreamScale;
       for (const set of this.meshes.values()) set.setDistanceScale(scale);
       for (const set of this.portionMeshes.values()) set.setDistanceScale(scale);
@@ -1025,12 +1036,21 @@ export class ResourceSystem {
     }
   }
 
-  setGraphicsSettings(settings: GraphicsSettings, persist = true): void {
-    this.graphicsSettings = normalizeGraphicsSettings(
-      settings,
-      Math.min(window.innerWidth, window.innerHeight) < 700,
-    );
-    const streamScale = this.graphicsSettings.vegetationDistance
+  /**
+   * Manual guardado × efetivo aplicado (v7): com o dinâmico
+   * ligado quem manda é a adaptação, mas o save guarda os
+   * manuais travados para voltarem ao desligar.
+   */
+  setGraphicsSettings(
+    settings: GraphicsSettings,
+    persist = true,
+    effective: GraphicsSettings = settings,
+  ): void {
+    const small = Math.min(window.innerWidth, window.innerHeight) < 700;
+    this.graphicsSettings = normalizeGraphicsSettings(settings, small);
+    const applied = normalizeGraphicsSettings(effective, small);
+    this.effectiveVegetationDistance = applied.vegetationDistance;
+    const streamScale = applied.vegetationDistance
       * this.weatherStreamScale;
     for (const set of this.meshes.values()) set.setDistanceScale(streamScale);
     for (const set of this.portionMeshes.values()) {
@@ -1040,9 +1060,18 @@ export class ResourceSystem {
       this.graphicsSettings.soundEnabled, this.graphicsSettings.soundVolume,
     );
     this.wildlife.setAnimalDrawDistances(
-      this.graphicsSettings.animalDetailDistance,
-      this.graphicsSettings.animalDrawDistance,
+      applied.animalDetailDistance,
+      applied.animalDrawDistance,
     );
+    this.billboardDistance = applied.billboardDistance;
+    this.billboardQuality = applied.billboardQuality;
+    this.exploration.setBillboardSettings(
+      applied.billboardDistance, applied.billboardQuality,
+    );
+    for (const sprite of this.placedBillboards.values()) {
+      sprite.setQuality(applied.billboardQuality);
+    }
+    this.yardBillboard?.setQuality(applied.billboardQuality);
     if (persist) this.save();
   }
 
@@ -1119,6 +1148,30 @@ export class ResourceSystem {
           topY: pl.y - (pl.drop ?? 0) + 0.55,
         });
       }
+      // Abrigo em pé é construção sólida (v7): águas laterais e
+      // fundo bloqueiam jogador e bicho; a boca da frente fica
+      // livre para entrar, como no modelo.
+      if (!pl.collapsed && (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado')) {
+        const scale = pl.kind === 'abrigo_reforcado' ? 1.22 : 1;
+        const cos = Math.cos(pl.rot);
+        const sin = Math.sin(pl.rot);
+        const pushLocal = (
+          lx: number, lz: number, radius: number, top: number,
+        ): void => {
+          out.push({
+            x: pl.x + (lx * cos + lz * sin) * scale,
+            z: pl.z + (-lx * sin + lz * cos) * scale,
+            radius: radius * scale,
+            topY: pl.y - (pl.drop ?? 0) + top * scale,
+          });
+        };
+        for (const side of [-1, 1]) {
+          for (const lz of [-1.05, -0.35, 0.35, 1.05]) {
+            pushLocal(side * 1.08, lz, 0.44, 1.18);
+          }
+        }
+        for (const lx of [-0.85, 0, 0.85]) pushLocal(lx, -1.15, 0.38, 1.7);
+      }
       // Círculo de pedras é sólido: jogador e bicho contornam.
       if (isCampfireKind(pl.kind)) {
         out.push({
@@ -1126,6 +1179,35 @@ export class ResourceSystem {
           radius: campfireRadius(pl.kind) * 0.82,
           topY: pl.y - (pl.drop ?? 0) + 0.42,
         });
+      }
+    }
+    // Pátio do aparato (v7): estacas e trilhos são sólidos
+    // para o bicho contornar; a terra batida e as pedrinhas de
+    // delimitação continuam atravessáveis a pé.
+    if (this.yard) {
+      const yard = this.yard;
+      const cos = Math.cos(yard.rot);
+      const sin = Math.sin(yard.rot);
+      const pushYard = (
+        lx: number, lz: number, radius: number, top: number,
+      ): void => {
+        out.push({
+          x: yard.x + lx * cos + lz * sin,
+          z: yard.z - lx * sin + lz * cos,
+          radius,
+          topY: yard.y + top,
+        });
+      };
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const d = (YARD_RADIUS - 0.25) / Math.SQRT2;
+          pushYard(sx * d, sz * d, 0.22, 1.05);
+        }
+      }
+      for (const side of [-1, 1]) {
+        for (const lx of [-2.4, -1.2, 0, 1.2, 2.4]) {
+          pushYard(lx, side * 1.7, 0.3, 0.3);
+        }
       }
     }
     // Tronco físico sólido (jogador e bicho contornam; o segurado
@@ -5046,6 +5128,7 @@ export class ResourceSystem {
     this.placedGroup.clear();
     this.fireVisuals.clear();
     this.placedGroups.clear();
+    this.placedBillboards.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
     const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 });
@@ -5128,6 +5211,68 @@ export class ResourceSystem {
       this.placedGroups.set(pl, g);
       this.placedGroup.add(g);
       this.applyPlacedPose(pl);
+    }
+    // Impostor de cada estrutura colocada (v7): longe vira a
+    // imagem dela; perto, modelo de verdade com pose e fogo.
+    for (const pl of this.placed) {
+      const kind: BillboardKind = isCampfireKind(pl.kind)
+        ? 'fogueira'
+        : pl.kind === 'mesa' ? 'mesa' : 'abrigo';
+      const big = pl.kind === 'abrigo_reforcado' || pl.kind === 'fogueira_grande';
+      const sprite = new BillboardSprite(kind, {
+        x: pl.x, y: pl.y - 0.05, z: pl.z,
+        width: (pl.kind === 'mesa' ? 2.4 : isCampfireKind(pl.kind) ? 2.2 : 3.6)
+          * (big ? 1.22 : 1),
+        height: (pl.kind === 'mesa' ? 1.15 : isCampfireKind(pl.kind) ? 1.7 : 2.5)
+          * (big ? 1.22 : 1),
+      }, `estrutura-billboard-${pl.kind}`);
+      sprite.setQuality(this.billboardQuality);
+      this.placedBillboards.set(pl, sprite);
+      this.placedGroup.add(sprite.mesh);
+    }
+  }
+
+  /** Luz da hora nos impostores (shader sem luz própria). */
+  setBillboardTint(color: THREE.Color): void {
+    this.exploration.setBillboardTint(color);
+    for (const sprite of this.placedBillboards.values()) sprite.setTint(color);
+    this.yardBillboard?.setTint(color);
+  }
+
+  /** Troca modelo↔imagem das estruturas pela distância (v7). */
+  private updateStructureBillboards(camPos: THREE.Vector3): void {
+    this.exploration.updateBillboards(camPos);
+    const near = this.billboardDistance;
+    const band = Math.min(30, Math.max(12, near * 0.3))
+      * (1.18 - this.billboardQuality * 0.16);
+    const far = near + band;
+    for (const pl of this.placed) {
+      const dist = Math.hypot(pl.x - camPos.x, pl.z - camPos.z);
+      const fade = impostorFade(dist, near, far);
+      const group = this.placedGroups.get(pl);
+      if (group) group.visible = fade < 1;
+      const sprite = this.placedBillboards.get(pl);
+      if (sprite) {
+        sprite.setOpacity(fade);
+        sprite.setPosition(pl.x, pl.y - 0.05, pl.z);
+        sprite.setAlpha(pl.collapsed
+          ? 0.45
+          : isCampfireKind(pl.kind) && pl.fire?.state !== 'acesa'
+            ? 0.4
+            : 1);
+      }
+    }
+    if (this.yard && this.yardBillboard) {
+      const dist = Math.hypot(
+        this.yard.x - camPos.x, this.yard.z - camPos.z,
+      );
+      const fade = impostorFade(dist, near, far);
+      this.yardGroup.visible = true;
+      for (const child of this.yardGroup.children) {
+        if (child !== this.yardBillboard.mesh) child.visible = fade < 1;
+      }
+      this.yardBillboard.setOpacity(fade);
+      this.yardBillboard.setPosition(this.yard.x, this.yard.y - 0.05, this.yard.z);
     }
   }
 
@@ -5403,6 +5548,12 @@ export class ResourceSystem {
       g.add(rail);
     }
     this.yardGroup.add(g);
+    this.yardBillboard = new BillboardSprite('patio', {
+      x: yard.x, y: yard.y - 0.05, z: yard.z,
+      width: YARD_RADIUS * 2.1, height: 2.6,
+    }, 'patio-billboard');
+    this.yardBillboard.setQuality(this.billboardQuality);
+    this.yardGroup.add(this.yardBillboard.mesh);
   }
 
   private buildYardPreview(): void {
@@ -5975,6 +6126,7 @@ export class ResourceSystem {
     );
     this.exploration.update(dt);
     this.updatePlacedPoses(dt);
+    this.updateStructureBillboards(camera.position);
     this.lastCamDir.copy(tmpDir);
     const touch = document.body.classList.contains('touch');
     // Lança longa alcança mais longe (haste tripla).

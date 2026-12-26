@@ -23,6 +23,8 @@ export class SharpenPass {
   private readonly material: THREE.ShaderMaterial;
   private readonly size = new THREE.Vector2(1, 1);
   private readonly bufferSize = new THREE.Vector2();
+  /** Triângulos/chamadas da cena (antes da passada apagar o contador). */
+  readonly lastSceneStats = { triangles: 0, calls: 0 };
 
   constructor() {
     this.texture = SharpenPass.makeTexture(1, 1);
@@ -146,6 +148,8 @@ export class SharpenPass {
       buffer.y / renderer.getPixelRatio());
     renderer.setScissorTest(false);
     renderer.render(scene, camera);
+    this.lastSceneStats.triangles = renderer.info.render.triangles;
+    this.lastSceneStats.calls = renderer.info.render.calls;
     if (!(intensity > 0.001)) return;
     this.material.uniforms.intensity.value =
       Math.min(1, Math.max(0, intensity));

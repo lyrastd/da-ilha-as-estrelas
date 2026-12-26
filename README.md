@@ -348,6 +348,50 @@ layout 9 (×19/24 do layout 8, ×19/32 do 7, ×1/2 do dobro,
 terra mexida, troncos e pátio no lugar relativo. Bancada em
 `preview-mao/v58.mjs`; closes `preview-mao/v58-*.png`.
 
+Na Camada 5 · v7, billboarding aprovado pelo Thiago: nuvens
+deixam o sólido facetado e viram vapor em sprites macios
+sempre encarando o jogador (5 tufos por nuvem, densidade
+adaptável ao ângulo — denso de frente, fino de raspão),
+mantendo a inteligência de antes (nascer além da visão, vento
+por altura, coesão fundindo ao encostar, dispersão por
+cisalhamento) e nuvem baixa rara/alta o bastante para não
+entregar o truque. Objeto distante dentro do raio de instância
+vira impostor com a imagem dele — árvore, pedra média/grande,
+cabana, naufrágio, caverna, abrigo, mesa, fogueira e pátio —
+perto volta a modelo, troca desvanecendo por semente na faixa,
+sem pop; bicho fora disso. Impostor tinge pela hora (noite
+apaga, entardecer esquenta) e estrutura esgotada/desabada não
+volta como imagem cheia. Menu de Opções ganha distância
+(30–160 m) e qualidade (50–150%) do billboarding, salvas e nas
+predefinições; regra do Thiago: com a adaptação dinâmica
+ligada, os ajustes manuais de desempenho ficam desabilitados
+no menu — visíveis mas travados, quem manda é o dinâmico
+(resolução, nitidez, sombra, distâncias, névoa, ambiente e
+billboarding apertam/afrouxam pelo degrau de resolução:
+billboard 82 m/115% com folga → 42 m/65% sob pressão) — e
+desligando, os manuais guardados voltam a valer exatamente
+como configurados; som, campo de visão e brilho são gosto e
+continuam do jogador. No mesmo lote, regra dele para os
+bichos: nascimento/reciclagem só em espaço livre conferido —
+fora de pedra, árvore, construção e naufrágio e sem corpo
+sobreposto a outro bicho (altura conta: ave sobre o porco não
+sobrepõe); quem nasceu dentro muda para o chão livre mais
+perto. Movimento desvia de construção e naufrágio como já
+desvia de pedra e árvore, inclusive fugindo: abrigo em pé
+(águas/fundo sólidos, boca livre), estacas/trilhos do pátio e
+pedras da caverna entraram no colisor do bicho, corpo vizinho
+também é sólido no rumo e a separação impede ficar dentro do
+outro. Simulação de fuga em grupo contra parede de construção
++ casco: zero atravessamento, zero sobreposição, grupo
+contornando. Billboard é visual sem evento novo, então sem som
+órfão; sons existentes preservados. Bancada SwiftShader no
+spawn olhando a mata (relativa): triângulos 150.678 → 124.630
+(−17%), chamadas 713 → 636 (−11%), fps saturado sem leitura
+confiável na bancada; closes de céu dia/entardecer/noite e
+menu travado em `preview-mao/v59-*.png`, bancada
+`preview-mao/v59.mjs`. Sensação no aparelho aguarda o olho do
+Thiago.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,
@@ -1022,6 +1066,9 @@ cisalhamento/rajadas.
 - `src/roasting.ts` — lógica pura do assado por lados (espeto e
   tripé): tempos, virada, queima, pausa sem fogo, cor da carne.
 - `src/geometry.ts` — mescla de geometrias simples.
+- `src/billboard.ts` — nuvens de vapor e impostores distantes
+  (árvore/pedra/estrutura) em sprites instanciados com textura
+  procedural, troca desvanecendo por semente (v7).
 - `src/main.ts` — montagem da cena e laço principal.
 - `src/handview.ts` — viewmodel da mão + ferramenta/concha em
   primeira pessoa (extraído de resources.ts). Punho com dedos

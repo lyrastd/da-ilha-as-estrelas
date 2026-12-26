@@ -5,6 +5,7 @@ import {
   coastSandinessAtAngle, treeDensity, type Clearing,
 } from './density';
 import { ChunkedInstances } from './culling';
+import { BillboardInstances } from './billboard';
 import { cachedGrid, PointGrid } from './spatial';
 import { mergeGeometries } from './geometry';
 import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
@@ -1330,6 +1331,10 @@ export interface Vegetation {
   updateCulling: (camPos: THREE.Vector3, force?: boolean) => number;
   /** Distância de desenho da vegetação do menu (v18), em escala. */
   setDrawDistanceScale: (scale: number) => void;
+  /** Billboard distante (v7): árvore/pedra viram imagem além daqui. */
+  setBillboardSettings: (distance: number, quality: number) => void;
+  /** Luz da hora no impostor (shader sem luz própria). */
+  setBillboardTint: (color: THREE.Color) => void;
   /** Portal (v16): faixa de encolhimento da grama/mato por distância. */
   setGrassRange: (near: number, far: number) => void;
   /** Grama maleável: dobra perto do jogador (uniform do shader). */
@@ -1522,7 +1527,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const trunkInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
   });
-  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 500 });
+  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 500, impostor: true });
   const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
   canopyGeo.scale(1, 1.05, 1);
   canopyGeo.translate(0, 2.75, 0);
@@ -1530,7 +1535,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     canopyGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
     treeSpots,
-    { name: 'copas', castShadow: true, maxDistance: 500 },
+    { name: 'copas', castShadow: true, maxDistance: 500, impostor: true },
   );
   const composeTree = (p: Placement) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
@@ -1561,7 +1566,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const branches = chunked(
     branchGeo, trunkMat,
     treeSpots.flatMap((p) => Array.from({ length: BRANCHES_PER_TREE }, () => p)),
-    { name: 'galhos-arvore', castShadow: true, maxDistance: 150 },
+    { name: 'galhos-arvore', castShadow: true, maxDistance: 150, impostor: true },
   );
   const branchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   treeSpots.forEach((p, i) => {
@@ -1576,6 +1581,23 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     }
   });
   dummy.quaternion.identity();
+
+  // Impostor da árvore inteira (v7): tronco+copa+galhos viram a
+  // imagem dela além da faixa; derrubada some também da imagem.
+  const treeBillboards = new BillboardInstances(
+    'arvore',
+    treeSpots.map((p) => ({
+      x: p.x, y: p.y - 0.15, z: p.z,
+      width: 3.15 * p.scale,
+      height: 4.55 * p.scale,
+      color: tmpColor.setHSL(
+        0.29 + p.tint * 0.05, 0.28, 0.58 + p.tint * 0.1,
+      ).clone(),
+      seed: (p.tint * 7.13) % 1,
+    })),
+    { name: 'arvores-billboard', depthWrite: true, renderOrder: 1 },
+  );
+  group.add(treeBillboards.group);
 
   // Toco que fica quando a árvore é derrubada (Camada 3), escondido
   // até lá. Fonte permanece no ciclo: toco -> árvore de novo.
@@ -1680,6 +1702,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const setTreeFelled = (index: number, felled: boolean): void => {
     if (felled) felledTrees.add(index);
     else felledTrees.delete(index);
+    treeBillboards.setAlpha(index, felled ? 0 : 1);
     writeTree(index);
   };
   const shakeTree = (index: number, amount: number): void => writeTree(index, amount);
@@ -1757,7 +1780,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
     }),
     rockSpots,
-    { name: 'pedras', castShadow: true, receiveShadow: true, maxDistance: 500 },
+    { name: 'pedras', castShadow: true, receiveShadow: true, maxDistance: 500, impostor: true },
   );
   fillInstances(
     rockMesh,
@@ -1770,6 +1793,11 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     },
     (p) => tmpColor.setHSL(0.09, 0.08 + p.tint * 0.06, 0.42 + p.tint * 0.16).clone(),
   );
+
+  // Impostor da pedra média/grande (v7); pequena some longe
+  // pelo streaming, como grama. A imagem acompanha encolhimento,
+  // queda e esgotamento pelo writeRock abaixo.
+  let rockBillboards: BillboardInstances | null = null;
 
   // Encolhimento da pedra-fonte: rende aos poucos, perde pedaços e
   // só some ao esgotar; o colisor encolhe junto (fonte ≠ rendimento).
@@ -1795,6 +1823,14 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       collider.radius = rockColliderRadius(p.scale, f);
       collider.topY = rockTopHeight(p, f) ?? undefined;
     }
+    if (rockBillboards) {
+      const height = Math.max(0.001, visual * 1.55 * (0.65 + p.tint * 0.4));
+      rockBillboards.setTransform(
+        index, p.x, p.y - height * 0.14, p.z,
+        Math.max(0.001, visual * 2.05), height,
+        f <= 0 || rockClass(p.scale) === 'pequena' ? 0 : 1,
+      );
+    }
   };
   const setRockFraction = (index: number, fraction: number): void => writeRock(index, fraction);
   const resetRock = (index: number): void => {
@@ -1807,6 +1843,37 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     rockBodies[index] = looseBodyAt(origin.x, origin.y, origin.z);
     writeRock(index, rockFractions[index]);
   };
+
+  rockBillboards = new BillboardInstances(
+    'pedra',
+    rockSpots.map((p) => {
+      const visual = rockVisualScale(p.scale);
+      const height = visual * 1.55 * (0.65 + p.tint * 0.4);
+      return {
+        x: p.x, y: p.y - height * 0.14, z: p.z,
+        width: visual * 2.05,
+        height,
+        color: tmpColor.setHSL(0.09, 0.1, 0.78 + p.tint * 0.12).clone(),
+        seed: (p.tint * 9.31) % 1,
+        alpha: rockClass(p.scale) === 'pequena' ? 0 : 1,
+      };
+    }),
+    { name: 'pedras-billboard', depthWrite: true, renderOrder: 1 },
+  );
+  group.add(rockBillboards.group);
+  const billboardSets = [treeBillboards, rockBillboards];
+  const modelImpostorSets = [trunks, canopies, branches, rockMesh];
+  const setBillboardSettings = (distance: number, quality: number): void => {
+    const band = Math.min(30, Math.max(12, distance * 0.3))
+      * (1.18 - quality * 0.16);
+    for (const set of modelImpostorSets) {
+      set.setImpostorFade(distance, distance + band);
+    }
+    for (const set of billboardSets) {
+      set.setFade(distance, distance + band, quality);
+    }
+  };
+  setBillboardSettings(64, 1);
 
   // --- Tufos de grama: 3 lâminas finas inclinadas em direções diferentes,
   // mescladas numa geometria só (continua um InstancedMesh, sem sombra).
@@ -2298,6 +2365,9 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         for (const set of chunkedSets) {
           applied += set.updateVisibility(camPos, Infinity);
         }
+        for (const set of billboardSets) {
+          applied += set.updateVisibility(camPos, true);
+        }
         return applied;
       }
       let applied = 0;
@@ -2307,10 +2377,17 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         cullingCursor++;
         applied += set.updateVisibility(camPos, 2);
       }
+      for (const set of billboardSets) {
+        applied += set.updateVisibility(camPos);
+      }
       return applied;
     },
     setDrawDistanceScale: (scale: number): void => {
       for (const set of chunkedSets) set.setDistanceScale(scale);
+    },
+    setBillboardSettings,
+    setBillboardTint: (color: THREE.Color): void => {
+      for (const set of billboardSets) set.setTint(color, 1);
     },
     setGrassRange: (near: number, far: number): void => {
       grassUniforms.uShrinkNear.value = near;

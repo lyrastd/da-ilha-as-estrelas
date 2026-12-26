@@ -63,6 +63,9 @@ export interface ChunkedOptions {
   castShadow?: boolean;
   receiveShadow?: boolean;
   cellSize?: number;
+  /** Modelo com impostor distante (v7): desvanece na faixa e o
+   * bloco sai de cena além dela. */
+  impostor?: boolean;
 }
 
 interface Chunk {
@@ -94,7 +97,10 @@ export function streamFadeBand(maxDistance: number): [number, number] {
  */
 function withStreamFade(
   material: THREE.Material,
-  uniforms: { uStreamNear: { value: number }; uStreamFar: { value: number } },
+  uniforms: {
+    uStreamNear: { value: number }; uStreamFar: { value: number };
+    uImpostorNear: { value: number }; uImpostorFar: { value: number };
+  },
 ): THREE.Material {
   const clone = material.clone();
   const previous = material.onBeforeCompile;
@@ -102,6 +108,8 @@ function withStreamFade(
     previous?.call(material, shader, renderer);
     shader.uniforms.uStreamNear = uniforms.uStreamNear;
     shader.uniforms.uStreamFar = uniforms.uStreamFar;
+    shader.uniforms.uImpostorNear = uniforms.uImpostorNear;
+    shader.uniforms.uImpostorFar = uniforms.uImpostorFar;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         varying float vStreamDist;
@@ -120,15 +128,26 @@ function withStreamFade(
       .replace('#include <common>', `#include <common>
         uniform float uStreamNear;
         uniform float uStreamFar;
+        uniform float uImpostorNear;
+        uniform float uImpostorFar;
         varying float vStreamDist;
         varying float vStreamHash;`)
       .replace('#include <clipping_planes_fragment>', `
         #include <clipping_planes_fragment>
         float streamAlpha = 1.0 - smoothstep(uStreamNear, uStreamFar, vStreamDist);
+        // Billboard (v7): na faixa do impostor o modelo desvanece
+        // pela mesma semente com que a imagem entra — troca sem
+        // pop e sem transparência ordenada.
+        float impostorAlpha = uImpostorFar > uImpostorNear
+          ? smoothstep(uImpostorNear, uImpostorFar, vStreamDist)
+          : 0.0;
+        float seededImpostor = smoothstep(
+          vStreamHash * 0.55, vStreamHash * 0.55 + 0.45, impostorAlpha);
+        streamAlpha *= 1.0 - seededImpostor;
         if (vStreamHash > streamAlpha) discard;`);
   };
   clone.customProgramCacheKey = () =>
-    `${material.customProgramCacheKey()}|stream-fade`;
+    `${material.customProgramCacheKey()}|stream-fade-impostor`;
   return clone;
 }
 
@@ -148,7 +167,12 @@ export class ChunkedInstances {
   private readonly fadeUniforms = {
     uStreamNear: { value: Infinity },
     uStreamFar: { value: Infinity },
+    uImpostorNear: { value: 0 },
+    uImpostorFar: { value: 0 },
   };
+  private readonly hasImpostor: boolean;
+  private impostorFar = Infinity;
+  private distanceScale = 1;
   /** Quantas instâncias existem no total (índice global). */
   readonly count: number;
 
@@ -161,12 +185,13 @@ export class ChunkedInstances {
     this.count = positions.length;
     this.baseMaxDistance = options.maxDistance ?? Infinity;
     this.maxDistance = this.baseMaxDistance;
+    this.hasImpostor = options.impostor ?? false;
     const cell = options.cellSize ?? CHUNK_CELL;
     this.group.name = options.name;
     const [fadeNear, fadeFar] = streamFadeBand(this.maxDistance);
     this.fadeUniforms.uStreamNear.value = fadeNear;
     this.fadeUniforms.uStreamFar.value = fadeFar;
-    const streamMaterial = Number.isFinite(this.maxDistance)
+    const streamMaterial = Number.isFinite(this.maxDistance) || this.hasImpostor
       ? withStreamFade(material, this.fadeUniforms)
       : material;
 
@@ -235,13 +260,35 @@ export class ChunkedInstances {
    * máxima (árvore/pedra) continua marco em qualquer ajuste.
    */
   setDistanceScale(scale: number): void {
-    this.maxDistance = Number.isFinite(this.baseMaxDistance)
+    this.distanceScale = scale;
+    const scaled = Number.isFinite(this.baseMaxDistance)
       ? this.baseMaxDistance * Math.max(0.05, scale)
       : Infinity;
-    const [fadeNear, fadeFar] = streamFadeBand(this.maxDistance);
+    // Com impostor, além da faixa quem desenha é a imagem: o
+    // bloco do modelo sai de cena em vez de só desvanecer.
+    this.maxDistance = Math.min(scaled, this.impostorFar);
+    const [fadeNear, fadeFar] = streamFadeBand(scaled);
     this.fadeUniforms.uStreamNear.value = fadeNear;
     this.fadeUniforms.uStreamFar.value = fadeFar;
     // Invalida o cache: a próxima consulta reaplica na hora.
+    this.lastCamX = Infinity;
+    this.lastCamZ = Infinity;
+  }
+
+  /**
+   * Faixa do billboard (v7): modelo desvanece entre near e far
+   * pela semente da instância e o bloco sai de cena além de far.
+   * Sem impostor no conjunto, não faz nada.
+   */
+  setImpostorFade(near: number, far: number): void {
+    if (!this.hasImpostor) return;
+    this.fadeUniforms.uImpostorNear.value = near;
+    this.fadeUniforms.uImpostorFar.value = Math.max(near + 1, far);
+    this.impostorFar = Math.max(near + 1, far);
+    const scaled = Number.isFinite(this.baseMaxDistance)
+      ? this.baseMaxDistance * Math.max(0.05, this.distanceScale)
+      : Infinity;
+    this.maxDistance = Math.min(scaled, this.impostorFar);
     this.lastCamX = Infinity;
     this.lastCamZ = Infinity;
   }

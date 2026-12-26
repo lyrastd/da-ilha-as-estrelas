@@ -8,6 +8,12 @@ import {
  * Menu de opções gráficas (v19): controle fino próprio para cada
  * opção perceptível. Predefinição só preenche os controles; a
  * chave do ajuste dinâmico fica separada e explícita.
+ *
+ * Regra do Thiago (v7): adaptação dinâmica ligada desabilita os
+ * ajustes manuais de desempenho — visíveis mas travados, quem
+ * manda é o dinâmico. Desligou, os manuais voltam a valer
+ * exatamente como configurados. Som, campo de visão e brilho
+ * são gosto do jogador e continuam editáveis.
  */
 interface ControlDef {
   key: keyof GraphicsSettings;
@@ -29,7 +35,7 @@ const CONTROLS: ControlDef[] = [
   {
     key: 'resolutionScale', group: 'Qualidade da imagem',
     label: 'Resolução interna',
-    note: 'Nitidez do mundo 3D. Com o dinâmico ligado, este valor é o teto; desligado, é exato.',
+    note: 'Nitidez do mundo 3D. Com o dinâmico ligado fica travado e quem manda é a adaptação; desligado, é exato.',
     min: 50, max: 100, step: 1,
     toSlider: (s) => s.resolutionScale * 100,
     fromSlider: (s, v) => { s.resolutionScale = v / 100; },
@@ -47,7 +53,7 @@ const CONTROLS: ControlDef[] = [
   {
     key: 'sharpnessIntensity', group: 'Qualidade da imagem',
     label: 'Intensidade da nitidez',
-    note: 'Realce de borda na ampliação. Com o dinâmico ligado, ele acompanha o degrau de resolução e some em cheia; desligado, vale exatamente este valor.',
+    note: 'Realce de borda na ampliação. Com o dinâmico ligado fica travado e acompanha o degrau sozinho; desligado, vale exatamente este valor.',
     min: 0, max: 100, step: 1,
     toSlider: (s) => s.sharpnessIntensity * 100,
     fromSlider: (s, v) => { s.sharpnessIntensity = v / 100; },
@@ -143,6 +149,24 @@ const CONTROLS: ControlDef[] = [
     format: (s) => meters(s.animalDrawDistance),
   },
   {
+    key: 'billboardDistance', group: 'Distâncias de desenho',
+    label: 'Billboard distante',
+    note: 'A partir daqui árvore, pedra grande e estrutura viram a imagem deles mesmos; perto, modelo de verdade. Menor troca mais cedo e alivia.',
+    min: 30, max: 160, step: 2,
+    toSlider: (s) => s.billboardDistance,
+    fromSlider: (s, v) => { s.billboardDistance = v; },
+    format: (s) => meters(s.billboardDistance),
+  },
+  {
+    key: 'billboardQuality', group: 'Distâncias de desenho',
+    label: 'Qualidade do billboard',
+    note: 'Densidade do vapor das nuvens e firmeza da silhueta distante. Maior é mais bonito e um pouco mais pesado.',
+    min: 50, max: 150, step: 5,
+    toSlider: (s) => s.billboardQuality * 100,
+    fromSlider: (s, v) => { s.billboardQuality = v / 100; },
+    format: (s) => percent(s.billboardQuality),
+  },
+  {
     key: 'fogNear', group: 'Névoa e vista',
     label: 'Névoa começa',
     note: 'Distância em que a névoa começa a lavar a paisagem.',
@@ -208,6 +232,7 @@ export class GraphicsMenu {
     def: ControlDef;
     input: HTMLInputElement;
     value: HTMLElement;
+    row: HTMLElement;
   }>();
   private returnFocus: HTMLElement | null = null;
 
@@ -294,6 +319,7 @@ export class GraphicsMenu {
       input.step = String(def.step);
       input.setAttribute('aria-label', def.label);
       input.addEventListener('input', () => {
+        if (input.disabled) return;
         def.fromSlider(this.settings, Number(input.value));
         this.settings = normalizeGraphicsSettings(this.settings, this.smallScreen());
         this.refresh();
@@ -304,7 +330,7 @@ export class GraphicsMenu {
       });
       row.append(head, note, input);
       host.appendChild(row);
-      this.rows.set(def.key, { def, input, value });
+      this.rows.set(def.key, { def, input, value, row });
     }
   }
 
@@ -319,6 +345,7 @@ export class GraphicsMenu {
     document.getElementById('btn-graphics-done')
       ?.addEventListener('click', () => this.close());
     document.getElementById('btn-graphics-reset')?.addEventListener('click', () => {
+      if (this.settings.dynamicResolution) return;
       this.settings = defaultGraphicsSettings(this.smallScreen());
       this.refresh();
       this.onChange({ ...this.settings }, true);
@@ -326,6 +353,7 @@ export class GraphicsMenu {
     document.querySelectorAll<HTMLButtonElement>('[data-graphics-preset]')
       .forEach((button) => {
         button.addEventListener('click', () => {
+          if (this.settings.dynamicResolution) return;
           const preset = button.dataset.graphicsPreset as GraphicsPreset;
           this.settings = graphicsPreset(preset, this.smallScreen(), this.settings);
           this.refresh();
@@ -343,6 +371,7 @@ export class GraphicsMenu {
       this.onChange({ ...this.settings }, true);
     });
     this.sharpnessInput?.addEventListener('change', () => {
+      if (this.settings.dynamicResolution) { this.refresh(); return; }
       this.settings.sharpnessEnabled = this.sharpnessInput!.checked;
       this.refresh();
       this.onChange({ ...this.settings }, true);
@@ -356,11 +385,19 @@ export class GraphicsMenu {
     if (this.dynamicInput) {
       this.dynamicInput.checked = this.settings.dynamicResolution;
     }
+    const dynamic = this.settings.dynamicResolution;
     if (this.dynamicNote) {
-      this.dynamicNote.textContent = this.settings.dynamicResolution
-        ? 'Ligado: a resolução interna pode descer sozinha para manter a fluidez — é isso que pode embaçar. Ela volta ao valor escolhido quando sobra folga, e a nitidez acompanha o degrau.'
+      this.dynamicNote.textContent = dynamic
+        ? 'Ligado: quem manda é o dinâmico. Resolução, nitidez, sombra, distâncias, névoa, ambiente e billboarding apertam e afrouxam pelo desempenho — os ajustes manuais abaixo ficam travados. Desligue para mandar você.'
         : 'Desligado: vale exatamente o que você configurou abaixo, sem o jogo mexer sozinho. Para travar nítido, deixe a resolução interna em 100%.';
     }
+    // Travados com o dinâmico ligado: predefinições, padrão e a
+    // chave da nitidez (o dinâmico decide a passada). Som continua.
+    document.querySelectorAll<HTMLButtonElement>('[data-graphics-preset]')
+      .forEach((button) => { button.disabled = dynamic; });
+    const reset = document.getElementById('btn-graphics-reset') as HTMLButtonElement | null;
+    if (reset) reset.disabled = dynamic;
+    if (this.sharpnessInput) this.sharpnessInput.disabled = dynamic;
     if (this.soundInput) {
       this.soundInput.checked = this.settings.soundEnabled;
     }
@@ -373,14 +410,27 @@ export class GraphicsMenu {
       this.sharpnessInput.checked = this.settings.sharpnessEnabled;
     }
     if (this.sharpnessNote) {
-      this.sharpnessNote.textContent = this.settings.sharpnessEnabled
-        ? 'Ligado: realça a borda na ampliação e ameniza o embaçado, só no mundo 3D. A intensidade fica no controle abaixo.'
-        : 'Desligado: nenhuma passada de nitidez; a ampliação fica suave como antes.';
+      this.sharpnessNote.textContent = dynamic
+        ? 'Com o dinâmico ligado, o filtro acompanha o degrau de resolução sozinho.'
+        : this.settings.sharpnessEnabled
+          ? 'Ligado: realça a borda na ampliação e ameniza o embaçado, só no mundo 3D. A intensidade fica no controle abaixo.'
+          : 'Desligado: nenhuma passada de nitidez; a ampliação fica suave como antes.';
     }
-    for (const { def, input, value } of this.rows.values()) {
-      input.disabled = (def.key === 'sharpnessIntensity'
-        && !this.settings.sharpnessEnabled)
+    // Gosto do jogador atravessa o dinâmico; desempenho trava.
+    const taste = new Set<keyof GraphicsSettings>([
+      'soundVolume', 'fieldOfView', 'brightness',
+    ]);
+    for (const { def, input, value, row } of this.rows.values()) {
+      const locked = dynamic && !taste.has(def.key);
+      input.disabled = locked
+        || (def.key === 'sharpnessIntensity'
+          && !this.settings.sharpnessEnabled)
         || (def.key === 'soundVolume' && !this.settings.soundEnabled);
+      row.classList.toggle('locked', locked);
+      input.setAttribute('aria-disabled', String(input.disabled));
+      input.title = locked
+        ? 'Travado: quem manda é o ajuste dinâmico. Desligue-o para ajustar.'
+        : '';
       input.value = String(def.toSlider(this.settings));
       value.textContent = def.format(this.settings);
       input.setAttribute('aria-valuetext', def.format(this.settings));

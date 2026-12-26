@@ -7,14 +7,14 @@ import {
   updateTerrainLod,
 } from './island';
 import { buildSky } from './sky';
-import { skyPalette } from './daynight';
+import { skyPalette, sunState } from './daynight';
 import { Player } from './player';
 import { ResourceSystem } from './resources';
 import { DynamicResolution } from './resolution';
 import { SharpenPass } from './sharpen';
 import {
-  effectiveSharpness, loadGraphicsSettings, normalizeGraphicsSettings,
-  type GraphicsSettings,
+  effectiveGraphicsSettings, effectiveSharpness, loadGraphicsSettings,
+  normalizeGraphicsSettings, type GraphicsSettings,
 } from './graphics';
 import { GraphicsMenu } from './graphics-menu';
 import { sounds } from './audio';
@@ -50,20 +50,27 @@ const dynamicRes = new DynamicResolution();
 // Filtro de nitidez estilo CAS (v19): passada de tela cheia só no
 // mundo 3D; HUD/livro são DOM e continuam fora, sempre nítidos.
 const sharpenPass = new SharpenPass();
-dynamicRes.setCeilingScale(graphics.resolutionScale);
+// Dinâmico ligado quem manda é a adaptação (v7): teto cheio e
+// ajustes efetivos derivados do desempenho, manuais travados.
+dynamicRes.setCeilingScale(graphics.dynamicResolution ? 1 : graphics.resolutionScale);
+let effectiveGraphics: GraphicsSettings = effectiveGraphicsSettings(
+  graphics, smallScreen(), dynamicRes.scale,
+);
 function currentResolutionScale(): number {
   return graphics.dynamicResolution ? dynamicRes.scale : graphics.resolutionScale;
 }
 function applyResolution(): void {
-  const base = Math.min(window.devicePixelRatio, graphics.pixelDensityCap);
+  const base = Math.min(
+    window.devicePixelRatio, effectiveGraphics.pixelDensityCap,
+  );
   renderer.setPixelRatio(base * currentResolutionScale());
   renderer.setSize(window.innerWidth, window.innerHeight);
   const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());
   sharpenPass.setSize(buffer.x, buffer.y);
 }
 applyResolution();
-renderer.shadowMap.enabled = graphics.shadowMapSize > 0;
-renderer.shadowMap.type = graphics.shadowBlur === 1
+renderer.shadowMap.enabled = effectiveGraphics.shadowMapSize > 0;
+renderer.shadowMap.type = effectiveGraphics.shadowBlur === 1
   ? THREE.PCFSoftShadowMap
   : THREE.PCFShadowMap;
 // Sombra só redesenha quando suja (v16): o mapa é ancorado no
@@ -76,7 +83,7 @@ renderer.toneMappingExposure = graphics.brightness;
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xcfe0ea, graphics.fogNear, graphics.fogFar);
+scene.fog = new THREE.Fog(0xcfe0ea, effectiveGraphics.fogNear, effectiveGraphics.fogFar);
 
 const camera = new THREE.PerspectiveCamera(
   graphics.fieldOfView, window.innerWidth / window.innerHeight, 0.1, 2400,
@@ -119,8 +126,8 @@ const player = new Player(
 // cima lê o menu (v18); a de baixo continua fixa, é água.
 const fogAbove = {
   color: new THREE.Color(0xcfe0ea),
-  near: graphics.fogNear,
-  far: graphics.fogFar,
+  near: effectiveGraphics.fogNear,
+  far: effectiveGraphics.fogFar,
 };
 const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
 
@@ -131,24 +138,30 @@ function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
   sounds.setSettings(settings.soundEnabled, settings.soundVolume);
   const previous = graphics;
   graphics = normalizeGraphicsSettings(settings, smallScreen());
-  // Dinâmico: teto novo recomeça nele. Desligado, a escala exata
-  // configurada é aplicada e nada mexe sozinho depois.
-  if (graphics.dynamicResolution
-    && (!previous.dynamicResolution
-      || previous.resolutionScale !== graphics.resolutionScale)) {
-    dynamicRes.setCeilingScale(graphics.resolutionScale);
+  // Dinâmico ligado: teto cheio e efetivos da adaptação (v7),
+  // manuais travados guardados sem valer. Desligado: escala e
+  // ajustes exatos configurados, nada mexe sozinho depois.
+  if (graphics.dynamicResolution !== previous.dynamicResolution
+    || (!graphics.dynamicResolution
+      && previous.resolutionScale !== graphics.resolutionScale)) {
+    dynamicRes.setCeilingScale(
+      graphics.dynamicResolution ? 1 : graphics.resolutionScale,
+    );
   }
+  effectiveGraphics = effectiveGraphicsSettings(
+    graphics, smallScreen(), dynamicRes.scale,
+  );
   applyResolution();
   renderer.toneMappingExposure = graphics.brightness;
   camera.fov = graphics.fieldOfView;
   camera.updateProjectionMatrix();
-  fogAbove.near = graphics.fogNear;
-  fogAbove.far = graphics.fogFar;
+  fogAbove.near = effectiveGraphics.fogNear;
+  fogAbove.far = effectiveGraphics.fogFar;
 
-  const shadowType = graphics.shadowBlur === 1
+  const shadowType = effectiveGraphics.shadowBlur === 1
     ? THREE.PCFSoftShadowMap
     : THREE.PCFShadowMap;
-  const shadowEnabled = graphics.shadowMapSize > 0;
+  const shadowEnabled = effectiveGraphics.shadowMapSize > 0;
   if (renderer.shadowMap.enabled !== shadowEnabled
     || renderer.shadowMap.type !== shadowType) {
     renderer.shadowMap.enabled = shadowEnabled;
@@ -162,27 +175,34 @@ function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
     });
   }
   sky.setShadowSettings(
-    graphics.shadowMapSize, graphics.shadowBlur, graphics.shadowDistance,
+    effectiveGraphics.shadowMapSize,
+    effectiveGraphics.shadowBlur,
+    effectiveGraphics.shadowDistance,
   );
   renderer.shadowMap.needsUpdate = true;
-  sky.setCloudAmount(graphics.cloudAmount);
-  sky.setStarBrightness(graphics.starBrightness);
-  sky.setOceanShine(graphics.oceanShine);
+  sky.setCloudAmount(effectiveGraphics.cloudAmount);
+  sky.setBillboardQuality(effectiveGraphics.billboardQuality);
+  sky.setStarBrightness(effectiveGraphics.starBrightness);
+  sky.setOceanShine(effectiveGraphics.oceanShine);
   vegetation.setDrawDistanceScale(
-    graphics.vegetationDistance * climate.streamScale,
+    effectiveGraphics.vegetationDistance * climate.streamScale,
+  );
+  vegetation.setBillboardSettings(
+    effectiveGraphics.billboardDistance,
+    effectiveGraphics.billboardQuality,
   );
   vegetation.updateCulling(camera.position, true);
-  // Fontes e bichos: distância guardada/aplicada pelo ResourceSystem.
-  resources.setGraphicsSettings(graphics, false);
+  // Fontes e bichos: manual guardado, efetivo aplicado (v7).
+  resources.setGraphicsSettings(graphics, false, effectiveGraphics);
   if (persist) {
     window.clearTimeout(graphicsSaveTimer);
-    resources.setGraphicsSettings(graphics, true);
+    resources.setGraphicsSettings(graphics, true, effectiveGraphics);
   } else {
     // Deslizador arrastando aplica na hora e grava logo em seguida,
     // sem escrever o save inteiro a cada milímetro do gesto.
     window.clearTimeout(graphicsSaveTimer);
     graphicsSaveTimer = window.setTimeout(() => {
-      resources.setGraphicsSettings(graphics, true);
+      resources.setGraphicsSettings(graphics, true, effectiveGraphics);
     }, 300);
   }
 }
@@ -237,6 +257,7 @@ const FOG_RAIN = new THREE.Color(0x8fa3b0);
 const FOG_HEAT = new THREE.Color(0xe8d9b8);
 const FOG_DUSK = new THREE.Color(0xd9a06a);
 const shadowAnchor = new THREE.Vector3(Infinity, 0, Infinity);
+const billboardTint = new THREE.Color();
 let shadowHour = -Infinity;
 let shadowAt = -Infinity;
 let grassRange = 0;
@@ -250,7 +271,23 @@ function animate(): void {
   // Degrau de resolução pelo tempo de quadro real (sem o teto de
   // física): troca rara, com histerese, sem cintilação. Só com o
   // ajuste dinâmico ligado; desligado, nada mexe sozinho.
-  if (graphics.dynamicResolution && dynamicRes.update(rawDt)) applyResolution();
+  if (graphics.dynamicResolution && dynamicRes.update(rawDt)) {
+    // Degrau novo: resolução e billboard/distâncias apertam ou
+    // afrouxam juntos, sem tocar nos manuais travados.
+    effectiveGraphics = effectiveGraphicsSettings(
+      graphics, smallScreen(), dynamicRes.scale,
+    );
+    applyResolution();
+    vegetation.setDrawDistanceScale(
+      effectiveGraphics.vegetationDistance * climate.streamScale,
+    );
+    vegetation.setBillboardSettings(
+      effectiveGraphics.billboardDistance,
+      effectiveGraphics.billboardQuality,
+    );
+    sky.setBillboardQuality(effectiveGraphics.billboardQuality);
+    resources.setGraphicsSettings(graphics, false, effectiveGraphics);
+  }
   if (!graphicsMenu.isOpen) player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
   const streamChanges = vegetation.updateCulling(camera.position);
@@ -260,8 +297,8 @@ function animate(): void {
   const interior = resources.insideInterior(player.position.x, player.position.z);
   grassRange += ((interior ? 1 : 0) - grassRange) * Math.min(1, dt * 2.2);
   vegetation.setGrassRange(
-    (52 + (22 - 52) * grassRange) * graphics.vegetationDistance,
-    (72 + (38 - 72) * grassRange) * graphics.vegetationDistance,
+    (52 + (22 - 52) * grassRange) * effectiveGraphics.vegetationDistance,
+    (72 + (38 - 72) * grassRange) * effectiveGraphics.vegetationDistance,
   );
   // Clima amortizado (v4): recalcula a 4 Hz, não a cada
   // quadro — chuva/calor/névoa mudam em minutos de jogo, e o
@@ -278,7 +315,7 @@ function animate(): void {
     );
     if (Math.abs(nextClimate.streamScale - climate.streamScale) > 0.02) {
       vegetation.setDrawDistanceScale(
-        graphics.vegetationDistance * nextClimate.streamScale,
+        effectiveGraphics.vegetationDistance * nextClimate.streamScale,
       );
     }
     climate = nextClimate;
@@ -320,10 +357,25 @@ function animate(): void {
   const palette = skyPalette(
     climateHourOverride === null ? resources.hour : climateHourOverride % 24,
   );
+  // Impostor não tem luz própria: tinge pela hora (noite apaga,
+  // entardecer esquenta) para não brilhar verde no escuro.
+  {
+    const daylight = sunState(
+      climateHourOverride === null ? resources.hour : climateHourOverride % 24,
+    ).daylight;
+    const light = 0.16 + daylight * 0.84;
+    billboardTint.setRGB(
+      light * (1 - (1 - palette.sunColor[0]) * (1 - daylight) * 0.4),
+      light * (1 - (1 - palette.sunColor[1]) * (1 - daylight) * 0.4),
+      light * (1 - (1 - palette.sunColor[2]) * (1 - daylight) * 0.4),
+    );
+    vegetation.setBillboardTint(billboardTint);
+    resources.setBillboardTint(billboardTint);
+  }
   fogAbove.color.setRGB(...palette.fog);
   // Clima manda na causa da névoa; o menu continua teto do jogador.
-  fogAbove.near = graphics.fogNear * (climate.fogNear / 160);
-  fogAbove.far = graphics.fogFar * (climate.fogFar / 460);
+  fogAbove.near = effectiveGraphics.fogNear * (climate.fogNear / 160);
+  fogAbove.far = effectiveGraphics.fogFar * (climate.fogFar / 460);
   if (climate.rain > 0.03) {
     fogAbove.color.lerp(FOG_RAIN, climate.rain * 0.55);
   } else if (climate.heat > 0.03) {
@@ -343,10 +395,15 @@ function animate(): void {
 }
 // Bancada de desempenho: triângulos/chamadas do último quadro.
 (window as unknown as { __ilhaStats?: () => unknown }).__ilhaStats = () => ({
-  triangles: renderer.info.render.triangles,
-  calls: renderer.info.render.calls,
+  triangles: sharpenPass.lastSceneStats.triangles,
+  calls: sharpenPass.lastSceneStats.calls,
   geometries: renderer.info.memory.geometries,
-  fog: [graphics.fogNear, graphics.fogFar],
+  fog: [effectiveGraphics.fogNear, effectiveGraphics.fogFar],
+  billboard: {
+    distance: effectiveGraphics.billboardDistance,
+    quality: effectiveGraphics.billboardQuality,
+    dynamic: graphics.dynamicResolution,
+  },
   spawn: CONFIG.player.spawn,
   radius: CONFIG.island.radius,
   counts: {
@@ -359,7 +416,7 @@ function animate(): void {
   climate,
   terrainLodLow,
   resolutionScale: currentResolutionScale(),
-  shadowDistance: graphics.shadowDistance,
+  shadowDistance: effectiveGraphics.shadowDistance,
 });
 (window as unknown as {
   __ilhaClima?: (totalHours: number | null) => void;
