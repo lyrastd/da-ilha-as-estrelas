@@ -442,6 +442,30 @@ antes de apagar o progresso (configurações preservadas) e
 Sair do jogo; sair de dentro do jogo volta ao menu inicial
 gravando o save. Sons de interface amarrados ao clique.
 
+
+Na Camada 5 · v10, aves de corpo deitado e percepção aguçada
+(pedidos do Thiago): gaivota e garça voam com o corpo
+horizontal alinhado à direção do voo, pescoço e cabeça na
+linha do corpo — o pescoço em S da garça dobra para a frente
+e o bico-lança continua horizontal — e patas estendidas para
+trás (as pernas longas da garça passando da cauda). A postura
+transiciona com taxa limitada: decolando o corpo deita ao
+subir, pousando volta a ficar em pé ao descer, sem teleporte
+de pose; asa bate/plana a partir da postura deitada e a
+borboleta mantém o corpo horizontal no que couber. Percepção
+de ave mais aguçada que a dos terrestres, em voo e pousada,
+continuando processo: gaivota alcance 24 → 36 m e cone total
+147° → 186°, garça 27 → 40 m e 154° → 181°, olhar varrendo
+mais largo e mais seguido (taxa de virada 3,4 → 5,2 rad/s),
+identificação mais rápida (a 14 m, pior temperamento, gaivota
+0,95 → 0,43 s e garça 0,80 → 0,40 s; porco 2,9 s e cabra
+2,5 s no mesmo ponto) e atraso de resposta 0,05–0,34 →
+0,03–0,22 s. Atrás do cone continua sem perceber e sem
+fugir sem ver. Sem evento novo, sem som órfão. Bancada
+`preview-mao/v62.mjs`, closes de lado em pé/decolagem/voo/
+pouso em `preview-mao/v62-*.png`; sensação no aparelho
+aguarda o olho do Thiago.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,

@@ -73,8 +73,8 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
   },
   gaivota: {
     label: 'Gaivota', plural: 'Gaivotas', count: 4, hp: 2,
-    walkSpeed: 0.8, fleeSpeed: 7.8, visionRange: 24,
-    visionHalfAngle: 1.28, hearingRange: 12, distractionChance: 0.2,
+    walkSpeed: 0.8, fleeSpeed: 7.8, visionRange: 36,
+    visionHalfAngle: 1.62, hearingRange: 12, distractionChance: 0.14,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
     groupSizes: [2, 2], groupRadius: 4.5, alarmRadius: 20,
     yields: ['pena', 'pena', 'carne_crua', 'osso'], swim: 'flutua', wadeDepth: 0.35, huntable: true,
@@ -124,8 +124,8 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
   },
   garca: {
     label: 'Garça', plural: 'Garças', count: 2, hp: 2.5,
-    walkSpeed: 0.65, fleeSpeed: 8.4, visionRange: 27,
-    visionHalfAngle: 1.34, hearingRange: 12, distractionChance: 0.24,
+    walkSpeed: 0.65, fleeSpeed: 8.4, visionRange: 40,
+    visionHalfAngle: 1.58, hearingRange: 12, distractionChance: 0.16,
     bodyRadius: 0.34, bodyHeight: 0.72, trappable: false,
     groupSizes: [1, 1], groupRadius: 4.2, alarmRadius: 20,
     yields: ['pena', 'pena', 'carne_crua', 'osso'],
@@ -175,14 +175,14 @@ export function rollTemperament(
   return {
     reaction,
     threshold: lerp(1.28, 0.62, reaction),
-    // Caranguejo que viu reage na hora; ave (gaivota/garça)
-    // reage quase tão rápido ao ver (v20), com o temperamento
-    // ainda espalhando os indivíduos; as outras espécies têm
-    // atraso de resposta do temperamento.
+    // Caranguejo que viu reage na hora; ave (gaivota/garça) tem
+    // percepção aguçada de verdade (v10): alcance e cone maiores
+    // que os terrestres, identificação e resposta mais rápidas,
+    // com o temperamento ainda espalhando os indivíduos.
     responseDelay: species === 'caranguejo'
       ? 0
       : species === 'gaivota' || species === 'garca'
-        ? lerp(0.34, 0.05, reaction) * (0.7 + rng() * 0.6)
+        ? lerp(0.22, 0.03, reaction) * (0.7 + rng() * 0.6)
         : lerp(1.18, 0.2, reaction) * (0.68 + rng() * 0.85),
     distractionBias,
   };
@@ -252,12 +252,13 @@ export function stepPerception(
       * (0.55 + temperament.reaction)
       * (distracted ? 0.2 : 1)
       * (stimulus.wounded ? 1.45 : 1);
-    // Ave percebe quase instantâneo ao ver (v20): olho de ave
-    // em voo ou no chão fecha a identificação em fração de
-    // segundo dentro do alcance, sem sair da periferia do
-    // olhar nem apagar o temperamento (arisco antes do calmo).
+    // Olho de ave (v10): em voo ou pousada, fecha a
+    // identificação mais rápido que qualquer terrestre dentro
+    // do alcance dela, sem sair da periferia do olhar nem
+    // apagar o temperamento (arisco antes do calmo). Atrás do
+    // cone continua sem perceber: inView já barrou.
     if (species === 'gaivota' || species === 'garca') {
-      visualRate *= 3.2;
+      visualRate *= 4.4;
     }
     // Perto demais na frente não tem como não ver, mesmo distraído.
     if (distance < 2.2) visualRate = Math.max(visualRate, distracted ? 0.85 : 1.8);
@@ -350,6 +351,27 @@ export function stepFlightAltitude(
   const wanted = clamp(diff * 0.85, -descentRate, climbRate);
   const step = clamp(wanted * dt, -Math.abs(diff), Math.abs(diff));
   return { y: altitudeY + step, vy: dt > 0 ? step / dt : 0 };
+}
+
+/**
+ * Postura de voo (v10): 0 = em pé no chão (pescoço erguido,
+ * patas para baixo), 1 = corpo deitado na horizontal do voo
+ * (pescoço e cabeça na linha do corpo, patas estendidas para
+ * trás). A transição integra com taxa limitada — decolagem
+ * deita o corpo ao subir, pouso volta a ficar em pé ao descer,
+ * sem teleporte de pose em nenhum dos dois sentidos.
+ */
+export function stepFlightPose(
+  pose: number,
+  flying: boolean,
+  dt: number,
+): number {
+  const target = flying ? 1 : 0;
+  if (dt <= 0) return target;
+  // Decolar deita um pouco mais rápido que pousar levanta:
+  // a ave já sai do chão se alinhando ao voo.
+  const rate = 1 - Math.exp(-dt * (flying ? 2.6 : 2.1));
+  return clamp(pose + (target - pose) * rate, 0, 1);
 }
 
 /**

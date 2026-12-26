@@ -10,7 +10,8 @@ import {
   groupAlarmDelay, habitatOk, huntDamage, initialAnimalSpots,
   migrateCarcassParts, migrateCellsToStrokes, populationHealth,
   flightCruiseAltitude, resolveAnimalCollision, rollTemperament,
-  rootAllowedDepression, stepFlightAltitude, stepFlightReference,
+  rootAllowedDepression, stepFlightAltitude, stepFlightPose,
+  stepFlightReference,
   rootSoilLayer, rootZoneAtPoint, rootZoneRadius, soilLayerAt,
   stepPerception,
   type AnimalBody, type AnimalBrushZone, type AnimalObstacle,
@@ -170,6 +171,8 @@ interface Animal {
   flyRefY: number;
   /** Velocidade vertical atual do voo (pitch legível). */
   flyVy: number;
+  /** Postura de voo 0..1 (v10): 0 em pé, 1 corpo deitado. */
+  flightPose: number;
   wounded: boolean;
   /** Velocidade real suavizada (m/s), para passada sem deslizar. */
   speed: number;
@@ -1018,21 +1021,25 @@ function buildAnimalModel(
         [sph(0.2), 0xd7e2e8, 0.2, 0.94, 0.08, 0, 0, -0.2, 0.65, 0.6, 1.15],
         [box(0.2, 0.04, 0.3), 0x46545e, 0, 0.98, -0.3, -0.15],
       ], mat));
-      const head = mergedMesh([
-        // Pescoço em S, cabeça fina e bico-lança amarelo.
+      // Pescoço em S em pivô próprio (v10): voando ele dobra
+      // para a frente e a cabeça, em pivô separado, compensa
+      // para o bico continuar na linha do corpo deitado.
+      const neck = mergedMesh([
         [cyl(0.055, 0.07, 0.52), 0xf2f5f7, 0, 0.16, -0.08, 0.48],
         [cyl(0.05, 0.058, 0.46), 0xe8edf0, 0, 0.48, 0.04, -0.42],
-        [sph(0.13), 0xf7fafc, 0, 0.68, 0.16, 0, 0, 0, 0.78, 0.82, 1.25],
-        [cone(0.045, 0.58), 0xe8b83d, 0, 0.65, 0.52, Math.PI / 2 + 0.06, 0, 0, 0.62, 1, 1],
-        [cone(0.035, 0.3), 0x33424e, 0, 0.76, -0.02, -1.15],
-        [sph(0.03), 0x22303a, -0.085, 0.72, 0.24],
-        [sph(0.03), 0x22303a, 0.085, 0.72, 0.24],
-        [sph(0.03), 0x22303a, 0.085, 0.72, 0.24],
-        [box(0.025, 0.035, 0.24), 0x33424e, -0.095, 0.73, 0.14, 0, 0.15, 0],
-        [box(0.025, 0.035, 0.24), 0x33424e, 0.095, 0.73, 0.14, 0, -0.15, 0],
-        [cone(0.03, 0.34), 0x46545e, 0, 0.82, -0.08, -1.3],
       ], mat);
-      add('head', head, 0, 0.86, 0.3);
+      add('neck', neck, 0, 0.86, 0.3);
+      const head = mergedMesh([
+        [sph(0.13), 0xf7fafc, 0, 0, 0, 0, 0, 0, 0.78, 0.82, 1.25],
+        [cone(0.045, 0.58), 0xe8b83d, 0, -0.03, 0.36, Math.PI / 2 + 0.06, 0, 0, 0.62, 1, 1],
+        [cone(0.035, 0.3), 0x33424e, 0, 0.08, -0.18, -1.15],
+        [sph(0.03), 0x22303a, -0.085, 0.04, 0.08],
+        [sph(0.03), 0x22303a, 0.085, 0.04, 0.08],
+        [box(0.025, 0.035, 0.24), 0x33424e, -0.095, 0.05, -0.02, 0, 0.15, 0],
+        [box(0.025, 0.035, 0.24), 0x33424e, 0.095, 0.05, -0.02, 0, -0.15, 0],
+        [cone(0.03, 0.34), 0x46545e, 0, 0.14, -0.24, -1.3],
+      ], mat);
+      add('head', head, 0, 1.54, 0.46);
       for (const side of [-1, 1]) {
         const leg = noShadow(mergedMesh([
           [cyl(0.022, 0.018, 0.72), 0x5d6a72, 0, -0.36, 0],
@@ -2409,7 +2416,7 @@ export class Wildlife {
       carcassParts: [], expiresAt: 0,
       flyHeight: species === 'gaivota' && index === 2 ? 11
         : species === 'borboleta' ? 1.15 : 0,
-      flyY: 0, flyRefY: 0, flyVy: 0,
+      flyY: 0, flyRefY: 0, flyVy: 0, flightPose: flying ? 1 : 0,
       wounded: false, speed: 0, bank: 0, side: 1,
       waterState: species === 'peixe' ? 'aquatico'
         : species === 'borboleta' ? 'voar' : 'terra',
@@ -2868,12 +2875,19 @@ export class Wildlife {
         animal.vigilanceT -= dt;
         animal.gazeTimer -= dt;
         if (animal.gazeTimer <= 0) {
+          // Ave pousada varre mais largo e mais seguido (v10):
+          // olho de ave não fica parado olhando um ponto só.
+          const bird = animal.species === 'gaivota'
+            || animal.species === 'garca';
           const scan = animal.species === 'caranguejo' ? 0.9
             : animal.species === 'peixe' || animal.species === 'borboleta' ? 0.7
+            : bird ? 1.45
             : animal.species === 'lagarto' ? 1.5 : 1.25;
           animal.gazeTarget = animal.heading
             + (animal.rng() * 2 - 1) * scan;
-          animal.gazeTimer = 0.7 + animal.rng() * 1.5;
+          animal.gazeTimer = bird
+            ? 0.35 + animal.rng() * 0.75
+            : 0.7 + animal.rng() * 1.5;
         }
         if (animal.vigilanceT <= 0
           && animal.rng() < animal.temperament.distractionBias) {
@@ -2896,16 +2910,21 @@ export class Wildlife {
     if (flying && !step.inView && animal.genericAlertT <= 0) {
       animal.gazeTimer -= dt;
       if (animal.gazeTimer <= 0) {
+        // Em voo a varredura é mais larga e rápida (v10).
+        const bird = animal.species === 'gaivota'
+          || animal.species === 'garca';
         animal.gazeTarget = animal.heading
-          + (animal.rng() * 2 - 1) * 1.15;
-        animal.gazeTimer = 0.6 + animal.rng() * 1.1;
+          + (animal.rng() * 2 - 1) * (bird ? 1.35 : 1.15);
+        animal.gazeTimer = bird
+          ? 0.3 + animal.rng() * 0.6
+          : 0.6 + animal.rng() * 1.1;
       }
     }
 
     // O olhar vira com taxa própria: cabeça rápida em gaivota,
     // lenta em tartaruga, e temperamento arisco vira antes.
     const gazeRate = (animal.species === 'tartaruga' ? 1.15
-      : animal.species === 'gaivota' || animal.species === 'garca' ? 3.4
+      : animal.species === 'gaivota' || animal.species === 'garca' ? 5.2
       : animal.species === 'caranguejo' ? 2.2
       : animal.species === 'borboleta' ? 4
       : animal.species === 'lagarto' ? 3
@@ -4164,44 +4183,97 @@ export class Wildlife {
         p.body.rotation.x = -alert * 0.12;
       }
     } else if (animal.species === 'gaivota' || animal.species === 'garca') {
-      legSwing('legL', 0, animal.species === 'garca' ? 0.5 : 0.62);
-      legSwing('legR', Math.PI, animal.species === 'garca' ? 0.5 : 0.62);
+      // Postura de voo (v10): corpo deitado na horizontal,
+      // pescoço/cabeça na linha do corpo e patas para trás.
+      // flightPose transiciona com taxa limitada: decolando
+      // deita, pousando volta a ficar em pé, sem teleporte.
+      animal.flightPose = stepFlightPose(
+        animal.flightPose, animal.state === 'voar', dt,
+      );
+      const pose = smoothstep(0, 1, animal.flightPose);
+      const garca = animal.species === 'garca';
+      legSwing('legL', 0, garca ? 0.5 : 0.62);
+      legSwing('legR', Math.PI, garca ? 0.5 : 0.62);
+      // Patas estendidas para trás em voo (garça: pernas
+      // longas passando da cauda, como na vida real); no chão
+      // voltam para baixo para pousar e andar.
+      const legTrail = garca ? 1.32 : 1.38;
+      for (const name of ['legL', 'legR']) {
+        const leg = p[name];
+        if (leg) leg.rotation.x = lerp(leg.rotation.x, legTrail, pose);
+      }
       if (p.body) {
-        p.body.position.y = moving && animal.state !== 'voar'
+        p.body.position.y = (moving && animal.state !== 'voar'
           ? Math.abs(Math.sin(phase)) * 0.03
-          : Math.sin(this.elapsed * 1.7 + phase) * 0.008;
-        p.body.rotation.z = moving && animal.state !== 'voar' ? Math.sin(phase) * 0.09 : 0;
-        p.body.rotation.x = (animal.state === 'pastar' && distracted
+          : Math.sin(this.elapsed * 1.7 + phase) * 0.008) * (1 - pose);
+        p.body.rotation.z = moving && animal.state !== 'voar'
+          ? Math.sin(phase) * 0.09 * (1 - pose) : 0;
+        // Corpo nivela na horizontal do voo: peito para a
+        // frente, cauda atrás, sem a inclinação de quem está
+        // em pé sobre as patas.
+        const standingPitch = (animal.state === 'pastar' && distracted
           ? Math.max(0, Math.sin(this.elapsed * 1.1 + phase)) * 0.18
           : 0) - alert * 0.1;
+        p.body.rotation.x = lerp(standingPitch, garca ? 0.06 : 0.1, pose);
+      }
+      if (p.neck) {
+        // Pescoço da garça dobra para a frente em voo, saindo
+        // do S erguido para a linha do corpo deitado.
+        p.neck.rotation.x = pose * 0.95;
+        p.neck.position.y = lerp(0.86, 0.8, pose);
+        p.neck.position.z = lerp(0.3, 0.36, pose);
       }
       if (p.head) {
         const peck = animal.state === 'pastar' && distracted
           ? Math.max(0, Math.sin(this.elapsed * 1.6 + phase)) * 0.55
           : 0;
-        p.head.rotation.y = gazeOffset * (animal.state === 'voar' ? 0.35 : 1);
-        p.head.rotation.x = peck - alert * 0.1
+        p.head.rotation.y = gazeOffset
+          * lerp(1, 0.35, pose);
+        const standingHeadPitch = peck - alert * 0.1
           + (moving && animal.state !== 'voar' ? Math.sin(phase) * 0.1 : 0);
-        const headBaseZ = animal.species === 'garca' ? 0.3 : 0.34;
-        const headBaseY = animal.species === 'garca' ? 0.86 : 0.52;
-        p.head.position.z = headBaseZ + alert * 0.03
+        // Cabeça na linha do corpo: gaivota abaixa e avança o
+        // pescoço curto; garça compensa a dobra do pescoço e o
+        // bico-lança aponta para a frente, horizontal.
+        p.head.rotation.x = lerp(
+          standingHeadPitch, garca ? -0.06 : 0.2, pose,
+        );
+        const headBaseZ = garca ? 0.46 : 0.34;
+        const headBaseY = garca ? 1.54 : 0.52;
+        const standingZ = headBaseZ + alert * 0.03
           + (moving && animal.state !== 'voar' ? Math.sin(phase) * 0.045 : peck * 0.05);
-        p.head.position.y = headBaseY - peck * (animal.species === 'garca' ? 0.34 : 0.12)
+        const standingY = headBaseY - peck * (garca ? 0.34 : 0.12)
           + alert * 0.045;
+        p.head.position.z = lerp(standingZ, garca ? 0.82 : 0.52, pose);
+        p.head.position.y = lerp(standingY, garca ? 0.94 : 0.42, pose);
+      }
+      // Ombro acompanha o corpo deitado, asa batendo/planando
+      // a partir da postura horizontal.
+      const wingBaseY = garca ? 0.92 : 0.47;
+      const wingBaseZ = garca ? 0.04 : 0.05;
+      for (const name of ['wingL', 'wingR']) {
+        const wing = p[name];
+        if (!wing) continue;
+        wing.position.y = lerp(wingBaseY, wingBaseY - 0.05, pose);
+        wing.position.z = lerp(wingBaseZ, wingBaseZ - 0.03, pose);
       }
       if (p.wingL && p.wingR) {
-        if (animal.state === 'voar') {
+        if (animal.state === 'voar' || pose > 0.02) {
           // Batida com pausa de planeio: envelope lento liga e
-          // desliga a amplitude; planando, asa em diedro.
+          // desliga a amplitude; planando, asa em diedro. A
+          // abertura acompanha a postura: decolando abre,
+          // pousando fecha só quando o corpo já levantou.
           const glide = smoothstep(0.15, 0.75, Math.sin(this.elapsed * 0.55 + phase * 0.12));
-          const flapAmp = lerp(0.88, 0.1, glide);
-          const flap = Math.sin(phase) * flapAmp + glide * 0.18;
-          p.wingL.rotation.z = flap;
-          p.wingR.rotation.z = -flap;
-          p.wingL.rotation.y = 0.08;
-          p.wingR.rotation.y = -0.08;
-          if (p.wingTipL) p.wingTipL.rotation.z = Math.sin(phase - 0.65) * flapAmp * 0.55;
-          if (p.wingTipR) p.wingTipR.rotation.z = -Math.sin(phase - 0.65) * flapAmp * 0.55;
+          const flapAmp = lerp(0.88, 0.1, glide) * pose;
+          const flap = Math.sin(phase) * flapAmp + glide * 0.18 * pose;
+          const foldZ = 0.58 - alert * 0.34;
+          const foldY = 1.02 - alert * 0.42;
+          p.wingL.rotation.z = lerp(foldZ, flap, pose);
+          p.wingR.rotation.z = lerp(-foldZ, -flap, pose);
+          p.wingL.rotation.y = lerp(-foldY, 0.08, pose);
+          p.wingR.rotation.y = lerp(foldY, -0.08, pose);
+          const tipFlap = Math.sin(phase - 0.65) * flapAmp * 0.55;
+          if (p.wingTipL) p.wingTipL.rotation.z = lerp(0.35, tipFlap, pose);
+          if (p.wingTipR) p.wingTipR.rotation.z = lerp(-0.35, -tipFlap, pose);
         } else {
           const fold = dt <= 0 ? 1 : Math.min(1, dt * 5);
           // Asa entreaberta no alerta: pronta para levantar voo.
@@ -4267,12 +4339,19 @@ export class Wildlife {
       }
       if (p.tail) p.tail.rotation.y = Math.sin(this.elapsed * 3.6 + phase) * (moving ? 0.5 : 0.3);
     } else if (animal.species === 'borboleta') {
+      // Borboleta já nasce deitada: corpo horizontal alinhado
+      // ao voo, cabeça na frente e abdômen atrás, só o balanço
+      // da batida por cima (v10, no que couber).
+      animal.flightPose = stepFlightPose(
+        animal.flightPose, animal.state === 'voar', dt,
+      );
       const flap = Math.sin(phase * 3.2) * 0.95;
       if (p.wingL) p.wingL.rotation.z = flap;
       if (p.wingR) p.wingR.rotation.z = -flap;
       if (p.body) {
         p.body.rotation.y = gazeOffset * 0.3 + Math.sin(phase * 0.7) * 0.12;
-        p.body.rotation.x = Math.sin(phase * 1.6) * 0.12 - alert * 0.08;
+        p.body.rotation.x = -0.16 * animal.flightPose
+          + Math.sin(phase * 1.6) * 0.1 - alert * 0.08;
         p.body.position.y = Math.sin(phase * 3.2) * 0.025;
       }
     } else if (animal.species === 'peixe') {
