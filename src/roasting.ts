@@ -23,9 +23,13 @@
  */
 
 export type RoastMethod = 'espeto' | 'tripe';
+/** O que está assando: carne de caça ou peixe pescado (Camada 6). */
+export type RoastFood = 'carne' | 'peixe';
 
 export interface RoastState {
   method: RoastMethod;
+  /** Carne ou peixe; save antigo sem o campo é carne. */
+  food?: RoastFood;
   /** Lado voltado para o fogo agora (0 = primeiro, 1 = virado). */
   side: 0 | 1;
   /** Segundos de fogo que cada lado já levou. */
@@ -49,9 +53,9 @@ export const ROAST_TIMES: Record<RoastMethod, { side: number; burnGrace: number 
   tripe: { side: 18, burnGrace: 15 },
 };
 
-export function newRoast(method: RoastMethod): RoastState {
+export function newRoast(method: RoastMethod, food: RoastFood = 'carne'): RoastState {
   return {
-    method, side: 0, cooked: [0, 0], flipped: false,
+    method, food, side: 0, cooked: [0, 0], flipped: false,
     ready: false, burned: false, overcooked: 0,
   };
 }
@@ -70,6 +74,7 @@ export function normalizeRoast(raw: unknown, method: RoastMethod): RoastState | 
     || (cooked[0] >= sideTime && cooked[1] >= sideTime));
   return {
     method,
+    food: data.food === 'peixe' ? 'peixe' : 'carne',
     side: data.side === 1 ? 1 : 0,
     cooked,
     flipped: data.flipped === true || data.side === 1,
@@ -195,6 +200,8 @@ export function roastProgress(state: RoastState): number {
 }
 
 const RAW = [0xc9, 0x57, 0x4a];
+const RAW_FISH = [0x7e, 0xb8, 0xc9];
+const ROASTED_FISH = [0xb0, 0x7a, 0x42];
 const ROASTED = [0x8a, 0x4f, 0x26];
 const BURNT = [0x24, 0x1c, 0x18];
 
@@ -205,17 +212,19 @@ const BURNT = [0x24, 0x1c, 0x18];
  */
 export function meatColorHex(state: RoastState): number {
   const { side: sideTime, burnGrace } = ROAST_TIMES[state.method];
+  const raw = state.food === 'peixe' ? RAW_FISH : RAW;
+  const roasted = state.food === 'peixe' ? ROASTED_FISH : ROASTED;
   let rgb: number[];
   if (state.burned) {
     rgb = BURNT;
   } else if (state.ready) {
     const f = Math.min(1, state.overcooked / burnGrace);
-    rgb = ROASTED.map((c, i) => Math.round(c + (BURNT[i] - c) * f * 0.85));
+    rgb = roasted.map((c, i) => Math.round(c + (BURNT[i] - c) * f * 0.85));
   } else {
     const sideFrac = Math.min(1, state.cooked[state.side] / sideTime);
     const overall = roastProgress(state);
     const f = Math.max(overall, sideFrac * 0.75);
-    rgb = RAW.map((c, i) => Math.round(c + (ROASTED[i] - c) * f));
+    rgb = raw.map((c, i) => Math.round(c + (roasted[i] - c) * f));
     // Lado esquecido além do ponto escurece para o preto.
     const over = Math.max(0, state.cooked[state.side] - sideTime) / burnGrace;
     if (over > 0) {

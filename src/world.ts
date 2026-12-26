@@ -325,7 +325,7 @@ export const SHARED_SAVE_FIELDS = [
   'shellEquipped', 'bookTaken', 'pagesTaken', 'bookPage',
   'skewerMeat', 'gameHours', 'day', 'season', 'dayInSeason',
   'graphics', 'notebook', 'projects', 'completedSelections',
-  'craftMode', 'craftTarget', 'voyage',
+  'craftMode', 'craftTarget', 'voyage', 'survival',
 ] as const;
 
 /** Campos do save que são alteração da ilha e ficam nela. */

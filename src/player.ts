@@ -54,6 +54,14 @@ export class Player {
   swimFatigue = 0;
   /** Embarcado (v12): o barco move o corpo; aqui só o olhar. */
   boatMode = false;
+  /**
+   * Fraqueza da Camada 6: resources calcula fome/sede/saúde e
+   * entrega só os efeitos — velocidade menor e tremor de mira,
+   * graduais, sem travar nem deformar a pose da mão (filha da câmera).
+   */
+  survivalSpeedFactor = 1;
+  survivalAimTremor = 0;
+  private tremorTime = 0;
   /** Entrada atual para quem rema (teclado + joystick). */
   inputState(): { x: number; z: number; run: boolean } {
     let x = this.joyVector.x;
@@ -360,6 +368,7 @@ export class Player {
   }
 
   update(dt: number): void {
+    this.tremorTime += dt;
     if (this.boatMode) {
       // No barco quem posiciona o corpo é o casco (resources);
       // o jogador só olha ao redor.
@@ -411,6 +420,8 @@ export class Player {
     } else {
       speed = running ? cfg.runSpeed : cfg.walkSpeed;
     }
+    // Fraqueza (fome/sede/doença): passo mais curto em qualquer meio.
+    speed *= Math.max(0.5, Math.min(1, this.survivalSpeedFactor));
     // Arbusto/tufo: atravessar é um pouco difícil — resistência que
     // desacelera andando e correndo, sem bloquear nem prender; sair
     // restaura a velocidade (o fator volta a 1 fora da zona).
@@ -570,8 +581,18 @@ export class Player {
       roll = Math.sin(this.bobPhase * 0.7) * 0.012;
     }
     this.camera.rotation.order = 'YXZ';
-    this.camera.rotation.y = this.yaw;
-    this.camera.rotation.x = this.pitch;
+    // Tremor de mira da fraqueza: duas frequências desencontradas,
+    // amplitude pequena — a mão acompanha por ser filha da câmera,
+    // então a pose inicial/final configurada não se deforma.
+    const tremor = Math.max(0, Math.min(0.02, this.survivalAimTremor));
+    const tremorYaw = tremor * (
+      Math.sin(this.tremorTime * 7.3) * 0.65
+      + Math.sin(this.tremorTime * 11.7 + 1.3) * 0.35);
+    const tremorPitch = tremor * (
+      Math.cos(this.tremorTime * 8.9 + 0.6) * 0.65
+      + Math.sin(this.tremorTime * 13.1) * 0.35);
+    this.camera.rotation.y = this.yaw + tremorYaw;
+    this.camera.rotation.x = this.pitch + tremorPitch;
     this.camera.rotation.z = roll;
   }
 }

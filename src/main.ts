@@ -746,6 +746,10 @@ function animate(): void {
     resources.setGraphicsSettings(graphics, false, effectiveGraphics);
     if (incoming?.ready) applyGraphicsToBundle(incoming);
   }
+  // Fraqueza da Camada 6 lida da instância vigente (rebasing incluso).
+  const survivalEffects = resources.currentSurvivalEffects();
+  player.survivalSpeedFactor = survivalEffects.speedFactor;
+  player.survivalAimTremor = survivalEffects.aimTremor;
   if (!mainMenuOpen && !graphicsMenu.isOpen && !benchViewFrozen) player.update(dt);
   // Travessia contínua (v16): saiu da costa no canal, a ilha de
   // destino começa a pré-montar em fatias; voltou para a ilha,
@@ -1010,6 +1014,7 @@ function animate(): void {
     submersion: player.submersion,
     swimming: player.swimming,
     swimFatigue: player.swimFatigue,
+    survival: resources.survivalState(),
   },
   resolutionScale: currentResolutionScale(),
   shadowDistance: effectiveGraphics.shadowDistance,

@@ -102,7 +102,10 @@ export type ItemId =
   | 'folha_projeto'
   | 'prensa_papel'
   | 'jangada'
-  | 'barco_motor';
+  | 'barco_motor'
+  // Camada 6: peixe assado e torre de vigia do aparato coberto.
+  | 'peixe_assado'
+  | 'torre_vigia';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -113,6 +116,7 @@ export const ITEM_IDS: ItemId[] = [
   'carne_crua', 'carne_assada', 'couro', 'osso', 'pena', 'cinza',
   'galho_seco', 'tripe', 'carne_queimada', 'patio', 'barco', 'peixe',
   'papel', 'caderno', 'folha_projeto', 'prensa_papel', 'jangada', 'barco_motor',
+  'peixe_assado', 'torre_vigia',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -155,6 +159,8 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   prensa_papel: { label: 'Prensa de papel', plural: 'Prensas de papel' },
   jangada: { label: 'Jangada com vela', plural: 'Jangadas com vela' },
   barco_motor: { label: 'Barco a motor', plural: 'Barcos a motor' },
+  peixe_assado: { label: 'Peixe assado', plural: 'Peixes assados' },
+  torre_vigia: { label: 'Torre de vigia', plural: 'Torres de vigia' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -209,6 +215,8 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   prensa_papel: [],
   jangada: [],
   barco_motor: [],
+  peixe_assado: ['comida'],
+  torre_vigia: [],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -351,6 +359,7 @@ export function emptyInventory(): Inventory {
     carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0, cinza: 0,
     galho_seco: 0, tripe: 0, carne_queimada: 0, patio: 0, barco: 0, peixe: 0,
     papel: 0, caderno: 0, folha_projeto: 0, prensa_papel: 0, jangada: 0, barco_motor: 0,
+    peixe_assado: 0, torre_vigia: 0,
   };
 }
 
@@ -374,6 +383,8 @@ export interface ConstructionContext {
   nearWorkbench?: boolean;
   /** Dentro/perto do pátio do aparato (construção grande). */
   nearYard?: boolean;
+  /** Melhorias já construídas no aparato (Camada 6). */
+  apparatus?: Partial<Record<'elevacao' | 'roldana' | 'cobertura', boolean>>;
 }
 
 export interface ConstructionResult {
@@ -1300,6 +1311,8 @@ export interface ProjectDef {
   icon: string;
   /** Desenho futuro: estrutura pronta, ainda não construível. */
   locked?: boolean;
+  /** Melhoria do aparato que libera este projeto grande. */
+  requiredUpgrade?: 'elevacao' | 'roldana' | 'cobertura';
   slots: RecipeSlot[];
   productItem?: ItemId;
   productTool?: ToolKind;
@@ -1311,6 +1324,7 @@ export const PROJECTS: ProjectDef[] = [
     key: 'jangada_vela',
     label: 'Jangada com vela',
     icon: 'jangada',
+    requiredUpgrade: 'elevacao',
     slots: [
       { role: 'cabo', materials: ['tabua', 'madeira', 'bambu'], qty: 8, origin: 'casco da jangada' },
       { role: 'reforco', materials: ['galho', 'madeira', 'bambu'], qty: 2, origin: 'mastro' },
@@ -1339,6 +1353,7 @@ export const PROJECTS: ProjectDef[] = [
     key: 'barco_motor',
     label: 'Barco a motor',
     icon: 'barco_motor',
+    requiredUpgrade: 'roldana',
     slots: [
       { role: 'cabo', materials: ['tabua', 'madeira'], qty: 10, origin: 'casco grande' },
       { role: 'cabeca', materials: ['metal'], qty: 4, origin: 'motor rudimentar' },
@@ -1348,6 +1363,20 @@ export const PROJECTS: ProjectDef[] = [
     ],
     productItem: 'barco_motor',
     message: 'Projeto completo: barco a motor! Casco grande e motor rudimentar a lenha — abasteça a caldeira com lenha seca ou madeira e acelere.',
+  },
+  {
+    key: 'torre_vigia',
+    label: 'Torre de vigia',
+    icon: 'torre_vigia',
+    requiredUpgrade: 'cobertura',
+    slots: [
+      { role: 'cabo', materials: ['galho', 'madeira', 'tabua', 'bambu'], qty: 12, origin: 'pernas e travessas da torre' },
+      { role: 'reforco', materials: ['tabua', 'madeira'], qty: 4, origin: 'plataforma da torre' },
+      { role: 'amarra', materials: AMARRA, qty: 3, origin: 'amarração da torre', minTier: 2 },
+      { role: 'cunha', materials: ['pedra'], qty: 2, origin: 'base de pedra da torre' },
+    ],
+    productItem: 'torre_vigia',
+    message: 'Projeto completo: torre de vigia! Coloque no chão pela mochila e suba pela escada para enxergar longe.',
   },
   {
     // Estrutura pronta para a era do foguete: o desenho existe,
@@ -1394,9 +1423,12 @@ export function projectProgress(
     };
   }
   const slot = slotProgress(sel, project.slots, false);
-  // Parte de projeto entra na mesa ou no pátio do aparato; fora
-  // deles o progresso trava sem dizer o que falta.
-  const cap = ctx.nearWorkbench || ctx.nearYard ? 1 : 0.45;
+  // Projeto grande pede a melhoria certa do aparato: elevação
+  // para a jangada, roldana para o motor, cobertura para a torre.
+  // Sem ela o progresso trava (a folha mostra o que falta erguer).
+  const cap = project.requiredUpgrade
+    ? (ctx.nearYard && ctx.apparatus?.[project.requiredUpgrade] ? 1 : 0.45)
+    : (ctx.nearWorkbench || ctx.nearYard ? 1 : 0.45);
   return {
     ...slot,
     percent: Math.min(slot.material, cap),
@@ -2134,6 +2166,8 @@ export const BOOK_RECIPES = [
   'tocha', 'lampiao', 'vara_pesca', 'barco',
   // v13: papel, caderno e folha de projetos.
   'prensa_papel', 'caderno', 'folha_projeto',
+  // Camada 6: fome/sede e aparato evolutivo.
+  'fome_sede', 'aparato',
 ] as const;
 /**
  * Cada página solta traz a construção dela E uma variação. As
@@ -2233,15 +2267,15 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   espeto: {
     title: 'Espeto de galho',
-    body: 'Nem todo galho vira espeto, e galho seco nunca: pegue um galho fresco — do chão perto das árvores ou cortado da árvore — e PREPARE, descascando e apontando com faca, adaga, espada ou machado, na mochila. Com o espeto na mão e carne crua na mochila, mire a fogueira acesa e espete a carne; segure o clique (no celular, segure o botão) para esticar o braço sobre o fogo, como a estocada da lança. Soltou, recua e para de assar. Um lado assa em uns doze segundos: solte e aperte de novo para virar. Segurar além do ponto queima a carne. O galho fresco aguenta muitas assadas, mas vai gastando.',
+    body: 'Nem todo galho vira espeto, e galho seco nunca: pegue um galho fresco — do chão perto das árvores ou cortado da árvore — e PREPARE, descascando e apontando com faca, adaga, espada ou machado, na mochila. Com o espeto na mão e carne crua ou peixe na mochila, mire a fogueira acesa e espete a comida; segure o clique (no celular, segure o botão) para esticar o braço sobre o fogo, como a estocada da lança. Soltou, recua e para de assar. Um lado assa em uns doze segundos: solte e aperte de novo para virar. Segurar além do ponto queima a comida. O galho fresco aguenta muitas assadas, mas vai gastando.',
   },
   tripe: {
     title: 'Tripé de churrasco',
-    body: 'Três galhos amarrados no topo com fibra ou corda. Monte o tripé sobre a fogueira — armada ou acesa — e pendure a carne crua: ela assa sozinha enquanto o fogo estiver aceso, vira quando um lado assa, e você coleta quando estiver pronta. Uns dezoito segundos por lado; fogo apagando pausa o assado, e esquecer a carne pronta no fogo queima. Para quem quer caçar enquanto a carne assa.',
+    body: 'Três galhos amarrados no topo com fibra ou corda. Monte o tripé sobre a fogueira — armada ou acesa — e pendure carne crua ou peixe: assa sozinho enquanto o fogo estiver aceso, vira quando um lado assa, e você coleta quando estiver pronta. Uns dezoito segundos por lado; fogo apagando pausa o assado, e esquecer a comida pronta no fogo queima. Para quem quer caçar enquanto a carne assa.',
   },
   patio: {
     title: 'Troncos e pátio do aparato',
-    body: 'Árvore derrubada não vira só madeira de mochila: deixa tronco de verdade no chão. Galho comprido vai na mão; tronco médio vai no ombro, devagar; tronco grande não carrega — arrasta pelo chão, ponta riscando a terra. Mire o tronco e pegue; mire de novo para pousar. Machado corta tronco em pedaços menores: grande vira dois médios, médio vira dois galhos, galho vira madeira. Para construir grande, primeiro o lugar: quatro peças de estrutura de estaca, duas pedras e uma corda de delimitação preparam o pátio do aparato — escolha chão firme e nivelado, fora da água e do mato, e ele fica fixo ali. Leve os troncos para dentro e empilhe; da pilha só sai o de cima. O pátio é só a base: estrutura de elevação, roldana e cobertura vêm depois, sobre ele.',
+    body: 'Árvore derrubada não vira só madeira de mochila: deixa tronco de verdade no chão. Galho comprido vai na mão; tronco médio vai no ombro, devagar; tronco grande não carrega — arrasta pelo chão, ponta riscando a terra. Mire o tronco e pegue; mire de novo para pousar. Machado corta tronco em pedaços menores: grande vira dois médios, médio vira dois galhos, galho vira madeira. Para construir grande, primeiro o lugar: quatro peças de estrutura de estaca, duas pedras e uma corda de delimitação preparam o pátio do aparato — escolha chão firme e nivelado, fora da água e do mato, e ele fica fixo ali. Leve os troncos para dentro e empilhe; da pilha só sai o de cima. O pátio é só a base: sobre ele erguem-se, em sequência, a estrutura de elevação, a roldana e a cobertura — cada uma libera construção maior.',
   },
   tocha: {
     title: 'Tocha',
@@ -2270,6 +2304,14 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   folha_projeto: {
     title: 'Folha de projeto',
     body: 'Dois papéis colados com fibra fazem folha grande, de projeto. Nela se desenha o que é grande demais para receita simples — jangada com vela, arma melhor, e um dia o foguete. Desenhado o projeto, as partes entram na mesa ou no pátio do aparato, e o progresso sobe por partes até completar.',
+  },
+  fome_sede: {
+    title: 'Fome e sede',
+    body: 'O corpo cobra: fome e sede caem com o tempo e mais rápido no esforço e no calor do meio-dia. Coma pela mochila — fruta ajuda, carne e peixe assados sustentam; cru pode dar mal-estar, e queimado rende pouco e seca a boca. Beba da concha ou de fonte de água doce: água do mar molha a boca, mas a sede volta e pode enjoar. Barriga roncando e mira tremendo são aviso: coma e beba antes de enfraquecer. Desmaiar não mata nem apaga a mochila — acorda-se no abrigo, fraco, precisando comer e beber.',
+  },
+  aparato: {
+    title: 'Aparato evolutivo e experimento',
+    body: 'No pátio, o aparato cresce em sequência: primeiro a estrutura de elevação, depois a roldana com guincho, por fim a cobertura. Cada melhoria libera construção maior — jangada com vela, barco a motor e torre de vigia — e andares mais altos do experimento. No experimento, troncos reais da pilha ou do pátio são posicionados livres: centro, giro, andar e junta de cada um. Apoio espalhado, centro de massa sobre a base, amarra boa e tronco são seguram; apoio curto, junta fraca ou peso fora da base cedem, entortam ou desabam no teste, e o tronco guarda o dano. Cobertura protege o experimento da chuva.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',

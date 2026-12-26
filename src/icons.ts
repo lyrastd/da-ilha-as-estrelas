@@ -84,6 +84,8 @@ const PATHS: Record<string, string> = {
     '<ellipse cx="30" cy="34" rx="19" ry="13" fill="#7a5a44"/><circle cx="49" cy="30" r="9" fill="#8a6a50"/><ellipse cx="56" cy="33" rx="4" ry="5" fill="#c49a8a"/><path d="M44 22 L40 13 L50 17 Z" fill="#6e4c36"/><path d="M18 46 L17 57 M38 46 L39 57" stroke="#6e4c36" stroke-width="6"/><circle cx="51" cy="28" r="1.8" fill="#2e2018"/>',
   peixe:
     '<path d="M8 32 C20 16 40 14 52 32 C40 50 20 48 8 32 Z" fill="#5aa7c9"/><path d="M10 32 L2 20 L4 44 Z" fill="#3d84a8"/><path d="M30 20 C34 28 34 36 30 44" stroke="#8fc6de" stroke-width="3.4" fill="none"/><circle cx="44" cy="28" r="2.6" fill="#17384a"/>',
+  peixe_assado:
+    '<path d="M8 32 C20 16 40 14 52 32 C40 50 20 48 8 32 Z" fill="#b07a42"/><path d="M10 32 L2 20 L4 44 Z" fill="#8a5a30"/><path d="M24 24 l7 7 M34 21 l7 7 M25 40 l7 -6" stroke="#6e3d1e" stroke-width="3.2"/><circle cx="44" cy="28" r="2.6" fill="#2e1c10"/><path d="M30 12 C27 7 32 5 30 1 M42 13 C39 8 44 6 42 2" stroke="#c9c2b4" stroke-width="3" fill="none"/>',
   lagarto:
     '<path d="M8 48 C20 34 34 28 48 30 L58 24 L52 38 C40 46 24 52 12 56 Z" fill="#7fa34a"/><path d="M12 52 C6 58 2 60 0 62 L14 58" fill="#64863a"/><circle cx="50" cy="30" r="2.4" fill="#2e3d1a"/><path d="M24 42 L18 54 M40 40 L38 54" stroke="#64863a" stroke-width="5"/><path d="M20 38 q8 -5 16 -3" stroke="#d8c95e" stroke-width="3.4" fill="none"/>',
   cabra:
@@ -144,6 +146,8 @@ const PATHS: Record<string, string> = {
     '<path d="M6 48 L58 48 L52 58 L12 58 Z" fill="#8a6238"/><path d="M32 48 L32 10" stroke="#7a5230" stroke-width="4.4"/><path d="M34 12 L52 38 L34 38 Z" fill="#efe3c2"/><path d="M30 16 L16 38 L30 38 Z" fill="#ddcda6"/><path d="M6 62 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.2" fill="none"/>',
   barco_motor:
     '<path d="M4 42 L60 42 L52 56 L12 56 Z" fill="#7a5230"/><path d="M14 42 L14 30 L34 30 L34 42" fill="#b0824e"/><path d="M42 42 L42 24 L52 24 L52 42" fill="#8d8578"/><path d="M47 24 L47 14" stroke="#5d5348" stroke-width="5"/><circle cx="47" cy="10" r="5" fill="#c9c2b4" opacity=".8"/><path d="M4 62 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.2" fill="none"/>',
+  torre_vigia:
+    '<path d="M18 62 L26 24 M46 62 L38 24 M22 44 L42 44 M24 34 L40 34" stroke="#7a5230" stroke-width="5"/><path d="M14 24 L50 24 L46 14 L18 14 Z" fill="#a97c4c"/><path d="M12 14 L32 3 L52 14 Z" fill="#557f3a"/><path d="M28 62 L32 44 L36 62 M29 52 L35 52" stroke="#a97c4c" stroke-width="3.4" fill="none"/>',
   espada_longa:
     '<path d="M9 58 L23 44" stroke="#7a5230" stroke-width="8"/><path d="M18 49 L36 31" stroke="#b08c54" stroke-width="5"/><path d="M29 39 L60 3 L56 32 L40 45 Z" fill="#8d8578"/><path d="M39 37 L55 11" stroke="#a79c8c" stroke-width="2.6"/>',
 
@@ -170,6 +174,10 @@ const PATHS: Record<string, string> = {
     '<circle cx="32" cy="32" r="24" fill="none" stroke="#c9a86a" stroke-width="3.4"/><path d="M32 12 L37 32 L32 52 L27 32 Z" fill="#c9a86a"/><path d="M12 32 L32 27 L52 32 L32 37 Z" fill="#a98c5a"/>',
   seta:
     '<path d="M10 26 L38 26 L38 14 L58 32 L38 50 L38 38 L10 38 Z" fill="#8a6a3d"/>',
+  fome_sede:
+    '<circle cx="23" cy="39" r="14" fill="#c93b2e"/><path d="M23 26 C23 20 26 16 31 14" stroke="#7a5230" stroke-width="3.6" fill="none"/><path d="M45 8 C45 8 34 24 34 32 A11 10 0 0 0 56 32 C56 24 45 8 45 8 Z" fill="#5aa7c9"/>',
+  aparato:
+    '<path d="M12 58 L24 18 M52 58 L40 18 M18 40 L46 40 M21 29 L43 29" stroke="#7a5230" stroke-width="5"/><circle cx="32" cy="16" r="8" fill="none" stroke="#8d8578" stroke-width="4"/><path d="M32 24 L32 42" stroke="#c2a878" stroke-width="3.4"/><path d="M8 12 L32 4 L56 12" stroke="#557f3a" stroke-width="5" fill="none"/>',
   opcoes:
     '<path d="M32 7 L37 15 L47 11 L48 22 L58 25 L54 34 L60 42 L51 47 L50 58 L40 55 L34 63 L27 56 L17 59 L16 48 L6 45 L11 36 L5 28 L15 24 L16 13 L26 16 Z" fill="#d8e2ea"/><circle cx="32" cy="35" r="11" fill="#42566a"/><circle cx="32" cy="35" r="5" fill="#ffd97a"/>',
 };

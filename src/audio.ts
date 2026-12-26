@@ -1057,6 +1057,77 @@ class SoundEngine {
     }
   }
 
+  // --- Camada 6: corpo e fonte --------------------------------------
+  // Gerados por código, no evento real: mastigar ao comer, ronco
+  // quando a barriga aperta, respiração pesada na fraqueza.
+
+  eat(kind: 'fruta' | 'carne' | 'peixe' | 'queimada'): void {
+    const base = kind === 'fruta' ? 1500 : kind === 'queimada' ? 700 : 950;
+    for (let i = 0; i < 3; i++) {
+      const v = this.variant(`comer-${kind}`, 4);
+      this.noise('comer', {
+        dur: 0.13, freq: base * (0.85 + v * 0.12), sweepTo: base * 0.55,
+        type: kind === 'fruta' ? 'bandpass' : 'lowpass',
+        gain: kind === 'queimada' ? 0.16 : 0.13, delay: i * 0.21,
+      });
+    }
+    this.tone('comer', {
+      freq: 330, dur: 0.18, gain: 0.035, type: 'sine',
+      slideTo: 240, delay: 0.66,
+    });
+  }
+
+  stomach(): void {
+    const v = this.variant('barriga-ronco', 4);
+    this.tone('barriga-ronco', {
+      freq: 92 + v * 14, dur: 0.55, gain: 0.11, type: 'sine',
+      slideTo: 64 + v * 9,
+    });
+    this.noise('barriga-ronco', {
+      dur: 0.4, freq: 260 + v * 60, sweepTo: 150, type: 'lowpass',
+      gain: 0.05, delay: 0.08,
+    });
+  }
+
+  weakness(collapse = false): void {
+    const event = collapse ? 'desmaio' : 'fraqueza';
+    this.noise(event, {
+      dur: collapse ? 1.1 : 0.65, freq: 620, sweepTo: 240,
+      type: 'bandpass', gain: collapse ? 0.16 : 0.1,
+    });
+    this.tone(event, {
+      freq: collapse ? 196 : 262, dur: collapse ? 0.9 : 0.5,
+      gain: 0.06, type: 'triangle', slideTo: collapse ? 98 : 174,
+      delay: 0.12,
+    });
+  }
+
+  sickness(): void {
+    this.tone('mal-estar', {
+      freq: 220, dur: 0.5, gain: 0.07, type: 'sine', slideTo: 146,
+    });
+    this.noise('mal-estar', {
+      dur: 0.45, freq: 480, sweepTo: 220, type: 'lowpass', gain: 0.07,
+      delay: 0.1,
+    });
+  }
+
+  sourceWater(kind: 'beber' | 'encher', pos?: SoundPos): void {
+    if (kind === 'encher') {
+      this.noise('fonte-encher', {
+        dur: 0.55, freq: 1250, sweepTo: 720, gain: 0.15, pos, range: 24,
+      });
+    } else {
+      this.noise('fonte-beber', {
+        dur: 0.55, freq: 850, sweepTo: 1350, gain: 0.1, pos, range: 24,
+      });
+      this.tone('fonte-beber', {
+        freq: 392, dur: 0.28, gain: 0.04, type: 'sine', slideTo: 294,
+        delay: 0.3, pos, range: 24,
+      });
+    }
+  }
+
   found(kind: 'livro' | 'pagina', pos?: SoundPos): void {
     const event = kind === 'livro' ? 'livro-encontrado' : 'pagina-encontrada';
     this.noise(event, {
@@ -1133,6 +1204,82 @@ class SoundEngine {
     this.tone('patio-armar', {
       freq: 392, dur: 0.25, gain: 0.07, type: 'triangle', delay: 0.12,
       pos, range: 30,
+    });
+  }
+
+
+  /** Melhoria do aparato erguida: madeira, amarra e assentamento. */
+  apparatusUpgrade(
+    kind: 'elevacao' | 'roldana' | 'cobertura',
+    pos?: SoundPos,
+  ): void {
+    const event = kind === 'roldana' ? 'aparato-roldana'
+      : kind === 'cobertura' ? 'aparato-cobertura' : 'aparato-melhorar';
+    this.noise(event, {
+      dur: 0.55, freq: kind === 'cobertura' ? 1500 : 520,
+      sweepTo: kind === 'cobertura' ? 700 : 240,
+      type: kind === 'cobertura' ? 'bandpass' : 'lowpass',
+      gain: 0.28, pos, range: 34,
+    });
+    this.tone(event, {
+      freq: kind === 'roldana' ? 880 : 330,
+      slideTo: kind === 'roldana' ? 1240 : 392,
+      dur: 0.32, gain: 0.08, type: 'triangle', delay: 0.16,
+      pos, range: 34,
+    });
+    if (kind === 'roldana') {
+      this.noise(event, {
+        dur: 0.34, freq: 2600, sweepTo: 3400, type: 'bandpass',
+        gain: 0.07, delay: 0.28, pos, range: 34,
+      });
+    }
+  }
+
+  /** Tronco encaixado/ajustado no experimento. */
+  experimentFit(pos?: SoundPos): void {
+    this.noise('experimento-encaixar', {
+      dur: 0.24, freq: 430, sweepTo: 190, type: 'lowpass',
+      gain: 0.24, pos, range: 30,
+    });
+    this.tone('experimento-encaixar', {
+      freq: 196, dur: 0.16, gain: 0.08, type: 'triangle',
+      delay: 0.04, pos, range: 30,
+    });
+  }
+
+  /** Teste físico do experimento: ranger e consequência real. */
+  experimentTest(
+    outcome: 'firme' | 'cedendo' | 'entortado' | 'desabado',
+    pos?: SoundPos,
+  ): void {
+    this.noise('experimento-testar', {
+      dur: 0.5, freq: 760, sweepTo: 420, type: 'bandpass',
+      gain: 0.13, pos, range: 34,
+    });
+    const event = outcome === 'firme' ? 'experimento-firme'
+      : outcome === 'cedendo' ? 'experimento-ceder'
+        : outcome === 'entortado' ? 'experimento-entortar'
+          : 'experimento-desabar';
+    if (outcome === 'firme') {
+      this.tone(event, {
+        freq: 392, slideTo: 523, dur: 0.34, gain: 0.09,
+        type: 'triangle', delay: 0.28, pos, range: 34,
+      });
+      return;
+    }
+    this.noise(event, {
+      dur: outcome === 'desabado' ? 1.05 : 0.62,
+      freq: outcome === 'desabado' ? 300 : 620,
+      sweepTo: outcome === 'desabado' ? 90 : 260,
+      type: 'lowpass',
+      gain: outcome === 'desabado' ? 0.42 : 0.26,
+      delay: 0.24, pos, range: 40,
+    });
+    this.tone(event, {
+      freq: outcome === 'desabado' ? 82 : 147,
+      slideTo: outcome === 'desabado' ? 49 : 98,
+      dur: outcome === 'desabado' ? 0.8 : 0.45,
+      gain: 0.14, type: 'triangle', delay: 0.3, pos, range: 40,
     });
   }
 

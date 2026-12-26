@@ -64,6 +64,13 @@ export const SOUND_EVENTS = [
   // v14: travessia entre ilhas, vila e porto
   'travessia-mar-aberto', 'ilha-avistada', 'porto-atracar',
   'vila-sino', 'vila-porta',
+  // Camada 6: corpo (comer, barriga, fraqueza) e fonte de água
+  'comer', 'barriga-ronco', 'fraqueza', 'desmaio', 'mal-estar',
+  'fonte-beber', 'fonte-encher',
+  // Camada 6: aparato evolutivo e experimento físico
+  'aparato-melhorar', 'aparato-roldana', 'aparato-cobertura',
+  'experimento-encaixar', 'experimento-testar', 'experimento-firme',
+  'experimento-ceder', 'experimento-entortar', 'experimento-desabar',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

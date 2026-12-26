@@ -1,4 +1,4 @@
-# Da Ilha às Estrelas — Camada 5
+# Da Ilha às Estrelas — Camada 6
 
 Ilha procedural determinística (seed fixa) em primeira pessoa, com oceano,
 céu com dia e noite pela hora do jogo, vegetação instanciada, nado, coleta de recursos e —
@@ -12,8 +12,9 @@ do mato e peixe), carcaça coletável por partes, fogueira como sistema
 galho ou no tripé sobre a fogueira e a escavação de verdade: cavar onde
 mirar (fundo ou parede), camadas do subsolo reveladas conforme cava,
 pá para solo e picareta para pedra, desenterrar itens soterrados,
-abrir fosso-armadilha que prende bicho pequeno e aterrar de volta. Fome/sede, aparato de construções grandes, barco navegável e
-espaço entram nas próximas camadas, uma de cada vez, após validação.
+abrir fosso-armadilha que prende bicho pequeno e aterrar de volta. Na Camada 6 entram fome/sede e o aparato evolutivo com
+experimento de encaixes livres; espaço entra nas próximas
+camadas, uma de cada vez, após validação.
 
 Na v4 da Camada 4, a ilha ganhou formato assimétrico (enseadas e
 pontas, raio da costa de ~62 a ~90 m), relevo mais suave com platôs
@@ -1424,3 +1425,62 @@ leituras (larga/baixa ou alta/estreita); cinco galhos de
 alturas e inclinações variadas ligando tronco à copa;
 impostor de longe redesenhado igual. Índices, colisores, toco,
 corte/renascimento e save por índice intactos.
+
+Na Camada 6 · v1, fome, sede e aparato evolutivo. Fome e sede
+caem com o tempo e com o esforço real (velocidade, tronco
+segurado/arrastado, nado e barco), e a sede também com o calor
+do meio-dia. Ritmo declarado: parado, fome cheia esvazia em
+~36 min e sede cheia em ~24 min; esforço máximo acelera a fome
+em até ~1,85× e a sede em até ~2× antes do calor. Come-se pela
+mochila: fruta +14 de fome, fruta dourada +22, carne assada
++42, peixe assado +34; carne crua rende +24 mas tem 42% de
+mal-estar por 150 s, peixe cru +20 com 28% por 120 s e carne
+queimada só +12, seca a boca (−6 de sede) e tem 18% de
+mal-estar. Peixe agora assa no espeto e no tripé e vira peixe
+assado, com cor própria. Bebe-se da concha ou de fonte: concha
+de água doce +34 de sede, fonte/poço +46, chuva enche a concha
+com água doce e o poço da praça da vila é fonte permanente;
+água do mar é salgada, só +9 e com 22% de mal-estar. HUD
+discreto sob o relógio mostra Fome, Sede e Corpo (este só
+quando a saúde cai ou há mal-estar). Avisos em 35% e 16%,
+barriga roncando com fome baixa, fraqueza gradual reduzindo a
+velocidade até ~0,58× e tremendo a mira até ~0,012 rad; saúde
+só cai com necessidade zerada ou doença e recupera comendo e
+bebendo. No limite há desmaio, não morte seca: acorda no abrigo
+mais próximo, na praça da vila ou no spawn, com fome/sede
+mínimas e o inventário intacto; em barco/água o desmaio espera
+sair do mar. Save guarda fome, sede, saúde, mal-estar e quantas
+conchas são de água doce, viajando com o jogador entre ilhas.
+Sons novos gerados por código, no evento real: comer por tipo,
+barriga, fraqueza, desmaio, mal-estar, beber/encher na fonte e
+na chuva. Livro ganha as páginas de fome/sede e do aparato.
+
+O pátio do aparato cresce em sequência, na aba Construir perto
+do pátio: estrutura de elevação (8 estruturas + 2 cordas + 2
+pedras) libera a jangada com vela e o 2º andar do experimento;
+roldana e guincho (6 madeiras + 1 corda grossa + 2 pedras)
+liberam o barco a motor e o 3º andar; cobertura (6 tábuas + 6
+estruturas + 2 cordas) libera a torre de vigia de projeto
+(12 estruturas + 4 tábuas/madeiras + 3 cordas grossas + 2
+pedras, colocável com escada e plataforma) e protege o
+experimento da chuva. Visual 3D acompanha cada melhoria, com
+postes nos cantos, pórticos/contraventamento, roda, corda,
+gancho, guincho e telhado de duas águas, sem bloquear a pilha.
+
+Experimento de encaixes livres: troncos reais da pilha, do chão
+do pátio ou da mão entram no experimento (até 12) e são
+posicionados numa grade 7×7, com giro de 45°, andar e junta
+escolhida — só apoiado, amarra de fibra, corda, corda grossa
+(material consumido e devolvido ao desmontar) ou encaixe
+entalhado com ferramenta de corte. O painel mostra o cálculo
+ao vivo e o teste aplica a consequência: apoio espalhado,
+centro de massa sobre a base, qualidade das juntas, carga por
+tronco e integridade do tronco decidem firme (≥72%), cedendo
+(≥54%), entortado (≥36%) ou desabado. Ceder/entortar inclina e
+desloca as peças; desabar derruba os andares de cima, perde a
+amarra das peças caídas e o dano fica na integridade de cada
+tronco. Chuva sem cobertura tira até 8 pontos de integridade.
+Melhorias, experimento, status, integridade e dano persistem no
+save da ilha; pátio antigo migra sem melhoria e sem experimento.
+Sons novos gerados por código: erguer melhoria, roldana,
+cobertura, encaixar, testar, firme, ceder, entortar e desabar.
