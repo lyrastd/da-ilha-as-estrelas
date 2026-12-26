@@ -80,10 +80,11 @@ import {
   type Campfire, type CampfireKind,
 } from './campfire';
 import {
-  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ISLAND_PROFILES, ISLAND_SAVE_KEYS,
-  LEGACY_SAVE_KEYS, SHARED_SAVE_KEY, VILLAGE_PORT, arrivalPoint,
-  crossingDestination, globalPosition, insideVillageBuiltArea,
-  mergeSave, partitionSave, type IslandId,
+  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, CROSSING_ROUTE_HALF_WIDTH,
+  ISLAND_PROFILES, ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
+  VILLAGE_PORT, arrivalPoint, crossingDestination, globalPosition,
+  insideVillageBuiltArea, mergeSave, partitionSave, seaCurrentAt,
+  type IslandId,
 } from './world';
 
 /**
@@ -325,17 +326,20 @@ interface SaveData {
   completedSelections?: Record<string, ConstructionSelection>;
   craftMode?: 'inventar' | 'alvo';
   craftTarget?: string | null;
-  /** Travessia em curso (v14): barco e carga que viajam. */
+  /** Travessia em curso (v14/v15): barco ou nado, e o que viaja. */
   voyage?: VoyageState | null;
 }
 
-/** Barco/carga em travessia entre ilhas (save do jogador). */
+/** Travessia entre ilhas (save do jogador): embarcado ou a nado. */
 export interface VoyageState {
   destination: IslandId;
   x: number;
   z: number;
   rot: number;
-  boat: PlacedStructure;
+  /** Barco que viaja; null quando a travessia é a nado (v15). */
+  boat: PlacedStructure | null;
+  /** Travessia a nado: chega nadando, sem barco nascendo. */
+  swimming?: boolean;
   cargoLog: PhysicalLog | null;
   heldLog: PhysicalLog | null;
 }
@@ -717,11 +721,16 @@ export class ResourceSystem {
   /** Travessia v14: fade de mar aberto antes de trocar a ilha. */
   private crossing: { destination: IslandId; t: number } | null = null;
   private voyage: VoyageState | null = null;
-  /** Chegada de travessia: main posiciona o jogador embarcado. */
-  arrival: { x: number; z: number; rot: number; island: IslandId } | null = null;
+  /** Chegada de travessia: main posiciona o jogador (barco ou nado). */
+  arrival: {
+    x: number; z: number; rot: number; island: IslandId; swimming?: boolean;
+  } | null = null;
   private dockedAtPort = false;
   private openSeaSoundT = 0;
   private currentWarnT = 0;
+  /** Aviso da corrente nadando (v15), sem repetir a cada quadro. */
+  private swimCurrentWarnT = 0;
+  private swimRouteWarned = false;
   private mapDrawT = 0;
   private rowSoundT = 0;
   private hullSoundT = 0;
@@ -2931,28 +2940,34 @@ export class ResourceSystem {
       this.craftMode = data.craftMode === 'alvo' ? 'alvo' : 'inventar';
       this.craftTarget = typeof data.craftTarget === 'string'
         ? data.craftTarget : null;
-      // Chegada de travessia (v14): barco, carga e tronco segurado
-      // nascem na ilha de destino, jogador já embarcado rumo a ela.
+      // Chegada de travessia (v14/v15): embarcado, barco, carga e
+      // tronco segurado nascem na ilha de destino com o jogador já
+      // a bordo; a nado, só o jogador (e o tronco segurado) chega,
+      // nadando rumo à costa.
       if (data.voyage && data.voyage.destination === ACTIVE_ISLAND
-        && data.voyage.boat && BOAT_KINDS.includes(data.voyage.boat.kind)) {
+        && ((data.voyage.boat && BOAT_KINDS.includes(data.voyage.boat.kind))
+          || data.voyage.swimming === true)) {
         const voyage = data.voyage;
-        const boat: PlacedStructure = {
-          ...voyage.boat,
-          x: voyage.x,
-          y: -0.04,
-          z: voyage.z,
-          rot: voyage.rot,
-          boat: {
-            speed: Math.min(2.2, Math.abs(voyage.boat.boat?.speed ?? 0)),
-            grounded: false,
-            cargoLogId: voyage.cargoLog?.id ?? null,
-            fuel: voyage.boat.boat?.fuel,
-          },
-        };
-        this.placed.push(boat);
-        this.boatAboard = boat;
+        if (voyage.boat && BOAT_KINDS.includes(voyage.boat.kind)) {
+          const boat: PlacedStructure = {
+            ...voyage.boat,
+            x: voyage.x,
+            y: -0.04,
+            z: voyage.z,
+            rot: voyage.rot,
+            boat: {
+              speed: Math.min(2.2, Math.abs(voyage.boat.boat?.speed ?? 0)),
+              grounded: false,
+              cargoLogId: voyage.cargoLog?.id ?? null,
+              fuel: voyage.boat.boat?.fuel,
+            },
+          };
+          this.placed.push(boat);
+          this.boatAboard = boat;
+        }
         this.arrival = {
           x: voyage.x, z: voyage.z, rot: voyage.rot, island: ACTIVE_ISLAND,
+          swimming: voyage.swimming === true && !this.boatAboard,
         };
         const addLog = (log: PhysicalLog | null): void => {
           if (!log || typeof log.id !== 'string') return;
@@ -5637,6 +5652,24 @@ export class ResourceSystem {
     };
   }
 
+  /**
+   * Bancada da travessia a nado (v15): nadador a 12 m do meio do
+   * caminho, rumo à outra ilha — segurar W cruza contra a
+   * corrente e troca a ilha, sem barco.
+   */
+  benchSwimVoyage(): Record<string, unknown> {
+    const toVillage = ACTIVE_ISLAND === 'origem';
+    this.boatAboard = null;
+    this.onBoatMode?.(false);
+    this.inventory.pedra = Math.max(this.inventory.pedra, 7);
+    this.save();
+    return {
+      island: ACTIVE_ISLAND, x: 0, z: toVillage ? -238 : 238,
+      rot: toVillage ? Math.PI : 0, pedra: this.inventory.pedra,
+      swimming: true,
+    };
+  }
+
   benchLote(): Record<string, unknown> {
     const mk = (kind: ToolKind, parts: CraftedItem['parts']): CraftedItem => {
       const tool: CraftedItem = {
@@ -6444,27 +6477,36 @@ export class ResourceSystem {
   }
 
   /**
-   * Travessia entre ilhas (v14): cruzou o meio do caminho
-   * embarcado, a ilha atual sai de cena — fade de mar aberto,
-   * salva jogador × ilha separados, o barco (com carga e tronco
-   * segurado) viaja no save do jogador e a página recarrega só
-   * com a ilha de destino. Nunca duas ilhas carregadas.
+   * Travessia entre ilhas (v14 embarcado, v15 também a nado):
+   * cruzou o meio do caminho, a ilha atual sai de cena — fade de
+   * mar aberto, salva jogador × ilha separados, o barco (com
+   * carga e tronco segurado) ou só o nadador viaja no save do
+   * jogador e a página recarrega só com a ilha de destino.
+   * Nunca duas ilhas carregadas.
    */
-  private startCrossing(destination: IslandId, boat: PlacedStructure): void {
-    if (this.crossing || !boat.boat) return;
+  private startCrossing(
+    destination: IslandId,
+    boat: PlacedStructure | null,
+    swimmerPos?: THREE.Vector3,
+  ): void {
+    if (this.crossing || (boat && !boat.boat)) return;
     this.crossing = { destination, t: 0 };
-    sounds.openSea(boat);
-    this.showTextPopup('Mar aberto — a ilha ficou para trás', boat.kind);
+    sounds.openSea(boat ?? swimmerPos);
+    this.showTextPopup(
+      'Mar aberto — a ilha ficou para trás', boat?.kind,
+    );
     const fade = document.getElementById('voyage-fade');
     if (fade) fade.classList.add('on');
     window.setTimeout(() => {
-      const arrival = arrivalPoint(destination, boat.x);
-      const cargoLog = boat.boat?.cargoLogId
+      const arrival = arrivalPoint(
+        destination, boat?.x ?? swimmerPos?.x ?? 0,
+      );
+      const cargoLog = boat?.boat?.cargoLogId
         ? this.logs.find((l) => l.id === boat.boat!.cargoLogId) ?? null
         : null;
       const heldLog = this.heldLog();
       // Barco e troncos que viajam saem da ilha de partida.
-      this.placed = this.placed.filter((pl) => pl !== boat);
+      if (boat) this.placed = this.placed.filter((pl) => pl !== boat);
       const traveling = new Set(
         [cargoLog?.id, heldLog?.id].filter(Boolean) as string[],
       );
@@ -6475,7 +6517,8 @@ export class ResourceSystem {
         x: arrival.x,
         z: arrival.z,
         rot: arrival.rot,
-        boat: { ...boat, boat: { ...boat.boat! } },
+        boat: boat ? { ...boat, boat: { ...boat.boat! } } : null,
+        swimming: !boat,
         cargoLog: cargoLog ? { ...cargoLog, state: 'barco' } : null,
         heldLog: heldLog ? { ...heldLog } : null,
       };
@@ -6488,6 +6531,57 @@ export class ResourceSystem {
       }
       window.location.reload();
     }, 1400);
+  }
+
+  /**
+   * Travessia a nado (v15): nadando no canal entre as ilhas, cruzar
+   * o meio do caminho troca a ilha igual ao barco — a corrente
+   * contrária e o cansaço dificultam, sem travar. Fora do canal,
+   * o aviso diz para onde fica a outra ilha enquanto a corrente
+   * empurra de volta (sem prender: sempre dá para contornar).
+   */
+  private updateSwimCrossing(dt: number, playerPos: THREE.Vector3): void {
+    if (this.boatAboard || this.crossing) return;
+    const ground = this.groundHeightAt(playerPos.x, playerPos.z);
+    const swimming = ground < -CONFIG.player.swimDepth
+      && playerPos.y <= CONFIG.player.swimEyeHeight + 0.3;
+    if (!swimming) {
+      this.swimRouteWarned = false;
+      return;
+    }
+    const destination = crossingDestination(
+      ACTIVE_ISLAND, playerPos.x, playerPos.z,
+    );
+    if (destination
+      && Math.abs(playerPos.x) <= CROSSING_ROUTE_HALF_WIDTH) {
+      this.startCrossing(destination, null, playerPos);
+      return;
+    }
+    const dist = Math.hypot(playerPos.x, playerPos.z);
+    if (dist < 150) return;
+    const current = seaCurrentAt(ACTIVE_ISLAND, playerPos.x, playerPos.z);
+    this.swimCurrentWarnT -= dt;
+    if (current.route >= 0.5) {
+      // No canal: avisa uma vez que a corrente é contrária e cansa,
+      // mas a travessia a nado é possível.
+      if (!this.swimRouteWarned) {
+        this.swimRouteWarned = true;
+        sounds.openSea(playerPos);
+        this.showTextPopup(
+          ACTIVE_ISLAND === 'origem'
+            ? 'Corrente contrária — nadando cansa, mas a vila fica ao norte'
+            : 'Corrente contrária — nadando cansa, mas a origem fica ao sul',
+        );
+      }
+    } else if (this.swimCurrentWarnT <= 0) {
+      this.swimCurrentWarnT = 6;
+      sounds.openSea(playerPos);
+      this.showTextPopup(
+        ACTIVE_ISLAND === 'origem'
+          ? 'A corrente empurra de volta — a outra ilha fica ao norte'
+          : 'A corrente empurra de volta — a ilha de origem fica ao sul',
+      );
+    }
   }
 
   /** Mapa HUD provisório de testes (v14): duas ilhas + jogador. */
@@ -6670,7 +6764,7 @@ export class ResourceSystem {
     pl.z += fz * boat.speed * dt;
     // Travessia (v14): cruzar o meio do caminho troca a ilha.
     const destination = crossingDestination(ACTIVE_ISLAND, pl.x, pl.z);
-    if (destination && Math.abs(pl.x) <= 75) {
+    if (destination && Math.abs(pl.x) <= CROSSING_ROUTE_HALF_WIDTH) {
       this.startCrossing(destination, pl);
     }
     // Fora da rota, a corrente do mar aberto segura o barco:
@@ -8952,6 +9046,7 @@ export class ResourceSystem {
     this.updatePortableFire(dt, playerPos);
     this.updateFishing(dt, playerPos);
     this.updateBoat(dt, playerPos);
+    this.updateSwimCrossing(dt, playerPos);
     this.updatePresses(dt);
     // Lampião/barco mirados (recolher/embarcar).
     this.aimedLamp = null;

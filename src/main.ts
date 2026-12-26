@@ -154,14 +154,24 @@ const player = new Player(
 
 resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
 resources.boatInput = () => player.inputState();
-// Chegada de travessia (v14): corpo já embarcado, olhando para a
-// ilha de destino (vila/porto ao norte, origem ao sul).
+// Chegada de travessia (v14 embarcado, v15 também a nado):
+// olhando para a ilha de destino (vila/porto ao norte, origem ao
+// sul); a nado nasce na superfície, já no modo de nadar.
 if (resources.arrival && resources.isAboardBoat) {
   player.boatMode = true;
   player.placeForBench(
     resources.arrival.x - Math.sin(resources.arrival.rot) * 0.55,
     1.24,
     resources.arrival.z - Math.cos(resources.arrival.rot) * 0.55,
+    resources.arrival.rot - Math.PI,
+    -0.04,
+  );
+} else if (resources.arrival?.swimming) {
+  player.boatMode = false;
+  player.placeForBench(
+    resources.arrival.x,
+    CONFIG.player.swimEyeHeight,
+    resources.arrival.z,
     resources.arrival.rot - Math.PI,
     -0.04,
   );
@@ -658,6 +668,7 @@ function animate(): void {
     position: player.position.toArray(),
     submersion: player.submersion,
     swimming: player.swimming,
+    swimFatigue: player.swimFatigue,
   },
   resolutionScale: currentResolutionScale(),
   shadowDistance: effectiveGraphics.shadowDistance,
@@ -679,6 +690,18 @@ function animate(): void {
   player.placeForBench(
     info.x - Math.sin(info.rot) * 0.55, 1.24,
     info.z - Math.cos(info.rot) * 0.55, info.rot - Math.PI, -0.04,
+  );
+  return info;
+};
+(window as unknown as {
+  __ilhaNadoTravessia?: () => unknown;
+}).__ilhaNadoTravessia = () => {
+  const info = resources.benchSwimVoyage() as {
+    x: number; z: number; rot: number;
+  };
+  player.boatMode = false;
+  player.placeForBench(
+    info.x, CONFIG.player.swimEyeHeight, info.z, info.rot - Math.PI, -0.04,
   );
   return info;
 };

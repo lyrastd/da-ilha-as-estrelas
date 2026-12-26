@@ -3,6 +3,7 @@ import { CONFIG } from './config';
 import { clamp, lerp, smoothstep } from './noise';
 import { colliderRadiusAt, groundHeight, type CircleCollider } from './island';
 import { cachedGrid } from './spatial';
+import { ACTIVE_ISLAND, SEA_LIMIT_RADIUS, seaCurrentAt } from './world';
 
 /** Raio do corpo do jogador para colisão com troncos/pedras grandes. */
 const PLAYER_RADIUS = 0.35;
@@ -18,8 +19,11 @@ const PLAYER_RADIUS = 0.35;
  * Água (nível do mar = y 0): vadear no raso desacelerando; em água funda,
  * nado na superfície com balanço de onda, Espaço sobe e Ctrl/C mergulha
  * (olhar para baixo e avançar também desce); no celular os botões viram
- * SUBIR/MERGULHAR enquanto nada. Sem oxigênio/stamina nesta camada.
- * Mar aberto tem corrente suave empurrando de volta.
+ * SUBIR/MERGULHAR enquanto nada. Sem oxigênio nesta camada.
+ * Mar aberto (v15): corrente por rota (world.ts) — no canal entre
+ * as ilhas é contrária moderada e nadar cruza cansando; fora da
+ * rota empurra de volta sem nunca igualar o nado, sem ponto onde
+ * o jogador fica preso sem se mover.
  */
 export class Player {
   readonly position = new THREE.Vector3();
@@ -42,6 +46,12 @@ export class Player {
   private bobPhase = 0;
   /** 0 = câmera fora d'água, 1 = submersa (suavizado, para névoa/cor). */
   submersion = 0;
+  /**
+   * Cansaço de nadar em mar aberto (v15): 0 descansado, 1 no teto.
+   * Sobe nadando longe da costa, desce descansando/perto da terra;
+   * no teto o nado perde 22% — ainda vence a corrente do canal.
+   */
+  swimFatigue = 0;
   /** Embarcado (v12): o barco move o corpo; aqui só o olhar. */
   boatMode = false;
   /** Entrada atual para quem rema (teclado + joystick). */
@@ -385,7 +395,10 @@ export class Player {
     let speed: number;
     if (this.mode === 'swim') {
       // Correr vira nado rápido; no celular, joystick no talo também.
-      speed = running || joyLen > 0.95 ? cfg.swimFastSpeed : cfg.swimSpeed;
+      // Cansaço de mar aberto tira até 22%, nunca a ponto de a
+      // corrente anular o nado (2,6 × 0,78 ≈ 2,0 > teto de 1,7).
+      speed = (running || joyLen > 0.95 ? cfg.swimFastSpeed : cfg.swimSpeed)
+        * (1 - 0.22 * this.swimFatigue);
     } else if (depth > 0) {
       // Vadear: a água segura o corpo, mais fundo = mais lento.
       const wadeFactor = lerp(1, 0.45, clamp(depth / cfg.swimDepth, 0, 1));
@@ -427,17 +440,34 @@ export class Player {
       this.position.z += moveZ * factor;
     }
 
-    // Corrente do mar aberto: empurra de volta suavemente, sem parede seca.
+    // Corrente do mar aberto por rota (v15, world.ts): no canal
+    // entre as ilhas é contrária moderada e nadar cruza; fora da
+    // rota empurra de volta com teto abaixo do nado cansado. A
+    // antiga corrente radial chegava a 3,2 m/s contra 2,6 de nado
+    // e prendia o jogador no ponto de equilíbrio, antes do meio
+    // do caminho — esse ponto não existe mais.
     const distFromCenter = Math.hypot(this.position.x, this.position.z);
-    if (distFromCenter > cfg.seaCurrentRadius) {
-      const push = Math.min((distFromCenter - cfg.seaCurrentRadius) * 0.45, 3.2);
-      this.position.x -= (this.position.x / distFromCenter) * push * dt;
-      this.position.z -= (this.position.z / distFromCenter) * push * dt;
-      if (distFromCenter > cfg.seaLimitRadius) {
-        const s = cfg.seaLimitRadius / distFromCenter;
+    if (this.mode === 'swim' || depth > 0.3) {
+      const current = seaCurrentAt(
+        ACTIVE_ISLAND, this.position.x, this.position.z,
+      );
+      this.position.x += current.x * dt;
+      this.position.z += current.z * dt;
+      // Limite do mar fora da rota, o mesmo do barco: desliza ao
+      // redor dele (o tangencial continua), nunca parede seca.
+      const distNow = Math.hypot(this.position.x, this.position.z);
+      if (distNow > SEA_LIMIT_RADIUS && current.route < 0.5) {
+        const s = SEA_LIMIT_RADIUS / distNow;
         this.position.x *= s;
         this.position.z *= s;
       }
+    }
+    // Cansaço: sobe nadando em mar aberto, desce descansando,
+    // perto da costa ou em terra.
+    if (this.mode === 'swim' && distFromCenter > 115 && inputLen > 0.1) {
+      this.swimFatigue = clamp(this.swimFatigue + dt / 75, 0, 1);
+    } else {
+      this.swimFatigue = clamp(this.swimFatigue - dt / 18, 0, 1);
     }
 
     this.resolveCollisions();

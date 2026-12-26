@@ -45,10 +45,13 @@ export const CONFIG = {
     swimFastSpeed: 4.3,
     /** Velocidade vertical ao subir/mergulhar. */
     diveSpeed: 2.4,
-    /** Raio onde a corrente do mar aberto começa a empurrar de volta. */
-    seaCurrentRadius: 135,
-    /** Limite absoluto no mar (a corrente impede chegar seco aqui). */
-    seaLimitRadius: 161,
+    /**
+     * Corrente do mar aberto vive em world.ts (seaCurrentAt, v15):
+     * no canal entre as ilhas é contrária moderada e nadar cruza;
+     * fora da rota empurra de volta sem nunca igualar o nado.
+     * Limite absoluto fora da rota, o mesmo do barco.
+     */
+    seaLimitRadius: 305,
     /** Nasce na praia sul, olhando para o centro da ilha (-Z). */
     spawn: { ...ACTIVE_PROFILE.spawn },
   },

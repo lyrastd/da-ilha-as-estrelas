@@ -54,6 +54,67 @@ export const LEGACY_SAVE_KEYS = [
 export const ISLAND_SEPARATION = 500;
 /** Meio do caminho: cruzar navegando troca a ilha carregada. */
 export const CROSSING_Z = ISLAND_SEPARATION / 2;
+/** Meia-largura do canal entre as ilhas onde a travessia vale. */
+export const CROSSING_ROUTE_HALF_WIDTH = 75;
+/**
+ * Teto da corrente do mar aberto (m/s). Fica abaixo do nado
+ * normal já cansado (2,6 × 0,78 ≈ 2,0 m/s): a corrente dificulta,
+ * mas nunca iguala o nado — sem ponto de equilíbrio onde o
+ * jogador fica preso sem se mover (defeito da v14).
+ */
+export const SEA_CURRENT_MAX_SPEED = 1.7;
+/** Corrente contrária no canal entre as ilhas (m/s). */
+export const SEA_ROUTE_CURRENT_SPEED = 0.85;
+/** Raio onde o mar aberto acaba fora da rota (como o barco). */
+export const SEA_LIMIT_RADIUS = 305;
+
+function smoothstepWorld(edge0: number, edge1: number, value: number): number {
+  const t = Math.max(0, Math.min(1, (value - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Corrente do mar aberto em (x,z) da ilha carregada (v15).
+ *
+ * No canal entre as ilhas ela é contrária moderada até o meio do
+ * caminho — nadar cruza, só demora mais e cansa; passado o meio,
+ * a mesma corrente passa a empurrar para a ilha de destino.
+ * Fora do canal, empurra de volta para a ilha, com teto abaixo
+ * do nado cansado: sempre dá para avançar, voltar ou contornar,
+ * nunca existe o ponto em que corrente e nado se anulam.
+ * `route` (0–1) diz quanto o ponto está no canal da travessia.
+ */
+export function seaCurrentAt(
+  id: IslandId, x: number, z: number,
+): { x: number; z: number; route: number } {
+  // Rumo da outra ilha no eixo Z local: origem → norte (−Z),
+  // vila → sul (+Z). `along` cresce rumo à outra ilha.
+  const travel = id === 'origem' ? -1 : 1;
+  const along = travel * z;
+  const lateral = 1 - smoothstepWorld(55, 95, Math.abs(x));
+  const ahead = smoothstepWorld(0, 70, along);
+  const route = lateral * ahead;
+  // Canal: contrária mar adentro, com um empurrãozinho lateral
+  // para o meio do canal — quem deriva para a borda volta.
+  const offshore = smoothstepWorld(95, 165, along);
+  const routeVec = {
+    x: -Math.sign(x) * 0.18 * offshore * lateral,
+    z: -travel * SEA_ROUTE_CURRENT_SPEED * offshore,
+  };
+  // Fora da rota: de volta para a ilha, crescendo com a distância
+  // e parando no teto abaixo do nado cansado.
+  const dist = Math.hypot(x, z);
+  let backVec = { x: 0, z: 0 };
+  if (dist > 135) {
+    const push = Math.min(SEA_CURRENT_MAX_SPEED, (dist - 135) * 0.035);
+    backVec = { x: -(x / dist) * push, z: -(z / dist) * push };
+  }
+  return {
+    x: routeVec.x * route + backVec.x * (1 - route),
+    z: routeVec.z * route + backVec.z * (1 - route),
+    route,
+  };
+}
 
 const ORIGIN_COAST: CoastControl[] = [
   { angle: -180, radius: 62, sandiness: 0.75 },
@@ -178,11 +239,11 @@ export function globalPosition(
 }
 
 /**
- * Travessia: navegando embarcado, cruzar o meio do caminho entre
- * as ilhas troca a ilha carregada. Da origem é para o norte
+ * Travessia: embarcado ou a nado (v15), cruzar o meio do caminho
+ * entre as ilhas troca a ilha carregada. Da origem é para o norte
  * (z local ≤ −250); da vila, de volta para o sul (z local ≥ +250).
  * Fora do rumo da outra ilha não há travessia — o mar aberto tem
- * corrente de volta, como sempre teve.
+ * corrente de volta, sem travar quem nada (seaCurrentAt).
  */
 export function crossingDestination(
   id: IslandId, x: number, z: number,

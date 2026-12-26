@@ -1363,3 +1363,26 @@ rota entre elas, o porto e a posição do jogador. Sons novos
 amarrados ao evento real: mar aberto ao cruzar, terra à vista
 na chegada, atracação no píer, sino ao ler a placa do porto e
 porta ao interagir com casa da vila.
+
+Na Camada 5 · v15, travessia a nado (correção do Thiago: indo a
+nado até a segunda ilha, chegava um ponto limite em que não se
+movia mais). A causa era a corrente radial antiga do mar aberto,
+que chegava a 3,2 m/s contra 2,6 m/s de nado e prendia o jogador
+no ponto de equilíbrio (~141 m do centro), antes do meio do
+caminho (250 m), com teto duro em 161 m. A corrente virou campo
+por rota (seaCurrentAt em src/world.ts): no canal entre as ilhas
+é contrária moderada (até 0,85 m/s) até o meio do caminho e
+depois empurra para a ilha de destino; fora do canal empurra de
+volta para a ilha com teto de 1,7 m/s, abaixo do nado já cansado
+(~2,0 m/s) — em nenhum ponto a corrente iguala o nado, então não
+existe ponto onde o jogador fica preso sem se mover. Nadar em mar
+aberto cansa (até −22% de velocidade, descansando perto da costa
+ou parado) e cruzar o meio do caminho nadando troca a ilha igual
+ao barco: fade de mar aberto, inventário/caderno/tronco segurado
+viajam, chegada nadando rumo à costa, sem barco nascendo. Fora do
+canal, aviso diz para onde fica a outra ilha e o limite do mar
+(305 m, o mesmo do barco) desliza ao redor em vez de parede seca.
+Simulação ida e volta nos testes: costa → meio do caminho em
+~105 s nadando normal contra a corrente e com cansaço no teto,
+avanço líquido mínimo de ~1,18 m/s; chegada à outra costa em
+~50 s com a corrente a favor depois do meio.
