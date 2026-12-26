@@ -64,19 +64,19 @@ export interface SpeciesSpec {
 
 export const SPECIES: Record<Species, SpeciesSpec> = {
   caranguejo: {
-    label: 'Caranguejo', plural: 'Caranguejos', count: 6, hp: 2,
+    label: 'Caranguejo', plural: 'Caranguejos', count: 5, hp: 2,
     walkSpeed: 0.55, fleeSpeed: 2.8, visionRange: 10,
     visionHalfAngle: 2.25, hearingRange: 7, distractionChance: 0.46,
     bodyRadius: 0.34, bodyHeight: 0.16, trappable: true,
-    groupSizes: [3, 3], groupRadius: 3.2, alarmRadius: 12,
+    groupSizes: [3, 2], groupRadius: 3.2, alarmRadius: 12,
     yields: ['carne_crua'], swim: 'bom', wadeDepth: 0.65, huntable: true,
   },
   gaivota: {
-    label: 'Gaivota', plural: 'Gaivotas', count: 5, hp: 2,
+    label: 'Gaivota', plural: 'Gaivotas', count: 4, hp: 2,
     walkSpeed: 0.8, fleeSpeed: 7.8, visionRange: 24,
     visionHalfAngle: 1.28, hearingRange: 12, distractionChance: 0.2,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
-    groupSizes: [3, 2], groupRadius: 4.5, alarmRadius: 20,
+    groupSizes: [2, 2], groupRadius: 4.5, alarmRadius: 20,
     yields: ['pena', 'pena', 'carne_crua', 'osso'], swim: 'flutua', wadeDepth: 0.35, huntable: true,
   },
   tartaruga: {
@@ -88,20 +88,20 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     yields: ['couro', 'carne_crua', 'carne_crua', 'osso'], swim: 'bom', wadeDepth: 0.8, huntable: true,
   },
   porco: {
-    label: 'Porco do mato', plural: 'Porcos do mato', count: 6, hp: 9,
+    label: 'Porco do mato', plural: 'Porcos do mato', count: 5, hp: 9,
     walkSpeed: 1.1, fleeSpeed: 5.9, visionRange: 26,
     visionHalfAngle: 1.06, hearingRange: 16, distractionChance: 0.42,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
-    groupSizes: [3, 3], groupRadius: 5.5, alarmRadius: 18,
+    groupSizes: [3, 2], groupRadius: 5.5, alarmRadius: 18,
     yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso', 'osso'],
     swim: 'ruim', wadeDepth: 0.32, huntable: true,
   },
   peixe: {
-    label: 'Peixe', plural: 'Peixes', count: 7, hp: 1.5,
+    label: 'Peixe', plural: 'Peixes', count: 6, hp: 1.5,
     walkSpeed: 1.2, fleeSpeed: 4.5, visionRange: 10,
     visionHalfAngle: 2.35, hearingRange: 6, distractionChance: 0.26,
     bodyRadius: 0.22, bodyHeight: 0, trappable: false,
-    groupSizes: [3, 2, 2], groupRadius: 2.6, alarmRadius: 10,
+    groupSizes: [3, 3], groupRadius: 2.6, alarmRadius: 10,
     yields: ['carne_crua', 'osso'], swim: 'aquatico', wadeDepth: 99, huntable: true,
   },
   lagarto: {
@@ -114,11 +114,11 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     huntable: true,
   },
   cabra: {
-    label: 'Cabra', plural: 'Cabras', count: 4, hp: 7,
+    label: 'Cabra', plural: 'Cabras', count: 3, hp: 7,
     walkSpeed: 1.15, fleeSpeed: 6.4, visionRange: 28,
     visionHalfAngle: 1.22, hearingRange: 15, distractionChance: 0.34,
     bodyRadius: 0.52, bodyHeight: 0.62, trappable: false,
-    groupSizes: [2, 2], groupRadius: 5, alarmRadius: 19,
+    groupSizes: [2, 1], groupRadius: 5, alarmRadius: 19,
     yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso'],
     swim: 'ruim', wadeDepth: 0.3, huntable: true,
   },
@@ -545,7 +545,7 @@ export function animalGroupId(species: Species, index: number): number {
  * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 9;
+export const ANIMAL_POPULATION_VERSION = 10;
 
 /**
  * Saúde da população: viva o bastante e com algum bicho na
@@ -1364,19 +1364,19 @@ export function buriedSpots(
   seed: number,
   heightAt: (x: number, z: number) => number,
   slopeAt: (x: number, z: number) => number,
-  count = 14,
+  count = 9,
 ): BuriedSpot[] {
   const rng = makeRng(seed ^ 0x50e77a);
   const spots: BuriedSpot[] = [];
   let guard = 0;
   while (spots.length < count && guard++ < 20000) {
     const angle = rng() * Math.PI * 2;
-    const radius = 27 + rng() * 105;
+    const radius = 21 + rng() * 83;
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const h = heightAt(x, z);
     if (!diggableSoil(h, slopeAt(x, z)) || h < 0.25) continue;
-    if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 21)) continue;
+    if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 17)) continue;
     spots.push({
       id: spots.length,
       x,

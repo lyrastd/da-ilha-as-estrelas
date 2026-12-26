@@ -2228,7 +2228,7 @@ export class Wildlife {
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
       const radius = species === 'porco' || species === 'cabra' || species === 'borboleta'
-        ? rng() * 86 : species === 'lagarto' ? 30 + rng() * 91 : 53 + rng() * 81;
+        ? rng() * 68 : species === 'lagarto' ? 24 + rng() * 72 : 42 + rng() * 64;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;

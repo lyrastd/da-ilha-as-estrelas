@@ -75,18 +75,18 @@ export function terrainHeight(x: number, z: number): number {
   // Colinas mais largas e baixas e ruído fino contido: a subida
   // varia de inclinação sem quebrar em degraus (pedido do Thiago
   // na v4 — a bancada quantizada de antes fazia platô e salto).
-  // Ilha de 120 m (Camada 5 · v4): centros e larguras das colinas
-  // acompanham a escala da costa (×0,75 da v3), altura preservada.
+  // Ilha de 95 m (Camada 5 · v6): centros e larguras das colinas
+  // acompanham a escala da costa (×0,79 da v5), altura preservada.
   let interior = 1.2 + 8.8 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
-  interior += gaussianHill(x, z, -35, -30, 5.2, 40);
-  interior += gaussianHill(x, z, 35, -15, 3.6, 32);
-  interior += gaussianHill(x, z, -8, 26, 2.3, 36);
-  interior += gaussianHill(x, z, 43, -43, 3, 21);
-  interior += gaussianHill(x, z, -53, 35, 2.5, 25);
-  interior += gaussianHill(x, z, -63, -13, 2.8, 26);
-  interior += gaussianHill(x, z, 56, 28, 2.2, 28);
-  interior += gaussianHill(x, z, 8, -63, 2.6, 30);
-  interior += gaussianHill(x, z, -23, 56, 1.9, 27);
+  interior += gaussianHill(x, z, -28, -24, 5.2, 32);
+  interior += gaussianHill(x, z, 28, -12, 3.6, 25);
+  interior += gaussianHill(x, z, -6, 21, 2.3, 28);
+  interior += gaussianHill(x, z, 34, -34, 3, 17);
+  interior += gaussianHill(x, z, -42, 28, 2.5, 20);
+  interior += gaussianHill(x, z, -50, -10, 2.8, 21);
+  interior += gaussianHill(x, z, 44, 22, 2.2, 22);
+  interior += gaussianHill(x, z, 6, -50, 2.6, 24);
+  interior += gaussianHill(x, z, -18, 44, 1.9, 21);
   interior += (fbm(x * 0.0099 + 7.3, z * 0.0099 - 2.1, CONFIG.seed) - 0.5) * 4.6;
   interior += (fbm(x * 0.03, z * 0.03, CONFIG.seed + 77, 3) - 0.5) * 0.35;
 

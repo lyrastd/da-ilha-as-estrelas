@@ -39,18 +39,18 @@ interface CoastControl {
 }
 
 const COAST_CONTROLS: CoastControl[] = [
-  { angle: -180, radius: 78, sandiness: 0.75 }, // enseada oeste
-  { angle: -150, radius: 104, sandiness: 0.25 }, // lóbulo noroeste
-  { angle: -120, radius: 109, sandiness: 0.45 },
-  { angle: -90, radius: 98, sandiness: 0.8 }, // praia do norte
-  { angle: -60, radius: 114, sandiness: 0.05 }, // ponta nordeste rochosa
-  { angle: -30, radius: 106, sandiness: 0.15 },
-  { angle: 0, radius: 91, sandiness: 0.55 }, // leste misto
-  { angle: 30, radius: 83, sandiness: 0.95 }, // baía sudeste
-  { angle: 60, radius: 96, sandiness: 1 },
-  { angle: 90, radius: 94, sandiness: 1 }, // praia larga do spawn
-  { angle: 120, radius: 104, sandiness: 0.35 },
-  { angle: 150, radius: 96, sandiness: 0.1 }, // sudoeste rochoso
+  { angle: -180, radius: 62, sandiness: 0.75 }, // enseada oeste
+  { angle: -150, radius: 82, sandiness: 0.25 }, // lóbulo noroeste
+  { angle: -120, radius: 86, sandiness: 0.45 },
+  { angle: -90, radius: 78, sandiness: 0.8 }, // praia do norte
+  { angle: -60, radius: 90, sandiness: 0.05 }, // ponta nordeste rochosa
+  { angle: -30, radius: 84, sandiness: 0.15 },
+  { angle: 0, radius: 72, sandiness: 0.55 }, // leste misto
+  { angle: 30, radius: 66, sandiness: 0.95 }, // baía sudeste
+  { angle: 60, radius: 76, sandiness: 1 },
+  { angle: 90, radius: 74, sandiness: 1 }, // praia larga do spawn
+  { angle: 120, radius: 82, sandiness: 0.35 },
+  { angle: 150, radius: 76, sandiness: 0.1 }, // sudoeste rochoso
 ];
 
 /** Interpola um campo dos controles da costa (Catmull-Rom periódico). */
@@ -161,7 +161,7 @@ export function shoreFactor(height: number, x?: number, z?: number): number {
  * Fator de interior pela distância normalizada da costa assimétrica:
  * perto do centro vale ~1,3, na faixa da costa ~0,45, em qualquer
  * direção — a enseada oeste não vira "interior" só por estar a
- * 120 m do centro, nem a ponta nordeste vira perímetro vazio.
+ * 95 m do centro, nem a ponta nordeste vira perímetro vazio.
  * A orla continua limpa pelo shoreFactor.
  */
 export function interiorFactor(x: number, z: number): number {

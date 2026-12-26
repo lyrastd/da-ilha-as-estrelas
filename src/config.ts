@@ -7,24 +7,25 @@ export const CONFIG = {
   seed: 20261223,
   island: {
     /**
-     * Camada 5 · v4: meio-termo (raio 160 → 120 m, costa
-     * ~78–114 m) e gerenciamento amortizado por quadros.
-     * Conteúdo proporcional à área (×0,5625): mesma densidade
-     * da v3, menos instância total para gerenciar.
+     * Camada 5 · v6: volta ao raio original validado
+     * (120 → 95 m, costa ~62–90 m), mantendo densidade,
+     * streaming, amortização, clima e sons. Conteúdo
+     * proporcional à área (×0,63): mesma densidade da v5,
+     * menos instância total para gerenciar.
      */
-    radius: 120,
+    radius: 95,
     /** Tamanho do plano de terreno gerado. */
-    terrainSize: 340,
-    /** Resolução da malha (segmentos por lado; passo ~1,77 m). */
-    terrainSegments: 192,
-    trees: 242,
-    rocks: 132,
+    terrainSize: 270,
+    /** Resolução da malha (segmentos por lado; passo ~1,69 m). */
+    terrainSegments: 160,
+    trees: 152,
+    rocks: 83,
     /** Tufos de grama instanciados, em streaming por raio. */
-    grassTufts: 1180,
+    grassTufts: 740,
     /** Mato baixo rasteiro instanciado, em streaming por raio. */
-    groundCover: 1350,
+    groundCover: 846,
     /** Flores decorativas não coletáveis (caule + cabeça, instanciadas). */
-    decorativeFlowers: 191,
+    decorativeFlowers: 120,
   },
   player: {
     eyeHeight: 1.7,
@@ -41,17 +42,17 @@ export const CONFIG = {
     /** Velocidade vertical ao subir/mergulhar. */
     diveSpeed: 2.4,
     /** Raio onde a corrente do mar aberto começa a empurrar de volta. */
-    seaCurrentRadius: 171,
+    seaCurrentRadius: 135,
     /** Limite absoluto no mar (a corrente impede chegar seco aqui). */
-    seaLimitRadius: 203,
+    seaLimitRadius: 161,
     /** Nasce na praia sul, olhando para o centro da ilha (-Z). */
-    spawn: { x: 5, z: 86 },
+    spawn: { x: 4, z: 68 },
   },
   resources: {
     /** Quantidade por tipo espalhada pela ilha. */
     counts: {
-      galho: 30, pedra: 29, fibra: 32, fruta: 25, concha: 27,
-      fruta_dourada: 12, erva: 19, bambu: 10, flor: 15, galho_seco: 22,
+      galho: 19, pedra: 18, fibra: 20, fruta: 16, concha: 17,
+      fruta_dourada: 8, erva: 12, bambu: 6, flor: 9, galho_seco: 14,
     },
     /** Alcance da coleta (m). Diminuído de 3,4 para 2,7 (mira precisa). */
     interactRadius: 2.7,

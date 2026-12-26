@@ -336,6 +336,18 @@ quando travava. Bancada SwiftShader no spawn olhando a mata
 descendo a 0,50 sozinha na bancada. Close em
 `preview-mao/v57-depois2.png`; bancada `preview-mao/v57.mjs`.
 
+Na Camada 5 · v6, volta ao raio original validado por decisão
+do Thiago (ainda travava um pouco no aparelho dele): ilha de
+120 → 95 m (costa ~62–90 m), mantendo densidade, streaming,
+amortização, clima/chuva, sons e todas as otimizações recentes.
+Conteúdo proporcional à área (×0,63) — árvores 152, pedras 83,
+grama+mato 1.586, fontes 139, fauna de volta aos 31 originais,
+soterrados 9 — pontos do livro reposicionados e save migra por
+layout 9 (×19/24 do layout 8, ×19/32 do 7, ×1/2 do dobro,
+×1/3 da triplicada, ×1 da original), preservando construções,
+terra mexida, troncos e pátio no lugar relativo. Bancada em
+`preview-mao/v58.mjs`; closes `preview-mao/v58-*.png`.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,

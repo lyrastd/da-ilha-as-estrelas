@@ -133,11 +133,12 @@ const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
  * naufrágio, cabana e estruturas colocadas são preservados.
  * 5 = ilha triplicada (v25). 6 = ilha no dobro + streaming
  * (Camada 5 · v2). 7 = ilha de 160 m e densidade menor
- * (Camada 5 · v3). 8 = meio-termo de 120 m (Camada 5 · v4):
+ * (Camada 5 · v3). 8 = meio-termo de 120 m (Camada 5 · v4).
+ * 9 = volta ao raio original de 95 m (Camada 5 · v6):
  * posições acompanham a razão dos raios, mesmo lugar
  * relativo, sem perder alteração do jogador.
  */
-const WORLD_LAYOUT_VERSION = 8;
+const WORLD_LAYOUT_VERSION = 9;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -2176,8 +2177,9 @@ export class ResourceSystem {
       // esgotamento por índice/id não corresponde mais às posições
       // novas — descarta só isso, preservando o resto do save.
       const sameLayout = data.layoutVersion === WORLD_LAYOUT_VERSION;
-      // Ilha de 120 m (Camada 5 · v4): layout 7 acompanha
-      // ×0,75, dobro ×12/19, triplicada ×8/19 e original ×24/19.
+      // Ilha de 95 m (Camada 5 · v6): layout 8 acompanha
+      // ×19/24, layout 7 ×19/32, dobro ×1/2, triplicada
+      // ×1/3 e original ×1 (mesmo raio, lugar novo).
       // Construções, terra mexida,
       // carcaças, troncos e pátio vão ao mesmo lugar relativo,
       // reassentados na altura nova; inventário, ferramentas,
@@ -2185,9 +2187,10 @@ export class ResourceSystem {
       // índice (fonte/árvore/pedra/soterrado) e objetos
       // deslocados resetam: índices são do layout novo.
       const positionScale = sameLayout ? 1
-        : data.layoutVersion === 7 ? 0.75
-        : data.layoutVersion === 6 ? 12 / 19
-        : data.layoutVersion === 5 ? 8 / 19 : 24 / 19;
+        : data.layoutVersion === 8 ? 19 / 24
+        : data.layoutVersion === 7 ? 19 / 32
+        : data.layoutVersion === 6 ? 0.5
+        : data.layoutVersion === 5 ? 1 / 3 : 1;
       if (data.inventory) {
         for (const id of ITEM_IDS) {
           const v = data.inventory[id];
