@@ -469,6 +469,18 @@ function buildParts(): ViewParts {
   grips.set('espada', 0.025);
   models.set('espada', sword);
 
+  // Espada longa (v13, projeto desenhado): lâmina bem mais longa,
+  // guarda larga e punho de duas mãos.
+  const longSword = new THREE.Group();
+  add(longSword, new THREE.CylinderGeometry(0.023, 0.028, 0.42, 9), wood, 0, -0.05, 0);
+  add(longSword, new THREE.SphereGeometry(0.032, 12, 10), wood, 0, -0.26, 0, 0, 0, 0, 1, 0.75, 1);
+  binding(longSword, 0.1, 0.026);
+  binding(longSword, -0.12, 0.027);
+  add(longSword, new THREE.BoxGeometry(0.24, 0.03, 0.045), wood, 0, 0.165, 0, 0, 0, 0.04);
+  add(longSword, stoneBlade(0.86, 0.09, 0.018), stone, 0, 0.17, 0, 0, -0.1, 0.02);
+  grips.set('espada_longa', 0.026);
+  models.set('espada_longa', longSword);
+
   // Faca curta: lâmina de concha em leque com sulcos, menor e
   // mais frágil que a adaga, amarrada ao cabo curto.
   const knife = new THREE.Group();

@@ -1279,3 +1279,58 @@ segurado vai de carga no casco e volta à mão ao desembarcar.
 Posição, encalhe e carga persistem no save. Sons de acender,
 crepitar, apagar, lançar, beliscar, fisgar, recolher, remar,
 casco e encalhar amarrados ao evento real.
+
+Na Camada 5 · v13, construção com progresso, papel, caderno e
+folha de projetos (desenho do Thiago). Na aba Construir há dois
+modos: INVENTAR é o experimento livre de sempre, sem progresso;
+PRETENDO CRIAR escolhe entre o básico e o já descoberto/lido sem
+ver a receita — ferramenta não liberada fica oculta, começando
+pelas básicas e abrindo conforme descobre — e o progresso sobe
+conforme os recursos certos entram, mostrando quanto falta,
+nunca o quê; item errado ou excedente além do reforço derruba o
+progresso, e tentar construir incompleto ou outro produto falha
+com o mesmo "Não deu certo." sem consumir. Perto de uma mesa de
+trabalho, os itens colocados ficam guardados nela de verdade
+(unidades com desgaste, modo e alvo por mesa, tudo no save; mesa
+desabada devolve o guardado nos escombros). À mão é a mesma ideia
+reduzida: seleção temporária e teto manual travando o complexo
+antes de completar, sem dica — com auxílio presente ou na mesa,
+o teto some. Sons de progresso subindo (tom conforme o
+percentual) e de completar a 100%, no evento real.
+
+Papel só nasce na prensa de papel, item exclusivo construível
+(2 tábuas/madeiras de pranchas + 2 estruturas de pés + 1 pedra
+de peso + 1 amarra, com auxílio de corte ou na mesa; está no
+livro). Colocada no chão, a prensa guarda fibra em
+processamento: mire e macere 3 fibras por folha, molhe com a
+concha de água e prense — a pedra aperta, 45 s secam, e a folha
+pronta se coleta mirando nela, com som de prensar e de papel
+pronto. Caderno (3 papéis + 1 amarra na lombada) guarda receitas
+completadas a 100%: anotar é escolha na aba Diário e consome
+uma página em branco, com o desenho da combinação realmente
+usada; papel novo adiciona página ao mesmo caderno (craftar
+caderno de novo soma +3 páginas em vez de duplicar), com sons
+de anotar e virar página.
+
+Folha de projeto (2 papéis + 1 fibra) desenha o grande antes de
+construir: jangada com vela (8 tábuas/madeiras/bambus de casco +
+2 galhos/madeiras/bambus de mastro + 2 tecidos de vela + 3
+cordas), barco a motor (10 tábuas/madeiras de casco grande + 4
+metais de motor rudimentar + 2 metais de eixo/hélice + 2 cordas
++ 3 lenhas da caldeira) e espada longa (3 metais/pedras de
+lâmina + 2 cabos + 1 corda grossa) — nenhum dos três sai por
+receita simples no modo inventar. Desenhado o projeto, as
+partes depositam na mesa ou no pátio do aparato e o progresso
+sobe por partes; fora deles trava sem dizer o que falta.
+Foguete está na folha como desenho futuro bloqueado, estrutura
+pronta sem peças nesta ilha. Jangada coloca na água e navega a
+vela (máx. 6,2 m/s); barco a motor tem casco maior que o barco
+a remo, motor rudimentar a vapor/lenha (máx. 9,5 m/s), caldeira
+abastecida pela mochila embarcado (galho seco 45 s, bambu 60 s,
+madeira/tábua 90 s de motor) e consumo crescendo com a
+velocidade — sem lenha, não acelera; sons de partida e ronco
+conforme acelera. Espada longa é arma de projeto com alcance,
+corte e dano acima da espada comum (pose do braço copiada da
+espada configurada pelo Thiago, golpe um pouco mais amplo).
+Projetos, caderno, receitas completadas e modo/alvo persistem
+no save; save antigo migra sem perder nada.

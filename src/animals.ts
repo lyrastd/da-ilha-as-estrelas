@@ -657,6 +657,7 @@ export function fleeCommitment(
 const HUNT_DAMAGE: Record<ToolKind, number> = {
   lanca_longa: 3.4,
   lanca: 2.8,
+  espada_longa: 3.1,
   espada: 2.5,
   adaga: 1.6,
   faca_pedra: 1.25,

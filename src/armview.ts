@@ -96,6 +96,15 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
       [-18.5, 21.5, 19], [-48, 4, 3, 20.5],
     ),
   },
+  // Espada longa (v13, projeto): mesma pose da espada dele,
+  // golpe um pouco mais amplo pelo comprimento.
+  espada_longa: {
+    inicial: inicialPadrao(),
+    final: encaixe(
+      [-0.021, 0.09, 0.03], [81.5, -63.5, 4], 1.65,
+      [-24, 26, 22], [-54, 5, 4, 24],
+    ),
+  },
   machado: {
     inicial: inicialPadrao(),
     final: encaixe(

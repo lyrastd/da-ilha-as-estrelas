@@ -1227,6 +1227,100 @@ class SoundEngine {
     }
   }
 
+  // --- v13: progresso, prensa, caderno e projetos -------------------
+  /** Progresso subindo: tom curto que sobe com o percentual. */
+  craftProgress(percent: number): void {
+    const t = Math.min(1, Math.max(0, percent));
+    this.tone('construir-progresso', {
+      freq: 520 + t * 520, dur: 0.12, gain: 0.055, type: 'triangle',
+    });
+  }
+
+  /** Chegou a 100%: completa, antes mesmo de construir. */
+  craftComplete(): void {
+    this.tone('construir-completo', {
+      freq: 784, dur: 0.22, gain: 0.08, type: 'sine',
+    });
+    this.tone('construir-completo', {
+      freq: 1175, dur: 0.34, gain: 0.07, type: 'sine', delay: 0.11,
+    });
+  }
+
+  paperPress(action: 'prensar' | 'pronto', pos?: SoundPos): void {
+    if (action === 'prensar') {
+      this.noise('prensa-prensar', {
+        dur: 0.55, freq: 420, sweepTo: 180, type: 'lowpass',
+        gain: 0.24, pos, range: 28,
+      });
+      this.tone('prensa-prensar', {
+        freq: 130, dur: 0.3, gain: 0.1, type: 'triangle', delay: 0.08,
+        pos, range: 28,
+      });
+    } else {
+      this.noise('papel-pronto', {
+        dur: 0.3, freq: 2600, sweepTo: 1700, type: 'highpass',
+        gain: 0.08, pos, range: 28,
+      });
+      this.tone('papel-pronto', {
+        freq: 880, dur: 0.25, gain: 0.06, type: 'sine', delay: 0.08,
+        pos, range: 28,
+      });
+    }
+  }
+
+  notebook(action: 'anotar' | 'pagina'): void {
+    if (action === 'anotar') {
+      this.noise('caderno-anotar', {
+        dur: 0.4, freq: 3200, sweepTo: 2200, type: 'highpass', gain: 0.06,
+      });
+      this.tone('caderno-anotar', {
+        freq: 660, dur: 0.2, gain: 0.05, type: 'sine', delay: 0.3,
+      });
+    } else {
+      this.noise('caderno-pagina', {
+        dur: 0.28, freq: 2800, sweepTo: 1500, type: 'highpass', gain: 0.08,
+      });
+    }
+  }
+
+  project(action: 'desenhar' | 'completo'): void {
+    if (action === 'desenhar') {
+      this.noise('projeto-desenhar', {
+        dur: 0.6, freq: 3000, sweepTo: 2000, type: 'highpass', gain: 0.06,
+      });
+    } else {
+      for (const [freq, delay] of [[659, 0], [880, 0.12], [1319, 0.24]] as const) {
+        this.tone('projeto-completo', {
+          freq, dur: 0.32, gain: 0.075, type: 'sine', delay,
+        });
+      }
+    }
+  }
+
+  /** Motor rudimentar: partida estalando e ronco conforme acelera. */
+  motor(action: 'ligar' | 'andando', pos?: SoundPos, strength = 1): void {
+    if (action === 'ligar') {
+      this.noise('motor-ligar', {
+        dur: 0.7, freq: 700, sweepTo: 240, type: 'bandpass',
+        gain: 0.2, pos, range: 60,
+      });
+      this.tone('motor-ligar', {
+        freq: 82, dur: 0.8, gain: 0.14, type: 'triangle', delay: 0.15,
+        pos, range: 60,
+      });
+    } else {
+      const t = Math.min(1, Math.max(0, strength));
+      this.tone('motor-andando', {
+        freq: 68 + t * 55, dur: 0.55, gain: 0.07 + t * 0.07,
+        type: 'triangle', pos, range: 70,
+      });
+      this.noise('motor-andando', {
+        dur: 0.4, freq: 500 + t * 500, type: 'bandpass',
+        gain: 0.05 + t * 0.05, pos, range: 70,
+      });
+    }
+  }
+
   ui(kind: 'confirmar' | 'voltar'): void {
     this.tone(kind === 'confirmar' ? 'interface-confirmar' : 'interface-voltar', {
       freq: kind === 'confirmar' ? 700 : 480,

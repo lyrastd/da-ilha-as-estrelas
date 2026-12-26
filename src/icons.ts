@@ -132,6 +132,21 @@ const PATHS: Record<string, string> = {
   espeto:
     '<path d="M10 58 L50 14" stroke="#5d7a38" stroke-width="5.4"/><path d="M50 14 L57 5 L53 18 Z" fill="#d8e6b8"/><path d="M34 38 C31 29 39 23 46 26 C53 29 54 37 49 42 C44 47 36 46 34 38 Z" fill="#c9574a"/><path d="M18 50 q-9 0 -11 -9 q9 1 12 6 Z" fill="#7fae4e"/>',
 
+  papel:
+    '<path d="M16 6 L44 6 L54 16 L54 58 L16 58 Z" fill="#f4ead2"/><path d="M44 6 L44 16 L54 16" fill="#ddcda6"/><path d="M22 24 L48 24 M22 32 L48 32 M22 40 L40 40" stroke="#b3a37e" stroke-width="2.6"/>',
+  caderno:
+    '<path d="M16 6 L50 6 L50 58 L16 58 Z" fill="#7a5a3d"/><path d="M22 6 L22 58" stroke="#5d4326" stroke-width="4"/><path d="M28 14 L46 14 L46 50 L28 50 Z" fill="#f4ead2"/><path d="M32 22 L42 22 M32 29 L42 29 M32 36 L39 36" stroke="#8a7a52" stroke-width="2.4"/><path d="M16 18 L22 18 M16 32 L22 32 M16 46 L22 46" stroke="#c2a878" stroke-width="3.4"/>',
+  folha_projeto:
+    '<path d="M10 8 L54 8 L54 56 L10 56 Z" fill="#efe3c2"/><path d="M16 44 L30 20 L38 34 L44 26 L50 44" stroke="#7a5a30" stroke-width="2.8" fill="none"/><path d="M16 50 L50 50 M22 14 L42 14" stroke="#b3a37e" stroke-width="2.4"/><circle cx="44" cy="16" r="3" fill="none" stroke="#7a5a30" stroke-width="2.2"/>',
+  prensa_papel:
+    '<path d="M12 18 L52 18 L52 26 L12 26 Z" fill="#b0824e"/><path d="M12 42 L52 42 L52 50 L12 50 Z" fill="#8a6238"/><path d="M18 26 L18 42 M46 26 L46 42" stroke="#6e4c28" stroke-width="6"/><path d="M20 34 L44 34 L44 39 L20 39 Z" fill="#f4ead2"/><path d="M24 8 L40 8 L44 18 L20 18 Z" fill="#8d8578"/>',
+  jangada:
+    '<path d="M6 48 L58 48 L52 58 L12 58 Z" fill="#8a6238"/><path d="M32 48 L32 10" stroke="#7a5230" stroke-width="4.4"/><path d="M34 12 L52 38 L34 38 Z" fill="#efe3c2"/><path d="M30 16 L16 38 L30 38 Z" fill="#ddcda6"/><path d="M6 62 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.2" fill="none"/>',
+  barco_motor:
+    '<path d="M4 42 L60 42 L52 56 L12 56 Z" fill="#7a5230"/><path d="M14 42 L14 30 L34 30 L34 42" fill="#b0824e"/><path d="M42 42 L42 24 L52 24 L52 42" fill="#8d8578"/><path d="M47 24 L47 14" stroke="#5d5348" stroke-width="5"/><circle cx="47" cy="10" r="5" fill="#c9c2b4" opacity=".8"/><path d="M4 62 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.2" fill="none"/>',
+  espada_longa:
+    '<path d="M9 58 L23 44" stroke="#7a5230" stroke-width="8"/><path d="M18 49 L36 31" stroke="#b08c54" stroke-width="5"/><path d="M29 39 L60 3 L56 32 L40 45 Z" fill="#8d8578"/><path d="M39 37 L55 11" stroke="#a79c8c" stroke-width="2.6"/>',
+
   // --- Interface -------------------------------------------------------
   livro:
     '<path d="M14 8 L46 8 C50 8 52 11 52 15 L52 54 L20 54 C15 54 12 51 12 46 Z" fill="#7a4a30"/><path d="M18 14 L46 14 L46 48 L20 48 C17 48 16 46 16 43 Z" fill="#efe3c2"/><path d="M22 22 L42 22 M22 29 L42 29 M22 36 L36 36" stroke="#8a7a52" stroke-width="2.6"/><path d="M12 46 L12 12" stroke="#5d3822" stroke-width="4"/>',

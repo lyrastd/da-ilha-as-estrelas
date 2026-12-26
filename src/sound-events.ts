@@ -55,6 +55,10 @@ export const SOUND_EVENTS = [
   'lampiao-acender', 'lampiao-apagar',
   'pesca-lancar', 'pesca-belisca', 'pesca-fisgar', 'pesca-recolher',
   'barco-remar', 'barco-casco', 'barco-encalhar',
+  // v13: progresso, prensa de papel, caderno e projetos
+  'construir-progresso', 'construir-completo', 'prensa-prensar',
+  'papel-pronto', 'caderno-anotar', 'caderno-pagina',
+  'projeto-desenhar', 'projeto-completo', 'motor-ligar', 'motor-andando',
   'livro-encontrado', 'pagina-encontrada', 'interface-confirmar',
   'interface-voltar',
 ] as const;

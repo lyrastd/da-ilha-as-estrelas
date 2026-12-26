@@ -443,6 +443,28 @@ const DIAGRAMS: Record<string, { ingredients: SketchItem[]; result: SketchItem }
     ],
     result: { icon: 'tripe', label: 'tripé' },
   },
+  prensa_papel: {
+    ingredients: [
+      { icon: 'galho', label: '2× prancha + 2× pé' },
+      { icon: 'pedra', label: '1× pedra de peso' },
+      { icon: 'fibra', label: '3× fibra + água' },
+    ],
+    result: { icon: 'papel', label: 'papel' },
+  },
+  caderno: {
+    ingredients: [
+      { icon: 'papel', label: '3× papel' },
+      { icon: 'fibra', label: '1× amarra' },
+    ],
+    result: { icon: 'caderno', label: 'caderno' },
+  },
+  folha_projeto: {
+    ingredients: [
+      { icon: 'papel', label: '2× papel' },
+      { icon: 'fibra', label: '1× fibra' },
+    ],
+    result: { icon: 'folha_projeto', label: 'folha de projeto' },
+  },
   caca: {
     ingredients: [
       { icon: 'lanca', label: 'chegar devagar' },
@@ -496,6 +518,12 @@ const SKETCH_PATHS: Record<string, string> = {
     '<path d="M10 58 L50 14" fill="none" stroke-width="4.4"/><path d="M50 14 L57 5 L53 18 Z" fill="rgba(216,230,184,.6)"/><path d="M34 38 C31 29 39 23 46 26 C53 29 54 37 49 42 C44 47 36 46 34 38 Z" fill="rgba(201,87,74,.5)"/>',
   tripe:
     '<path d="M32 8 L12 56 M32 8 L52 56 M32 8 L32 56" fill="none" stroke-width="4.4"/><path d="M25 15 L39 15 M32 18 L32 30" fill="none"/><path d="M23 42 C21 33 29 28 36 30 C44 32 46 40 41 46 C36 52 26 50 23 42 Z" fill="rgba(154,90,48,.5)"/>',
+  papel:
+    '<path d="M16 6 L44 6 L54 16 L54 58 L16 58 Z" fill="rgba(244,234,210,.7)"/><path d="M44 6 L44 16 L54 16 M22 24 L48 24 M22 32 L48 32" fill="none"/>',
+  caderno:
+    '<path d="M16 6 L50 6 L50 58 L16 58 Z" fill="rgba(122,90,61,.45)"/><path d="M22 6 L22 58 M28 14 L46 14 L46 50 L28 50 Z" fill="none"/>',
+  folha_projeto:
+    '<path d="M10 8 L54 8 L54 56 L10 56 Z" fill="rgba(239,227,194,.7)"/><path d="M16 44 L30 20 L38 34 L44 26 L50 44" fill="none"/>',
   pegadas:
     '<ellipse cx="22" cy="20" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><ellipse cx="42" cy="38" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><circle cx="16" cy="9" r="2.4"/><circle cx="22" cy="7" r="2.4"/><circle cx="28" cy="9" r="2.4"/><circle cx="36" cy="27" r="2.4"/><circle cx="42" cy="25" r="2.4"/><circle cx="48" cy="27" r="2.4"/>',
 };

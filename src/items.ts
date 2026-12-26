@@ -95,7 +95,14 @@ export type ItemId =
   | 'patio'
   // v12: barco colocável e peixe pescado (recurso de comida).
   | 'barco'
-  | 'peixe';
+  | 'peixe'
+  // v13: papel, caderno, folha de projetos, prensa e jangada.
+  | 'papel'
+  | 'caderno'
+  | 'folha_projeto'
+  | 'prensa_papel'
+  | 'jangada'
+  | 'barco_motor';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -105,6 +112,7 @@ export const ITEM_IDS: ItemId[] = [
   'tecido', 'mesa', 'concha_agua',
   'carne_crua', 'carne_assada', 'couro', 'osso', 'pena', 'cinza',
   'galho_seco', 'tripe', 'carne_queimada', 'patio', 'barco', 'peixe',
+  'papel', 'caderno', 'folha_projeto', 'prensa_papel', 'jangada', 'barco_motor',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -141,6 +149,12 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   patio: { label: 'Pátio do aparato', plural: 'Pátios do aparato' },
   barco: { label: 'Barco de troncos', plural: 'Barcos de troncos' },
   peixe: { label: 'Peixe', plural: 'Peixes' },
+  papel: { label: 'Papel', plural: 'Papéis' },
+  caderno: { label: 'Caderno', plural: 'Cadernos' },
+  folha_projeto: { label: 'Folha de projeto', plural: 'Folhas de projeto' },
+  prensa_papel: { label: 'Prensa de papel', plural: 'Prensas de papel' },
+  jangada: { label: 'Jangada com vela', plural: 'Jangadas com vela' },
+  barco_motor: { label: 'Barco a motor', plural: 'Barcos a motor' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -189,6 +203,12 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   patio: [],
   barco: [],
   peixe: ['comida'],
+  papel: ['combustivel'],
+  caderno: ['combustivel'],
+  folha_projeto: ['combustivel'],
+  prensa_papel: [],
+  jangada: [],
+  barco_motor: [],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -209,6 +229,7 @@ const MATERIAL_QUALITY: Partial<Record<ItemId, number>> = {
   tecido: 1,
   osso: 1,
   couro: 1,
+  papel: 1,
 };
 
 export type ToolKind =
@@ -220,7 +241,9 @@ export type ToolKind =
   | 'pa'
   | 'espeto'
   // v12: luz portátil e pesca.
-  | 'tocha' | 'lampiao' | 'vara_pesca';
+  | 'tocha' | 'lampiao' | 'vara_pesca'
+  // v13: arma de projeto desenhado na folha.
+  | 'espada_longa';
 
 export const TOOL_META: Record<ToolKind, { label: string }> = {
   machado: { label: 'Machado de pedra' },
@@ -240,10 +263,11 @@ export const TOOL_META: Record<ToolKind, { label: string }> = {
   tocha: { label: 'Tocha' },
   lampiao: { label: 'Lampião rudimentar' },
   vara_pesca: { label: 'Vara de pesca' },
+  espada_longa: { label: 'Espada longa' },
 };
 
 /** Teto de unidades por tipo no painel de construção. */
-export const MAX_QTY_PER_TYPE = 5;
+export const MAX_QTY_PER_TYPE = 12;
 
 /** Teto de unidades excedentes reforçando um componente. */
 export const MAX_REINFORCEMENT = 3;
@@ -326,6 +350,7 @@ export function emptyInventory(): Inventory {
     tecido: 0, mesa: 0, concha_agua: 0,
     carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0, cinza: 0,
     galho_seco: 0, tripe: 0, carne_queimada: 0, patio: 0, barco: 0, peixe: 0,
+    papel: 0, caderno: 0, folha_projeto: 0, prensa_papel: 0, jangada: 0, barco_motor: 0,
   };
 }
 
@@ -441,7 +466,7 @@ function traitFor(
  * nele (substituição de material) e quantidade EXATA que define o
  * item. Unidade acima da quantidade, no mesmo encaixe, reforça.
  */
-interface RecipeSlot {
+export interface RecipeSlot {
   role: PartRole;
   materials: ItemId[];
   qty: number;
@@ -455,7 +480,7 @@ interface RecipeSlot {
   minTier?: number;
 }
 
-interface RecipeDef {
+export interface RecipeDef {
   /** Chave da descoberta/diário/livro. */
   key: string;
   tool?: ToolKind;
@@ -776,6 +801,39 @@ export const RECIPES: RecipeDef[] = [
     ],
     message: 'Você construiu um barco de troncos amarrados! Coloque na água pela mochila, mire nele e embarque — W rema, A/D vira, E desembarca.',
   },
+  // --- v13: prensa de papel, caderno e folha de projeto ---
+  {
+    // Item exclusivo do papel: estrutura de tábua com pedra de
+    // peso. Papel não sai na mão nem na mesa — só prensando
+    // fibra macerada e molhada nela, secando com o tempo.
+    key: 'prensa_papel', item: 'prensa_papel', allowSurplus: false, aid: 'corte',
+    recipe: '2× tábua/madeira (pranchas) + 2× estrutura (pés) + 1× pedra (peso) + 1× amarra',
+    slots: [
+      { role: 'reforco', materials: TAMPO, qty: 2, origin: 'pranchas da prensa' },
+      { role: 'cabo', materials: ESTRUTURA, qty: 2, origin: 'pés da prensa' },
+      { role: 'cabeca', materials: ['pedra'], qty: 1, origin: 'pedra de peso' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra da prensa' },
+    ],
+    message: 'Você construiu uma prensa de papel! Coloque no chão pela mochila e alimente com fibra e água da concha.',
+  },
+  {
+    key: 'caderno', item: 'caderno', allowSurplus: false,
+    recipe: '3× papel + 1× amarra na lombada',
+    slots: [
+      { role: 'reforco', materials: ['papel'], qty: 3, origin: 'folhas do caderno' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'lombada amarrada' },
+    ],
+    message: 'Você encadernou um caderno! Receitas completadas podem ser anotadas nas páginas em branco, na aba Diário.',
+  },
+  {
+    key: 'folha_projeto', item: 'folha_projeto', allowSurplus: false,
+    recipe: '2× papel + 1× fibra',
+    slots: [
+      { role: 'reforco', materials: ['papel'], qty: 2, origin: 'folha grande colada' },
+      { role: 'amarra', materials: ['fibra'], qty: 1, origin: 'cola de fibra' },
+    ],
+    message: 'Você fez uma folha de projeto! Desenhe nela, na aba Construir, o que é grande demais para receita simples.',
+  },
 ];
 
 /** Receita legível de uma construção (livro/diário), com quantidades. */
@@ -935,6 +993,28 @@ function fail(): ConstructionResult {
  * ou mesa de trabalho perto; auxílio marca resistência nos
  * componentes (cabo talhado etc.) e desgasta um pouco ao ajudar.
  */
+/**
+ * Teto do progresso no contexto atual (v13): à mão, construção
+ * complexa sem auxílio/mesa trava antes de completar — o progresso
+ * para de subir sem dizer o que falta nem por quê. Na mesa (ou com
+ * auxílio presente) o teto é 100%. Construção grande fora da
+ * mesa/pátio trava mais cedo; espeto sem corte, também.
+ */
+export function recipeContextCap(
+  def: RecipeDef,
+  ctx: ConstructionContext = {},
+): number {
+  const aid = def.aid === 'corte'
+    ? aidAvailable(ctx, CUTTING_AID)
+    : def.aid === 'impacto'
+      ? aidAvailable(ctx, IMPACT_AID)
+      : null;
+  if (def.key === 'espeto' && !aid) return 0.55;
+  if (def.bigBuild && !ctx.nearWorkbench && ctx.nearYard !== true) return 0.45;
+  if (def.aid && !aid && !ctx.nearWorkbench) return 0.65;
+  return 1;
+}
+
 export function evaluateConstruction(
   sel: ConstructionSelection,
   ctx: ConstructionContext = {},
@@ -951,20 +1031,14 @@ export function evaluateConstruction(
   if (!match) return fail();
   const { def } = match;
 
-  const nearWorkbench = ctx.nearWorkbench === true;
   const aid = def.aid === 'corte'
     ? aidAvailable(ctx, CUTTING_AID)
     : def.aid === 'impacto'
       ? aidAvailable(ctx, IMPACT_AID)
       : null;
-  if (def.aid && !aid && !nearWorkbench) return fail();
-  // Barco é construção grande: sem mesa nem pátio por perto,
-  // falha sem dica como qualquer construção.
-  if (def.bigBuild && !nearWorkbench && ctx.nearYard !== true) return fail();
-  // Espeto é preparo com corte (descascar/apontar o galho):
-  // mesa de trabalho sozinha não prepara — sem ferramenta de
-  // corte presente, falha sem dica como qualquer construção.
-  if (def.key === 'espeto' && !aid) return fail();
+  // Sem auxílio/mesa/pátio que a receita pede: falha sem dica,
+  // como qualquer construção (mesmo teto do progresso exibido).
+  if (recipeContextCap(def, ctx) < 1) return fail();
   // Auxílio presente ajuda mesmo quando a mesa dispensaria: marca
   // resistência. Sem requisito, auxílio de corte talha o cabo.
   const helpAid = aid ?? aidAvailable(ctx, CUTTING_AID);
@@ -1033,6 +1107,475 @@ export function evaluateConstruction(
 
 /** Nome antigo, mantido para compatibilidade interna. */
 export const evaluateFusion = evaluateConstruction;
+
+/**
+ * Construção com progresso (v13, desenho do Thiago): o jogador
+ * escolhe o que pretende criar entre o básico e o já descoberto,
+ * sem ver a receita; conforme os recursos certos entram, o
+ * progresso sobe — mostrando QUANTO falta, nunca O QUÊ. Item
+ * errado ou excedente além do reforço derruba o progresso.
+ * Ferramenta não liberada fica oculta: começa pelas básicas e
+ * abre conforme descobre (ou lê no livro/página). Modo INVENTAR
+ * continua sendo o experimento livre de sempre, sem progresso.
+ */
+export const BASIC_CRAFT_KEYS = [
+  'corda', 'faca_pedra', 'faca', 'adaga', 'fogueira', 'martelo',
+  'mesa', 'tocha', 'tripe',
+] as const;
+
+export interface CraftTarget {
+  key: string;
+  label: string;
+  icon: string;
+  basic: boolean;
+}
+
+/** Alvos visíveis: básicos sempre; o resto só liberado/descoberto. */
+export function craftTargets(known: ReadonlySet<string>): CraftTarget[] {
+  const seen = new Set<string>();
+  const out: CraftTarget[] = [];
+  for (const def of RECIPES) {
+    if (seen.has(def.key)) continue;
+    seen.add(def.key);
+    const basic = (BASIC_CRAFT_KEYS as readonly string[]).includes(def.key);
+    if (!basic && !known.has(def.key)) continue;
+    out.push({
+      key: def.key,
+      label: def.item ? ITEM_META[def.item].label : TOOL_META[def.tool!].label,
+      icon: def.item ?? def.tool ?? def.key,
+      basic,
+    });
+  }
+  // Básicos primeiro (começo do jogo), depois o liberado.
+  return out.sort((a, b) => Number(b.basic) - Number(a.basic));
+}
+
+export interface SlotProgress {
+  /** 0..1 só pelo material (antes do teto do contexto). */
+  material: number;
+  correct: number;
+  required: number;
+  valid: number;
+  wrong: number;
+  completeMaterial: boolean;
+}
+
+/**
+ * Progresso material de uma seleção contra encaixes: conta o
+ * máximo de unidades certas que cabem nos encaixes (material e
+ * qualidade da amarra mandam), excedente válido reforça sem
+ * passar de 100%, e unidade que não cabe em encaixe nenhum é
+ * erro e derruba o progresso. Não diz o que falta.
+ */
+export function slotProgress(
+  sel: ConstructionSelection,
+  slots: readonly RecipeSlot[],
+  allowSurplus: boolean,
+): SlotProgress {
+  const types = ITEM_IDS.filter((id) => qty(sel, id) > 0);
+  const total = types.reduce((sum, id) => sum + qty(sel, id), 0);
+  const required = slots.reduce((sum, slot) => sum + slot.qty, 0);
+  if (total === 0 || required === 0) {
+    return { material: 0, correct: 0, required, valid: 0, wrong: total, completeMaterial: false };
+  }
+  const eligible = (id: ItemId, slot: RecipeSlot): boolean =>
+    slot.materials.includes(id)
+    && (slot.minTier === undefined || (BINDING_TIER[id] ?? 0) >= slot.minTier);
+  // flow[tipo][encaixe]: alocação corrente; aumento unidade a
+  // unidade com remanejamento (Kuhn com capacidades) — pequeno
+  // (≤6 tipos, ≤4 encaixes) e exato, sem heurística que mente.
+  const flow = types.map(() => slots.map(() => 0));
+  const slotTotal = slots.map(() => 0);
+  const augment = (
+    typeIndex: number,
+    capacity: readonly number[],
+    visited: Set<number>,
+  ): boolean => {
+    for (let j = 0; j < slots.length; j++) {
+      if (visited.has(j) || !eligible(types[typeIndex], slots[j])) continue;
+      visited.add(j);
+      if (slotTotal[j] < capacity[j]) {
+        flow[typeIndex][j]++;
+        slotTotal[j]++;
+        return true;
+      }
+      for (let other = 0; other < types.length; other++) {
+        if (other === typeIndex || flow[other][j] <= 0) continue;
+        flow[other][j]--;
+        slotTotal[j]--;
+        if (augment(other, capacity, visited)) {
+          flow[typeIndex][j]++;
+          slotTotal[j]++;
+          return true;
+        }
+        flow[other][j]++;
+        slotTotal[j]++;
+      }
+    }
+    return false;
+  };
+  const remaining = types.map((id) => qty(sel, id));
+  // Primeiro o exigido pela receita; depois o excedente válido.
+  const requiredCap = slots.map((slot) => slot.qty);
+  for (let i = 0; i < types.length; i++) {
+    while (remaining[i] > 0 && augment(i, requiredCap, new Set())) remaining[i]--;
+  }
+  const correct = slotTotal.reduce((sum, n) => sum + n, 0);
+  if (allowSurplus) {
+    const surplusCap = slots.map((slot) => slot.qty + MAX_REINFORCEMENT);
+    for (let i = 0; i < types.length; i++) {
+      while (remaining[i] > 0 && augment(i, surplusCap, new Set())) remaining[i]--;
+    }
+  }
+  const valid = slotTotal.reduce((sum, n) => sum + n, 0);
+  const wrong = total - valid;
+  const completeMaterial = correct >= required && wrong === 0;
+  const material = completeMaterial
+    ? 1
+    : Math.min(0.99, (correct / required) * (valid / total));
+  return { material, correct, required, valid, wrong, completeMaterial };
+}
+
+export interface CraftProgress extends SlotProgress {
+  /** Progresso exibido 0..1, já com o teto do contexto. */
+  percent: number;
+  /** Teto do contexto (à mão complexo trava antes de 100%). */
+  cap: number;
+  /** Material completo E contexto liberando: dá para construir. */
+  complete: boolean;
+}
+
+/** Progresso de um alvo escolhido (melhor variante da receita). */
+export function craftTargetProgress(
+  key: string,
+  sel: ConstructionSelection,
+  ctx: ConstructionContext = {},
+): CraftProgress {
+  const variants = RECIPES.filter((def) => def.key === key);
+  let best: CraftProgress | null = null;
+  for (const def of variants) {
+    const slot = slotProgress(sel, def.slots, def.allowSurplus);
+    const cap = recipeContextCap(def, ctx);
+    const percent = Math.min(slot.material, cap);
+    const candidate: CraftProgress = {
+      ...slot, percent, cap,
+      complete: slot.completeMaterial && cap >= 1,
+    };
+    if (!best || candidate.percent > best.percent
+      || (candidate.percent === best.percent && candidate.material > best.material)) {
+      best = candidate;
+    }
+  }
+  return best ?? {
+    material: 0, correct: 0, required: 0, valid: 0, wrong: 0,
+    completeMaterial: false, percent: 0, cap: 1, complete: false,
+  };
+}
+
+/** Desenho da combinação para o caderno: ícones e quantidades. */
+export function recipeDrawing(
+  key: string,
+  selection?: ConstructionSelection,
+): Array<{ item: ItemId; qty: number }> {
+  if (selection && Object.keys(selection).length > 0) {
+    return ITEM_IDS
+      .filter((id) => qty(selection, id) > 0)
+      .map((id) => ({ item: id, qty: qty(selection, id) }));
+  }
+  const def = RECIPES.find((r) => r.key === key);
+  if (!def) return [];
+  return def.slots.map((slot) => ({ item: slot.materials[0], qty: slot.qty }));
+}
+
+/**
+ * Folha de projetos (v13): projeto grande é desenhado na folha
+ * antes de construir — veículo básico e arma melhor agora, e a
+ * estrutura pronta para o foguete depois (desenho futuro, ainda
+ * sem peças nesta ilha). As partes entram na mesa ou no pátio do
+ * aparato e o progresso sobe por partes, sem gabarito.
+ */
+export interface ProjectDef {
+  key: string;
+  label: string;
+  icon: string;
+  /** Desenho futuro: estrutura pronta, ainda não construível. */
+  locked?: boolean;
+  slots: RecipeSlot[];
+  productItem?: ItemId;
+  productTool?: ToolKind;
+  message: string;
+}
+
+export const PROJECTS: ProjectDef[] = [
+  {
+    key: 'jangada_vela',
+    label: 'Jangada com vela',
+    icon: 'jangada',
+    slots: [
+      { role: 'cabo', materials: ['tabua', 'madeira', 'bambu'], qty: 8, origin: 'casco da jangada' },
+      { role: 'reforco', materials: ['galho', 'madeira', 'bambu'], qty: 2, origin: 'mastro' },
+      { role: 'amarra', materials: ['tecido'], qty: 2, origin: 'vela de tecido' },
+      { role: 'amarra', materials: AMARRA, qty: 3, origin: 'amarração da jangada', minTier: 1 },
+    ],
+    productItem: 'jangada',
+    message: 'Projeto completo: jangada com vela! Coloque na água pela mochila — a vela empurra bem mais que o remo.',
+  },
+  {
+    key: 'espada_longa',
+    label: 'Espada longa',
+    icon: 'espada_longa',
+    slots: [
+      { role: 'lamina', materials: FIO_DURO, qty: 3, origin: 'lâmina longa projetada' },
+      { role: 'cabo', materials: CABO, qty: 2, origin: 'punho longo' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra firme', minTier: 2 },
+    ],
+    productTool: 'espada_longa',
+    message: 'Projeto completo: espada longa! Alcance e corte acima da espada comum.',
+  },
+  {
+    // Barco a motor (ideia do Thiago): casco maior que o barco a
+    // remo, motor rudimentar a vapor/lenha desenhado na folha.
+    // Progresso por partes no aparato/mesa, como todo projeto.
+    key: 'barco_motor',
+    label: 'Barco a motor',
+    icon: 'barco_motor',
+    slots: [
+      { role: 'cabo', materials: ['tabua', 'madeira'], qty: 10, origin: 'casco grande' },
+      { role: 'cabeca', materials: ['metal'], qty: 4, origin: 'motor rudimentar' },
+      { role: 'reforco', materials: ['metal'], qty: 2, origin: 'eixo e hélice' },
+      { role: 'amarra', materials: AMARRA, qty: 2, origin: 'amarração do casco', minTier: 1 },
+      { role: 'cunha', materials: ['galho_seco', 'madeira', 'tabua'], qty: 3, origin: 'lenha da caldeira' },
+    ],
+    productItem: 'barco_motor',
+    message: 'Projeto completo: barco a motor! Casco grande e motor rudimentar a lenha — abasteça a caldeira com lenha seca ou madeira e acelere.',
+  },
+  {
+    // Estrutura pronta para a era do foguete: o desenho existe,
+    // as peças ainda não — nada de construir foguete nesta camada.
+    key: 'foguete',
+    label: 'Foguete (desenho futuro)',
+    icon: 'folha_projeto',
+    locked: true,
+    slots: [],
+    message: 'Ainda é só desenho: as peças do foguete não existem nesta ilha.',
+  },
+];
+
+/**
+ * Motor rudimentar do barco a motor: caldeira a lenha. Cada
+ * unidade de combustível rende segundos de motor; velocidade e
+ * consumo crescem juntos (acelerar fundo queima mais rápido).
+ */
+export const MOTOR_FUEL_SECONDS: Partial<Record<ItemId, number>> = {
+  galho_seco: 45,
+  bambu: 60,
+  madeira: 90,
+  tabua: 90,
+  galho: 25,
+};
+export const MOTOR_MAX_SPEED = 9.5;
+export const MOTOR_INITIAL_FUEL = 135;
+
+export function projectByKey(key: string): ProjectDef | null {
+  return PROJECTS.find((project) => project.key === key) ?? null;
+}
+
+/** Progresso de um projeto desenhado, por partes depositadas. */
+export function projectProgress(
+  key: string,
+  sel: ConstructionSelection,
+  ctx: ConstructionContext = {},
+): CraftProgress {
+  const project = projectByKey(key);
+  if (!project || project.locked) {
+    return {
+      material: 0, correct: 0, required: 0, valid: 0, wrong: 0,
+      completeMaterial: false, percent: 0, cap: 0, complete: false,
+    };
+  }
+  const slot = slotProgress(sel, project.slots, false);
+  // Parte de projeto entra na mesa ou no pátio do aparato; fora
+  // deles o progresso trava sem dizer o que falta.
+  const cap = ctx.nearWorkbench || ctx.nearYard ? 1 : 0.45;
+  return {
+    ...slot,
+    percent: Math.min(slot.material, cap),
+    cap,
+    complete: slot.completeMaterial && cap >= 1,
+  };
+}
+
+/**
+ * Partes da arma de projeto a partir das unidades depositadas:
+ * cada unidade entra no encaixe dela, com a condição que tinha.
+ */
+export function projectToolParts(
+  key: string,
+  units: readonly AllocatedUnit[],
+): ItemPart[] {
+  const project = projectByKey(key);
+  if (!project) return [];
+  const pool = [...units];
+  const parts: ItemPart[] = [];
+  for (const slot of project.slots) {
+    let need = slot.qty;
+    const byItem = new Map<string, ItemPart>();
+    while (need > 0) {
+      const idx = pool.findIndex((unit) =>
+        slot.materials.includes(unit.item)
+        && (slot.minTier === undefined
+          || (BINDING_TIER[unit.item] ?? 0) >= slot.minTier));
+      if (idx < 0) break;
+      const unit = pool.splice(idx, 1)[0];
+      const trait = traitFor(slot.role, unit.item, null);
+      const mapKey = `${unit.item}|${unit.condition.toFixed(6)}`;
+      const existing = byItem.get(mapKey);
+      if (existing) existing.qty++;
+      else {
+        byItem.set(mapKey, {
+          role: slot.role,
+          item: unit.item,
+          qty: 1,
+          origin: `${slot.origin} de ${ITEM_META[unit.item].label.toLowerCase()}`,
+          condition: unit.condition,
+          trait: unit.trait ?? trait.trait,
+          wearFactor: unit.wearFactor ?? trait.wearFactor,
+        });
+      }
+      need--;
+    }
+    parts.push(...byItem.values());
+  }
+  return parts;
+}
+
+/**
+ * Caderno do jogador (v13): folhas amarradas na lombada guardam
+ * receitas completadas a 100% — anotar é escolha e consome uma
+ * página em branco; papel novo adiciona página ao mesmo caderno.
+ */
+export interface NotebookNote {
+  key: string;
+  selection: ConstructionSelection;
+}
+
+export interface NotebookState {
+  pages: number;
+  notes: NotebookNote[];
+}
+
+export function normalizeNotebook(raw: unknown): NotebookState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Partial<NotebookState>;
+  const notes: NotebookNote[] = [];
+  if (Array.isArray(data.notes)) {
+    for (const note of data.notes) {
+      if (!note || typeof note.key !== 'string') continue;
+      const selection: ConstructionSelection = {};
+      if (note.selection && typeof note.selection === 'object') {
+        for (const id of ITEM_IDS) {
+          const value = note.selection[id];
+          if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+            selection[id] = Math.min(MAX_QTY_PER_TYPE, Math.floor(value));
+          }
+        }
+      }
+      if (!notes.some((n) => n.key === note.key)) {
+        notes.push({ key: note.key, selection });
+      }
+    }
+  }
+  const pages = typeof data.pages === 'number' && Number.isFinite(data.pages)
+    ? Math.max(notes.length, Math.floor(data.pages))
+    : Math.max(3, notes.length);
+  return { pages, notes };
+}
+
+export function notebookBlankPages(notebook: NotebookState): number {
+  return Math.max(0, notebook.pages - notebook.notes.length);
+}
+
+/** Anota receita completada numa página em branco (escolha). */
+export function annotateNotebook(
+  notebook: NotebookState,
+  key: string,
+  selection: ConstructionSelection,
+): boolean {
+  if (notebookBlankPages(notebook) <= 0) return false;
+  if (notebook.notes.some((note) => note.key === key)) return false;
+  notebook.notes.push({ key, selection: { ...selection } });
+  return true;
+}
+
+/** Papel novo costurado no caderno existente: +1 página. */
+export function addNotebookPage(notebook: NotebookState): number {
+  notebook.pages++;
+  return notebook.pages;
+}
+
+/**
+ * Prensa de papel (v13): fibra macerada e molhada, prensada sob
+ * a pedra e secando com o tempo vira folha. A prensa guarda a
+ * fibra em processamento; papel só nasce nela.
+ */
+export const PAPER_FIBER_PER_SHEET = 3;
+export const PAPER_PRESS_SECONDS = 45;
+export const PAPER_PRESS_FIBER_CAP = 9;
+export const PAPER_PRESS_WATER_CAP = 3;
+
+export interface PaperPressState {
+  fiber: number;
+  water: number;
+  ready: number;
+  /** Segundos restantes da folha prensando; null = prensa livre. */
+  pressing: number | null;
+}
+
+export function initialPaperPress(): PaperPressState {
+  return { fiber: 0, water: 0, ready: 0, pressing: null };
+}
+
+export function normalizePaperPress(raw: unknown): PaperPressState {
+  const base = initialPaperPress();
+  if (!raw || typeof raw !== 'object') return base;
+  const data = raw as Partial<PaperPressState>;
+  const num = (value: unknown, cap: number): number =>
+    typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(0, Math.min(cap, Math.floor(value)))
+      : 0;
+  return {
+    fiber: num(data.fiber, PAPER_PRESS_FIBER_CAP),
+    water: num(data.water, PAPER_PRESS_WATER_CAP),
+    ready: num(data.ready, 12),
+    pressing: typeof data.pressing === 'number' && Number.isFinite(data.pressing)
+      && data.pressing > 0
+      ? Math.min(PAPER_PRESS_SECONDS, data.pressing)
+      : null,
+  };
+}
+
+/** Começa a prensar uma folha: consome fibra macerada e água. */
+export function startPaperPress(state: PaperPressState): boolean {
+  if (state.pressing !== null) return false;
+  if (state.fiber < PAPER_FIBER_PER_SHEET || state.water < 1) return false;
+  state.fiber -= PAPER_FIBER_PER_SHEET;
+  state.water -= 1;
+  state.pressing = PAPER_PRESS_SECONDS;
+  return true;
+}
+
+/** Tempo passa na prensa: folha seca fica pronta para coletar. */
+export function advancePaperPress(
+  state: PaperPressState,
+  dt: number,
+): { finished: boolean } {
+  if (state.pressing === null || dt <= 0) return { finished: false };
+  state.pressing -= dt;
+  if (state.pressing > 0) return { finished: false };
+  state.pressing = null;
+  state.ready++;
+  return { finished: true };
+}
 
 /** Concha como recipiente: encher na água vira "concha com água". */
 export function fillShell(inv: Inventory): boolean {
@@ -1111,6 +1654,7 @@ export function typicalWearAmount(kind: ToolKind): number {
     case 'martelo': case 'martelo_pedra': return 0.035;
     case 'adaga': return 0.02;
     case 'espada': return 0.018;
+    case 'espada_longa': return 0.016;
     case 'faca': return 0.02;
     case 'faca_pedra': return 0.016;
     case 'lanca': case 'lanca_longa': return 0.025;
@@ -1149,7 +1693,7 @@ export function toolComponentUnits(tool: CraftedItem): number {
 }
 
 const TOOL_BASE_POWER: Record<ToolKind, number> = {
-  faca: 0.7, faca_pedra: 1.0, adaga: 1.25, espada: 1.55,
+  faca: 0.7, faca_pedra: 1.0, adaga: 1.25, espada: 1.55, espada_longa: 2.05,
   machado: 1.4, machado_grande: 2.1,
   lanca: 1.1, lanca_longa: 1.35,
   picareta: 1.4, picareta_reforcada: 2.1,
@@ -1196,6 +1740,7 @@ export function toolSwingFactor(kind: ToolKind): number {
     case 'martelo_pedra': return 0.68;
     case 'picareta_reforcada': return 0.82;
     case 'lanca_longa': return 0.8;
+    case 'espada_longa': return 0.88;
     case 'machado': case 'martelo': case 'picareta': case 'pa': return 0.92;
     default: return 1;
   }
@@ -1208,6 +1753,7 @@ export function toolSwingCooldown(kind: ToolKind): number {
     case 'martelo_pedra': return 0.62;
     case 'lanca_longa': return 0.52;
     case 'picareta_reforcada': return 0.45;
+    case 'espada_longa': return 0.28;
     case 'pa': return 0.3;
     default: return 0;
   }
@@ -1217,6 +1763,7 @@ export function toolSwingCooldown(kind: ToolKind): number {
 export function toolReachBonus(kind: ToolKind | null | undefined): number {
   if (kind === 'lanca_longa') return 1.4;
   if (kind === 'lanca') return 0.5;
+  if (kind === 'espada_longa') return 0.65;
   if (kind === 'espada') return 0.3;
   if (kind === 'pa') return 0.2;
   if (kind === 'espeto') return 0.4;
@@ -1228,7 +1775,7 @@ export const PICK_KINDS: ToolKind[] = ['picareta', 'picareta_reforcada'];
 export const IMPACT_KINDS: ToolKind[] = [
   'machado', 'machado_grande', 'martelo', 'martelo_pedra', 'picareta', 'picareta_reforcada',
 ];
-export const CUT_KINDS: ToolKind[] = ['faca', 'faca_pedra', 'adaga', 'espada', 'machado', 'machado_grande'];
+export const CUT_KINDS: ToolKind[] = ['faca', 'faca_pedra', 'adaga', 'espada', 'espada_longa', 'machado', 'machado_grande'];
 
 export function clampWearFactor(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.min(2, Math.max(0.3, v)) : 1;
@@ -1585,6 +2132,8 @@ export const BOOK_RECIPES = [
   'patio',
   // v12: luz portátil, pesca e barco.
   'tocha', 'lampiao', 'vara_pesca', 'barco',
+  // v13: papel, caderno e folha de projetos.
+  'prensa_papel', 'caderno', 'folha_projeto',
 ] as const;
 /**
  * Cada página solta traz a construção dela E uma variação. As
@@ -1709,6 +2258,18 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   barco: {
     title: 'Barco de troncos',
     body: 'Cinco peças de tábua, madeira ou bambu amarradas com duas cordas viram casco. É construção grande: só sai perto de uma mesa de trabalho ou no pátio do aparato, talhando com ferramenta de corte. Coloque na água pela mochila, mire e embarque. W rema para a frente com inércia de verdade — o casco continua deslizando ao soltar — A e D viram remando, S freia e dá ré devagar. Na areia ele encalha: desembarque com E e empurre de volta remando para trás, ou lance de novo em água mais funda. Tronco segurado vai de carga no casco.',
+  },
+  prensa_papel: {
+    title: 'Prensa de papel',
+    body: 'Duas pranchas de tábua ou madeira, dois pés de estrutura, uma pedra de peso e uma amarra: é o item exclusivo do papel. Coloque no chão, macere fibra nela — três fibras por folha —, molhe com a concha de água e prense: a pedra aperta, o tempo seca, e a folha pronta se coleta mirando na prensa. Papel não sai na mão nem na mesa; só prensando.',
+  },
+  caderno: {
+    title: 'Caderno',
+    body: 'Três papéis amarrados na lombada viram caderno. Receita que você completar inteira pode ser anotada numa página em branco, com o desenho da combinação — anotar é escolha, porque página em branco é recurso. Papel novo costurado no caderno adiciona página ao mesmo caderno, na aba Diário.',
+  },
+  folha_projeto: {
+    title: 'Folha de projeto',
+    body: 'Dois papéis colados com fibra fazem folha grande, de projeto. Nela se desenha o que é grande demais para receita simples — jangada com vela, arma melhor, e um dia o foguete. Desenhado o projeto, as partes entram na mesa ou no pátio do aparato, e o progresso sobe por partes até completar.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',

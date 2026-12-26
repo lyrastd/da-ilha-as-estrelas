@@ -35,9 +35,17 @@ import {
   emptyInventory, evaluateConstruction, migrateCrafted, migrateLoose,
   CONSTRUCTION_FAIL_MESSAGE, drinkShell, fillShell, returnPart, toolComponentUnits, toolIntegrity,
   recipeLine, toolDisplayName, toolPower, toolReachBonus, toolSwingCooldown, toolSwingFactor,
+  MOTOR_FUEL_SECONDS, MOTOR_INITIAL_FUEL, MOTOR_MAX_SPEED, PAPER_FIBER_PER_SHEET,
+  PAPER_PRESS_FIBER_CAP, PAPER_PRESS_WATER_CAP, PROJECTS, addNotebookPage,
+  advancePaperPress, annotateNotebook, craftTargetProgress, craftTargets,
+  initialPaperPress, normalizeNotebook, normalizePaperPress,
+  notebookBlankPages, projectByKey, projectProgress, projectToolParts,
+  recipeDrawing, startPaperPress,
   toolDurabilityHits, totalAvailable, weakestPartCondition, wearToolParts,
-  type BookSpot, type ConstructionSelection, type CraftedItem, type Inventory,
-  type ItemId, type LoosePart, type ToolKind,
+  type AllocatedUnit, type BookSpot, type ConstructionContext,
+  type ConstructionSelection, type CraftedItem, type Inventory,
+  type ItemId, type LoosePart, type NotebookState, type PaperPressState,
+  type ToolKind,
 } from './items';
 import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
@@ -198,7 +206,22 @@ interface ResourceItem {
 /** Estrutura colocável no chão (fogueira/abrigo/mesa e variações). */
 export type PlacedKind =
   | 'fogueira' | 'fogueira_grande' | 'abrigo' | 'abrigo_reforcado' | 'mesa'
-  | 'lampiao' | 'barco';
+  | 'lampiao' | 'barco'
+  // v13: prensa de papel e veículos de projeto.
+  | 'prensa_papel' | 'jangada' | 'barco_motor';
+
+/** Mesa guardando itens de verdade (v13): unidades com desgaste. */
+export interface WorkbenchState {
+  mode: 'inventar' | 'alvo';
+  target: string | null;
+  stored: AllocatedUnit[];
+}
+
+/** Projeto desenhado na folha, com as partes já depositadas. */
+export interface ActiveProject {
+  key: string;
+  stored: AllocatedUnit[];
+}
 export interface PlacedStructure {
   kind: PlacedKind;
   x: number; y: number; z: number; rot: number;
@@ -227,12 +250,19 @@ export interface PlacedStructure {
     speed: number;
     grounded: boolean;
     cargoLogId: string | null;
+    /** Segundos de lenha na caldeira (só barco a motor). */
+    fuel?: number;
   };
+  /** Mesa de trabalho guardando itens/modo/alvo (v13). */
+  workbench?: WorkbenchState;
+  /** Prensa de papel: fibra, água, folhas prontas, prensando. */
+  press?: PaperPressState;
 }
 const PLACED_KINDS: PlacedKind[] = [
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa',
-  'lampiao', 'barco',
+  'lampiao', 'barco', 'prensa_papel', 'jangada', 'barco_motor',
 ];
+const BOAT_KINDS: PlacedKind[] = ['barco', 'jangada', 'barco_motor'];
 function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
   return kind === 'fogueira' || kind === 'fogueira_grande';
 }
@@ -283,6 +313,12 @@ interface SaveData {
   graphics?: GraphicsSettings;
   /** Camada 5: troncos físicos, pátio do aparato e tronco segurado. */
   layer5?: Layer5Save;
+  /** v13: caderno, projetos desenhados e receitas completadas. */
+  notebook?: NotebookState | null;
+  projects?: ActiveProject[];
+  completedSelections?: Record<string, ConstructionSelection>;
+  craftMode?: 'inventar' | 'alvo';
+  craftTarget?: string | null;
 }
 
 const dummy = new THREE.Object3D();
@@ -704,6 +740,15 @@ export class ResourceSystem {
   private discoveries = new Set<string>();
   private equippedId: string | null = null;
   private fusionSelection: ConstructionSelection = {};
+  // v13: construção com progresso, caderno e projetos.
+  private craftMode: 'inventar' | 'alvo' = 'inventar';
+  private craftTarget: string | null = null;
+  private notebook: NotebookState | null = null;
+  private projects: ActiveProject[] = [];
+  private completedSelections: Record<string, ConstructionSelection> = {};
+  private aimedPress: PlacedStructure | null = null;
+  private motorSoundT = 0;
+  private motorWasRunning = false;
   private backpackTab: 'recursos' | 'ferramentas' | 'construir' | 'diario' = 'recursos';
   private fusionMsg = '';
   private placed: PlacedStructure[] = [];
@@ -1168,7 +1213,7 @@ export class ResourceSystem {
       if (Math.hypot(x - rock.x, z - rock.z) <= radius) candidates.push(top);
     });
     for (const pl of this.placed) {
-      if (pl.kind !== 'mesa' && !(pl.collapsed
+      if (pl.kind !== 'mesa' && pl.kind !== 'prensa_papel' && !(pl.collapsed
         && (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'))) continue;
       const dx = x - pl.x;
       const dz = z - pl.z;
@@ -1179,8 +1224,8 @@ export class ResourceSystem {
       // Mesa em pé é plataforma de trabalho; desabada, escombro
       // baixo que dá para subir/atravessar sem prender.
       const top = pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.38 : pl.y + 0.84;
-      const halfX = pl.kind === 'mesa' ? 0.95 : 1.7;
-      const halfZ = pl.kind === 'mesa' ? 0.55 : 1.3;
+      const halfX = pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 0.95 : 1.7;
+      const halfZ = pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 0.55 : 1.3;
       if (Math.abs(lx) <= halfX && Math.abs(lz) <= halfZ && top <= feetY + 0.68) {
         candidates.push(top);
       }
@@ -1218,7 +1263,7 @@ export class ResourceSystem {
   dynamicColliders(): CircleCollider[] {
     const out = this.exploration.dynamicColliders();
     for (const pl of this.placed) {
-      if (pl.kind === 'mesa') {
+      if (pl.kind === 'mesa' || pl.kind === 'prensa_papel') {
         out.push({
           x: pl.x, z: pl.z, radius: 0.8,
           topY: pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.5 : pl.y + 0.8,
@@ -1326,11 +1371,93 @@ export class ResourceSystem {
     return result;
   }
 
+  /** Mesa de trabalho válida mais próxima (guarda itens, v13). */
+  private nearestWorkbench(): PlacedStructure | null {
+    let best: PlacedStructure | null = null;
+    let bestDist = Infinity;
+    for (const pl of this.placed) {
+      if (pl.kind !== 'mesa' || pl.collapsed) continue;
+      const dist = Math.hypot(
+        pl.x - this.lastPlayerPos.x, pl.z - this.lastPlayerPos.z,
+      );
+      if (dist > 3.2 || dist >= bestDist) continue;
+      if (Math.abs(this.lastPlayerPos.y - (pl.y + CONFIG.player.eyeHeight)) >= 2.5) continue;
+      best = pl;
+      bestDist = dist;
+    }
+    if (best && !best.workbench) {
+      best.workbench = { mode: 'inventar', target: null, stored: [] };
+    }
+    return best;
+  }
+
   /** Perto de uma mesa de trabalho colocada (libera o complexo). */
   private nearWorkbench(): boolean {
-    return this.placed.some((pl) => pl.kind === 'mesa' && !pl.collapsed
-      && Math.hypot(pl.x - this.lastPlayerPos.x, pl.z - this.lastPlayerPos.z) <= 3.2
-      && Math.abs(this.lastPlayerPos.y - (pl.y + CONFIG.player.eyeHeight)) < 2.5);
+    return this.nearestWorkbench() !== null;
+  }
+
+  /** Dentro/perto do pátio do aparato (projeto grande entra). */
+  private nearYard(): boolean {
+    return this.yard !== null
+      && Math.hypot(
+        this.yard.x - this.lastPlayerPos.x,
+        this.yard.z - this.lastPlayerPos.z,
+      ) <= YARD_RADIUS + 1.5;
+  }
+
+  private constructionContext(): ConstructionContext {
+    return {
+      tools: this.crafted.map((c) => c.kind),
+      equipped: this.equipped()?.kind ?? null,
+      nearWorkbench: this.nearWorkbench(),
+      nearYard: this.nearYard(),
+    };
+  }
+
+  /** Chaves conhecidas: descobertas + livro/páginas lidos. */
+  private knownRecipeKeys(): Set<string> {
+    const known = new Set<string>(this.discoveries);
+    if (this.exploration.state.bookTaken) {
+      for (const key of BOOK_RECIPES) known.add(key);
+    }
+    for (const spot of this.exploration.state.pagesTaken) {
+      for (const key of PAGE_RECIPES[spot]) known.add(key);
+    }
+    return known;
+  }
+
+  /** Seleção (contagem) das unidades guardadas numa mesa/projeto. */
+  private selectionFromUnits(
+    units: readonly AllocatedUnit[],
+  ): ConstructionSelection {
+    const selection: ConstructionSelection = {};
+    for (const unit of units) {
+      selection[unit.item] = (selection[unit.item] ?? 0) + 1;
+    }
+    return selection;
+  }
+
+  /** Normaliza unidades guardadas vindas do save (sem inventar). */
+  private normalizeStoredUnits(raw: unknown): AllocatedUnit[] {
+    if (!Array.isArray(raw)) return [];
+    const out: AllocatedUnit[] = [];
+    for (const unit of raw) {
+      if (!unit || typeof unit !== 'object') continue;
+      const data = unit as Partial<AllocatedUnit>;
+      if (!data.item || !ITEM_IDS.includes(data.item)) continue;
+      out.push({
+        item: data.item,
+        condition: typeof data.condition === 'number'
+          && Number.isFinite(data.condition)
+          ? Math.max(0, Math.min(1, data.condition)) : 1,
+        origin: typeof data.origin === 'string' ? data.origin : 'guardado',
+        trait: typeof data.trait === 'string' ? data.trait : undefined,
+        wearFactor: typeof data.wearFactor === 'number'
+          && Number.isFinite(data.wearFactor) ? data.wearFactor : undefined,
+      });
+      if (out.length >= 72) break;
+    }
+    return out;
   }
 
 
@@ -1537,7 +1664,7 @@ export class ResourceSystem {
     const local = (lx: number, lz: number) => rotatedPoint(
       pl.x, pl.z, lx, lz, pl.rot,
     );
-    if (pl.kind === 'mesa') {
+    if (pl.kind === 'mesa' || pl.kind === 'prensa_papel') {
       return {
         tips: [local(-0.8, -0.42), local(0.8, -0.42),
           local(-0.8, 0.42), local(0.8, 0.42)],
@@ -1593,7 +1720,7 @@ export class ResourceSystem {
 
   private evaluatePlacedSupport(pl: PlacedStructure, instant: boolean): void {
     // Lampião é pequeno/pendurado e barco flutua: sem apoio de estrutura.
-    if (pl.kind === 'lampiao' || pl.kind === 'barco') return;
+    if (pl.kind === 'lampiao' || BOAT_KINDS.includes(pl.kind)) return;
     if (pl.collapsed) {
       this.placedPoseTarget.set(pl, {
         drop: pl.drop ?? 0.8, tiltX: pl.tiltX ?? 0, tiltZ: pl.tiltZ ?? 0,
@@ -1652,7 +1779,7 @@ export class ResourceSystem {
     const dir = collapseDirection(support, pl.x, pl.z, pl.rot + 1.3);
     const depCenter = this.wildlife.depressionAt(pl.x, pl.z);
     const tiltAmount = isCampfireKind(pl.kind) ? 0.3
-      : pl.kind === 'mesa' ? 0.52 : 0.56;
+      : pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 0.52 : 0.56;
     const tilt = this.tiltForDirection(pl.rot, dir, tiltAmount);
     pl.collapsed = true;
     pl.collapseDirX = dir.x;
@@ -1671,13 +1798,15 @@ export class ResourceSystem {
       pl.tiltZ = target.tiltZ;
       this.applyPlacedPose(pl);
     } else {
-      this.pushPlayerOut(pl.x, pl.z, pl.kind === 'mesa' ? 1.3 : 2.1);
+      this.pushPlayerOut(pl.x, pl.z, pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 1.3 : 2.1);
       this.wildlife.spawnDust(
         new THREE.Vector3(pl.x, pl.y + 0.4, pl.z), 46,
       );
       this.showTextPopup(
         pl.kind === 'mesa'
           ? 'A mesa desabou sem base — escombros coletáveis'
+          : pl.kind === 'prensa_papel'
+            ? 'A prensa desabou sem base — escombros coletáveis'
           : pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'
             ? 'O abrigo desabou sem base — escombros coletáveis'
             : 'A fogueira desabou sem base — pedras e cinzas ficam',
@@ -1842,10 +1971,26 @@ export class ResourceSystem {
   private collectRubble(pl: PlacedStructure): void {
     const returns: Array<[ItemId, number]> = pl.kind === 'mesa'
       ? [['tabua', 1], ['madeira', 2], ['corda', 1]]
-      : pl.kind === 'abrigo_reforcado'
-        ? [['madeira', 7], ['corda_grossa', 1]]
-        : [['madeira', 4], ['corda', 1]];
+      : pl.kind === 'prensa_papel'
+        ? [['tabua', 1], ['madeira', 2], ['pedra', 1], ['corda', 1]]
+        : pl.kind === 'abrigo_reforcado'
+          ? [['madeira', 7], ['corda_grossa', 1]]
+          : [['madeira', 4], ['corda', 1]];
     for (const [id, qty] of returns) this.gainItem(id, qty, true);
+    // Nada guardado some no desabamento: itens da mesa voltam
+    // com o desgaste, fibra/folhas da prensa voltam também.
+    if (pl.workbench) {
+      for (const unit of pl.workbench.stored) {
+        returnPart(
+          this.inventory, this.looseParts, unit.item, 1,
+          unit.condition, unit.origin, unit.trait, unit.wearFactor,
+        );
+      }
+    }
+    if (pl.press) {
+      if (pl.press.fiber > 0) this.gainItem('fibra', pl.press.fiber, true);
+      if (pl.press.ready > 0) this.gainItem('papel', pl.press.ready, true);
+    }
     this.placed = this.placed.filter((other) => other !== pl);
     this.placedGroups.delete(pl);
     this.placedPoseTarget.delete(pl);
@@ -2484,7 +2629,7 @@ export class ResourceSystem {
                 return coast.inland > 1 && terrainHeight(vx, vz) > 0.25
                   && terrainSlope(vx, vz) < 0.45;
               };
-              if (pl.kind !== 'barco' && pl.kind !== 'lampiao' && !valid(x, z)) {
+              if (!BOAT_KINDS.includes(pl.kind) && pl.kind !== 'lampiao' && !valid(x, z)) {
                 let found = false;
                 for (let ring = 2; ring <= 20 && !found; ring += 2) {
                   for (let step = 0; step < 16; step++) {
@@ -2530,14 +2675,32 @@ export class ResourceSystem {
                 placed.lamp.tool.fuel = portableFuelSeconds('lampiao', placed.lamp.tool.parts);
               }
             }
-            if (pl.kind === 'barco') {
+            if (BOAT_KINDS.includes(pl.kind)) {
               placed.boat = {
                 speed: 0,
                 grounded: pl.boat?.grounded === true,
                 cargoLogId: typeof pl.boat?.cargoLogId === 'string'
                   ? pl.boat.cargoLogId : null,
+                fuel: pl.kind === 'barco_motor'
+                  ? (typeof pl.boat?.fuel === 'number'
+                    && Number.isFinite(pl.boat.fuel)
+                    ? Math.max(0, pl.boat.fuel) : MOTOR_INITIAL_FUEL)
+                  : undefined,
               };
               placed.y = Math.max(placed.y, -0.12);
+            }
+            if (pl.kind === 'mesa') {
+              const wb = (pl as PlacedStructure).workbench;
+              placed.workbench = {
+                mode: wb?.mode === 'alvo' ? 'alvo' : 'inventar',
+                target: typeof wb?.target === 'string' ? wb.target : null,
+                stored: this.normalizeStoredUnits(wb?.stored),
+              };
+            }
+            if (pl.kind === 'prensa_papel') {
+              placed.press = normalizePaperPress(
+                (pl as PlacedStructure).press,
+              );
             }
             if (isCampfireKind(pl.kind)) {
               // Save antigo (acesa com prazo / apagada) migra para
@@ -2659,6 +2822,34 @@ export class ResourceSystem {
         const roast = normalizeRoast(data.skewerMeat.roast, 'espeto');
         if (roast) this.skewerMeat = { toolId: data.skewerMeat.toolId, roast };
       }
+      // v13: caderno, projetos desenhados e modo de construção.
+      this.notebook = normalizeNotebook(data.notebook);
+      if (this.notebook) this.inventory.caderno = Math.max(1, this.inventory.caderno);
+      if (Array.isArray(data.projects)) {
+        this.projects = data.projects
+          .filter((project) => project && typeof project.key === 'string'
+            && projectByKey(project.key) && !projectByKey(project.key)!.locked)
+          .map((project) => ({
+            key: project.key,
+            stored: this.normalizeStoredUnits(project.stored),
+          }));
+      }
+      if (data.completedSelections && typeof data.completedSelections === 'object') {
+        for (const [key, selection] of Object.entries(data.completedSelections)) {
+          if (!selection || typeof selection !== 'object') continue;
+          const clean: ConstructionSelection = {};
+          for (const id of ITEM_IDS) {
+            const value = selection[id];
+            if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+              clean[id] = Math.min(MAX_QTY_PER_TYPE, Math.floor(value));
+            }
+          }
+          if (Object.keys(clean).length > 0) this.completedSelections[key] = clean;
+        }
+      }
+      this.craftMode = data.craftMode === 'alvo' ? 'alvo' : 'inventar';
+      this.craftTarget = typeof data.craftTarget === 'string'
+        ? data.craftTarget : null;
     } catch {
       // localStorage indisponível (arquivo local restrito): joga sem salvar.
     }
@@ -2731,6 +2922,11 @@ export class ResourceSystem {
         season: seasonAt(this.gameHours).season,
         dayInSeason: seasonAt(this.gameHours).dayInSeason,
         graphics: { ...this.graphicsSettings },
+        notebook: this.notebook,
+        projects: this.projects,
+        completedSelections: this.completedSelections,
+        craftMode: this.craftMode,
+        craftTarget: this.craftTarget,
         layer5: {
           seeded: this.logsSeeded,
           logs: this.logs.map((l) => ({ ...l })),
@@ -2876,7 +3072,8 @@ export class ResourceSystem {
           const isFire = id === 'fogueira' || id === 'fogueira_grande';
           placeBtn.textContent = isFire ? 'Armar no chão…'
             : id === 'tripe' ? 'Montar na fogueira mirada'
-              : id === 'barco' ? 'Colocar na água…' : 'Colocar aqui';
+              : BOAT_KINDS.includes(id as PlacedKind)
+                ? 'Colocar na água…' : 'Colocar aqui';
           placeBtn.addEventListener('click', () => {
             if (isFire) this.startCampfirePlacement(id as CampfireKind);
             else this.placeStructure(id as PlacedKind | 'tripe');
@@ -2889,6 +3086,35 @@ export class ResourceSystem {
           drinkBtn.textContent = 'Beber';
           drinkBtn.addEventListener('click', () => { this.togglePanel(false); this.drinkShellWater(); });
           actions.appendChild(drinkBtn);
+        }
+        if (id === 'papel' && this.inventory[id] > 0 && this.notebook) {
+          const pageBtn = document.createElement('button');
+          pageBtn.type = 'button';
+          pageBtn.textContent = 'Adicionar página ao caderno';
+          pageBtn.addEventListener('click', () => this.addPaperToNotebook());
+          actions.appendChild(pageBtn);
+        }
+        if (id === 'caderno' && this.notebook) {
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.textContent = 'Abrir no Diário';
+          openBtn.addEventListener('click', () => this.setBackpackTab('diario'));
+          actions.appendChild(openBtn);
+        }
+        if (id === 'folha_projeto' && this.inventory[id] > 0) {
+          const drawBtn = document.createElement('button');
+          drawBtn.type = 'button';
+          drawBtn.textContent = 'Desenhar projeto…';
+          drawBtn.addEventListener('click', () => this.setBackpackTab('construir'));
+          actions.appendChild(drawBtn);
+        }
+        if (this.boatAboard?.kind === 'barco_motor'
+          && MOTOR_FUEL_SECONDS[id] !== undefined && this.inventory[id] > 0) {
+          const fuelBtn = document.createElement('button');
+          fuelBtn.type = 'button';
+          fuelBtn.textContent = 'Abastecer a caldeira';
+          fuelBtn.addEventListener('click', () => this.refuelMotor(id));
+          actions.appendChild(fuelBtn);
         }
         if (id === 'concha' && this.inventory[id] > 0) {
           const holdBtn = document.createElement('button');
@@ -2917,17 +3143,89 @@ export class ResourceSystem {
 
   // --- Construção (painel) ------------------------------------------------
 
+  /**
+   * Construção com progresso (v13): INVENTAR é o experimento livre
+   * de sempre; PRETENDO CRIAR escolhe entre básico/descoberto sem
+   * ver a receita e o progresso sobe conforme os recursos certos
+   * entram — quanto falta, nunca o quê. Perto de uma mesa, os
+   * itens ficam guardados nela de verdade; à mão, a seleção é
+   * temporária e o complexo trava antes de completar, sem dica.
+   */
   private refreshFusionUi(): void {
     const grid = document.getElementById('fusion-grid');
     const slots = document.getElementById('fusion-slots');
     const fuseBtn = document.getElementById('btn-fuse') as HTMLButtonElement | null;
     const msg = document.getElementById('fusion-msg');
     if (!grid || !slots || !fuseBtn) return;
+    const bench = this.nearestWorkbench();
+    const mode = bench ? bench.workbench!.mode : this.craftMode;
+    const target = bench ? bench.workbench!.target : this.craftTarget;
+    const selection = bench
+      ? this.selectionFromUnits(bench.workbench!.stored)
+      : this.fusionSelection;
+    const contextEl = document.getElementById('craft-context');
+    if (contextEl) {
+      contextEl.textContent = bench
+        ? 'Na mesa de trabalho — os itens colocados ficam guardados nela.'
+        : 'À mão — tentativa rápida; o complexo trava sem mesa ou auxílio.';
+    }
+    const inventBtn = document.getElementById('btn-craft-invent');
+    const targetBtn = document.getElementById('btn-craft-target');
+    inventBtn?.classList.toggle('active', mode === 'inventar');
+    targetBtn?.classList.toggle('active', mode === 'alvo');
+    const title = document.getElementById('fusion-title');
+    if (title) {
+      title.textContent = mode === 'alvo'
+        ? 'Coloque os recursos: o progresso sobe conforme acerta'
+        : 'Inventar: a proporção define, o excedente reforça (até 6 tipos, quantidade com +/−)';
+    }
+    // Alvos: básicos sempre; não liberado fica oculto.
+    const targetsEl = document.getElementById('craft-targets');
+    if (targetsEl) {
+      targetsEl.innerHTML = '';
+      if (mode === 'alvo') {
+        for (const craftTarget of craftTargets(this.knownRecipeKeys())) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `craft-target${target === craftTarget.key ? ' selected' : ''}`;
+          btn.innerHTML = `${iconSvg(craftTarget.icon, 30)}<span></span>`;
+          btn.lastElementChild!.textContent = craftTarget.label;
+          btn.addEventListener('click', () => {
+            if (bench) bench.workbench!.target = craftTarget.key;
+            else this.craftTarget = craftTarget.key;
+            sounds.ui('confirmar');
+            this.refreshFusionUi();
+            this.save();
+          });
+          targetsEl.appendChild(btn);
+        }
+      }
+    }
+    // Progresso do alvo escolhido (quanto falta, nunca o quê).
+    const progressEl = document.getElementById('craft-progress');
+    if (progressEl) {
+      const show = mode === 'alvo' && target !== null;
+      progressEl.classList.toggle('hidden', !show);
+      if (show) {
+        const progress = craftTargetProgress(
+          target, selection, this.constructionContext(),
+        );
+        const label = document.getElementById('craft-progress-label');
+        const pct = document.getElementById('craft-progress-pct');
+        const fill = document.getElementById('craft-progress-fill');
+        const targetLabel = craftTargets(this.knownRecipeKeys())
+          .find((t) => t.key === target)?.label ?? target;
+        if (label) label.textContent = targetLabel;
+        if (pct) pct.textContent = `${Math.round(progress.percent * 100)}%`;
+        if (fill) fill.style.width = `${Math.round(progress.percent * 100)}%`;
+        progressEl.classList.toggle('complete', progress.complete);
+      }
+    }
     grid.innerHTML = '';
     for (const id of ITEM_IDS) {
       if ((PLACED_KINDS as string[]).includes(id) || id === 'concha_agua' || id === 'tripe' || id === 'patio') continue;
       const have = this.total(id);
-      const selected = (this.fusionSelection[id] ?? 0) > 0;
+      const selected = (selection[id] ?? 0) > 0;
       if (have === 0 && !selected) continue;
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2953,12 +3251,15 @@ export class ResourceSystem {
         note.textContent = wornLabel.replace(/^ · /, '');
         btn.appendChild(note);
       }
-      btn.disabled = have === 0;
+      btn.disabled = have === 0 && !selected;
       btn.addEventListener('click', () => {
-        if (selected) delete this.fusionSelection[id];
-        else if (Object.keys(this.fusionSelection).length < MAX_COMPONENTS) this.fusionSelection[id] = 1;
-        else this.fusionMsg = CONSTRUCTION_FAIL_MESSAGE;
-        this.refreshFusionUi();
+        if (selected) this.changeCraftQty(id, -(selection[id] ?? 0));
+        else if (Object.keys(selection).length < MAX_COMPONENTS) {
+          this.changeCraftQty(id, 1);
+        } else {
+          this.fusionMsg = CONSTRUCTION_FAIL_MESSAGE;
+          this.refreshFusionUi();
+        }
       });
       grid.appendChild(btn);
     }
@@ -2967,60 +3268,136 @@ export class ResourceSystem {
     }
     slots.innerHTML = '';
     for (const id of ITEM_IDS) {
-      const q = this.fusionSelection[id] ?? 0;
+      const q = selection[id] ?? 0;
       if (q <= 0) continue;
       const row = document.createElement('div');
       row.className = 'fusion-slot';
       const label = document.createElement('span');
-      label.innerHTML = `${iconSvg(id, 20)} ${ITEM_META[id].label}`;
+      label.innerHTML = `${iconSvg(id, 20)} ${ITEM_META[id].label}${bench ? ' · na mesa' : ''}`;
       label.style.flex = '1';
       const minus = document.createElement('button');
       minus.type = 'button'; minus.className = 'qty-btn'; minus.textContent = '−';
-      minus.addEventListener('click', () => {
-        const next = q - 1;
-        if (next <= 0) delete this.fusionSelection[id];
-        else this.fusionSelection[id] = next;
-        this.refreshFusionUi();
-      });
+      minus.addEventListener('click', () => this.changeCraftQty(id, -1));
       const qtyEl = document.createElement('strong');
       qtyEl.textContent = `${q}/${MAX_QTY_PER_TYPE}`;
       const plus = document.createElement('button');
       plus.type = 'button'; plus.className = 'qty-btn'; plus.textContent = '+';
-      plus.disabled = q >= Math.min(this.total(id), MAX_QTY_PER_TYPE);
-      plus.addEventListener('click', () => {
-        this.fusionSelection[id] = Math.min(this.total(id), q + 1, MAX_QTY_PER_TYPE);
-        this.refreshFusionUi();
-      });
+      plus.disabled = q >= MAX_QTY_PER_TYPE || this.total(id) <= 0;
+      plus.addEventListener('click', () => this.changeCraftQty(id, 1));
       row.append(label, minus, qtyEl, plus);
       slots.appendChild(row);
     }
-    fuseBtn.disabled = Object.keys(this.fusionSelection).length === 0;
+    fuseBtn.disabled = Object.keys(selection).length === 0;
     if (msg) msg.textContent = this.fusionMsg;
+    this.refreshProjectUi();
+  }
+
+  /** Progresso atual do alvo (para som quando sobe/completa). */
+  private currentCraftProgress(): number | null {
+    const bench = this.nearestWorkbench();
+    const mode = bench ? bench.workbench!.mode : this.craftMode;
+    const target = bench ? bench.workbench!.target : this.craftTarget;
+    if (mode !== 'alvo' || !target) return null;
+    const selection = bench
+      ? this.selectionFromUnits(bench.workbench!.stored)
+      : this.fusionSelection;
+    return craftTargetProgress(
+      target, selection, this.constructionContext(),
+    ).percent;
+  }
+
+  /**
+   * Muda a quantidade de um item na construção: na mesa, deposita
+   * ou retira unidade de verdade (com desgaste); à mão, só a
+   * seleção temporária. Progresso que sobe toca o som dele.
+   */
+  private changeCraftQty(id: ItemId, delta: number): void {
+    const before = this.currentCraftProgress();
+    const bench = this.nearestWorkbench();
+    if (bench) {
+      const stored = bench.workbench!.stored;
+      if (delta > 0) {
+        const take = Math.min(
+          delta, this.total(id),
+          MAX_QTY_PER_TYPE - (this.selectionFromUnits(stored)[id] ?? 0),
+        );
+        if (take > 0) {
+          stored.push(...allocateConsumption(
+            this.inventory, this.looseParts, { [id]: take },
+          ));
+        }
+      } else {
+        let remove = Math.min(-delta, stored.filter((u) => u.item === id).length);
+        while (remove > 0) {
+          const idx = stored.map((u) => u.item).lastIndexOf(id);
+          if (idx < 0) break;
+          const unit = stored.splice(idx, 1)[0];
+          returnPart(
+            this.inventory, this.looseParts, unit.item, 1,
+            unit.condition, unit.origin, unit.trait, unit.wearFactor,
+          );
+          remove--;
+        }
+      }
+      this.refreshCounts();
+      this.save();
+    } else if (delta > 0) {
+      const q = this.fusionSelection[id] ?? 0;
+      this.fusionSelection[id] = Math.min(
+        this.total(id), q + delta, MAX_QTY_PER_TYPE,
+      );
+    } else {
+      const next = (this.fusionSelection[id] ?? 0) + delta;
+      if (next <= 0) delete this.fusionSelection[id];
+      else this.fusionSelection[id] = next;
+    }
+    const after = this.currentCraftProgress();
+    if (before !== null && after !== null && after > before + 0.001) {
+      if (after >= 0.999) sounds.craftComplete();
+      else sounds.craftProgress(after);
+    }
+    this.refreshFusionUi();
+  }
+
+  /** Troca inventar ↔ pretendo criar (na mesa ou à mão). */
+  private setCraftMode(mode: 'inventar' | 'alvo'): void {
+    const bench = this.nearestWorkbench();
+    if (bench) bench.workbench!.mode = mode;
+    else this.craftMode = mode;
+    sounds.ui('confirmar');
+    this.refreshFusionUi();
+    this.save();
   }
 
   /**
    * Tenta construir a seleção: inválida ou sem auxílio/mesa/recurso
    * específico não consome nada e NÃO dá dica — só "Não deu certo.".
+   * No modo alvo, produto diferente do pretendido também falha
+   * sem consumir: o progresso já dizia que não estava completo.
    */
   private tryFuse(): void {
-    const result = evaluateConstruction(this.fusionSelection, {
-      tools: this.crafted.map((c) => c.kind),
-      equipped: this.equipped()?.kind ?? null,
-      nearWorkbench: this.nearWorkbench(),
-      nearYard: this.yard !== null
-        && Math.hypot(this.yard.x - this.lastPlayerPos.x, this.yard.z - this.lastPlayerPos.z)
-          <= YARD_RADIUS + 1.5,
-    });
-    this.fusionMsg = result.message;
-    if (!result.ok || !result.product) {
+    const bench = this.nearestWorkbench();
+    const mode = bench ? bench.workbench!.mode : this.craftMode;
+    const target = bench ? bench.workbench!.target : this.craftTarget;
+    const selection = bench
+      ? this.selectionFromUnits(bench.workbench!.stored)
+      : { ...this.fusionSelection };
+    const result = evaluateConstruction(selection, this.constructionContext());
+    if (!result.ok || !result.product
+      || (mode === 'alvo' && target !== null && result.discovery !== target)) {
+      this.fusionMsg = CONSTRUCTION_FAIL_MESSAGE;
       sounds.craft(false);
       this.refreshFusionUi();
       return;
     }
+    this.fusionMsg = result.message;
     sounds.craft(true);
     // Consome gastas primeiro: a condição de cada unidade entra no
     // produto — reaproveitar parte gasta gera item já gasto nela.
-    const units = allocateConsumption(this.inventory, this.looseParts, result.consumed);
+    // Na mesa, as unidades guardadas são as consumidas.
+    const units = bench
+      ? bench.workbench!.stored.splice(0, bench.workbench!.stored.length)
+      : allocateConsumption(this.inventory, this.looseParts, result.consumed);
     if ('item' in result.product) {
       const wornUnits = units.filter((u) => u.condition < 0.999);
       if ((result.product.item === 'corda' || result.product.item === 'corda_grossa') && wornUnits.length > 0) {
@@ -3033,10 +3410,23 @@ export class ResourceSystem {
           grossa ? 'amarra de corda grossa' : 'amarra de corda',
           grossa ? 0.55 : 0.78,
         );
+      } else if (result.product.item === 'caderno' && this.notebook) {
+        // Caderno novo com um já existente: as folhas somam
+        // páginas ao mesmo caderno, sem duplicar sem estado.
+        this.notebook.pages += 3;
+        sounds.notebook('pagina');
+        this.fusionMsg = 'As folhas novas entraram no seu caderno: +3 páginas.';
+        this.showTextPopup('Caderno +3 páginas', 'caderno');
       } else {
         this.inventory[result.product.item]++;
+        if (result.product.item === 'caderno') {
+          this.notebook = { pages: 3, notes: [] };
+        }
+        if (result.product.item === 'prensa_papel') {
+          this.discoveries.add('prensa_papel');
+        }
+        this.showTextPopup(`${ITEM_META[result.product.item].label}!`, result.product.item);
       }
-      this.showTextPopup(`${ITEM_META[result.product.item].label}!`, result.product.item);
     } else {
       const tool: CraftedItem = {
         id: `tool-${Date.now()}-${this.craftSeq++}`,
@@ -3056,7 +3446,12 @@ export class ResourceSystem {
     if (result.discovery && !this.discoveries.has(result.discovery)) {
       sounds.discovery();
     }
-    if (result.discovery) this.discoveries.add(result.discovery);
+    if (result.discovery) {
+      this.discoveries.add(result.discovery);
+      // Receita completada a 100%: guarda a combinação usada para
+      // poder anotar no caderno com o desenho dela.
+      this.completedSelections[result.discovery] = selection;
+    }
     // A ferramenta de auxílio trabalha junto e desgasta um pouco.
     if (result.aidUsed) {
       const aid = this.crafted.find(
@@ -3064,12 +3459,266 @@ export class ResourceSystem {
       ) ?? this.crafted.find((c) => c.kind === result.aidUsed);
       if (aid) this.wearTool(aid, 0.012);
     }
-    this.fusionSelection = {};
+    if (!bench) this.fusionSelection = {};
     this.refreshCounts();
     this.refreshPanel();
     this.refreshHotbar();
     this.refreshHand();
     this.updateObjective();
+    this.save();
+  }
+
+  // --- Folha de projetos (v13) ---------------------------------------------
+  // Projeto grande desenhado na folha antes de construir: veículo
+  // básico, barco a motor e arma melhor agora; foguete é desenho
+  // futuro bloqueado. As partes entram na mesa ou no pátio do
+  // aparato e o progresso sobe por partes, sem gabarito.
+
+  private refreshProjectUi(): void {
+    const panel = document.getElementById('project-panel');
+    if (!panel) return;
+    panel.innerHTML = '';
+    const sheets = this.inventory.folha_projeto;
+    if (sheets <= 0 && this.projects.length === 0) return;
+    const heading = document.createElement('h3');
+    heading.textContent = 'Folha de projetos';
+    panel.appendChild(heading);
+    if (sheets > 0) {
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = `${sheets} folha(s) em branco — desenhe o projeto antes de construir:`;
+      panel.appendChild(note);
+      const actions = document.createElement('div');
+      actions.className = 'project-actions';
+      for (const project of PROJECTS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.disabled = project.locked === true;
+        btn.innerHTML = `${iconSvg(project.icon, 20)} <span></span>`;
+        btn.lastElementChild!.textContent = project.locked
+          ? `${project.label} — ainda não`
+          : `Desenhar: ${project.label}`;
+        btn.addEventListener('click', () => this.drawProject(project.key));
+        actions.appendChild(btn);
+      }
+      panel.appendChild(actions);
+    }
+    const canDeposit = this.nearWorkbench() || this.nearYard();
+    for (const active of this.projects) {
+      const project = projectByKey(active.key);
+      if (!project) continue;
+      const selection = this.selectionFromUnits(active.stored);
+      const progress = projectProgress(
+        active.key, selection, this.constructionContext(),
+      );
+      const card = document.createElement('div');
+      card.className = 'project-card';
+      const head = document.createElement('div');
+      head.className = 'project-head';
+      head.innerHTML = `${iconSvg(project.icon, 28)}<span></span><strong></strong>`;
+      head.children[1].textContent = project.label;
+      head.children[2].textContent = `${Math.round(progress.percent * 100)}%`;
+      card.appendChild(head);
+      const track = document.createElement('div');
+      track.className = 'craft-progress-track';
+      const fill = document.createElement('div');
+      fill.style.cssText = `height:100%;border-radius:7px;width:${Math.round(progress.percent * 100)}%;`
+        + `background:${progress.complete ? 'linear-gradient(90deg,#58b368,#a8e063)' : 'linear-gradient(90deg,#c98a2e,#ffd97a)'}`;
+      track.appendChild(fill);
+      card.appendChild(track);
+      const storedNote = document.createElement('div');
+      storedNote.className = 'empty-note';
+      const storedText = Object.entries(selection)
+        .map(([id, q]) => `${q}× ${ITEM_META[id as ItemId].label.toLowerCase()}`)
+        .join(' · ');
+      storedNote.textContent = storedText
+        ? `Partes no projeto: ${storedText}`
+        : 'Nenhuma parte depositada ainda.';
+      card.appendChild(storedNote);
+      if (!canDeposit) {
+        const where = document.createElement('div');
+        where.className = 'empty-note';
+        where.textContent = 'Leve as partes à mesa de trabalho ou ao pátio do aparato.';
+        card.appendChild(where);
+      }
+      // Depositar/retirar partes: só mesa/pátio, unidade de verdade.
+      const deposit = document.createElement('div');
+      deposit.className = 'project-deposit';
+      for (const id of ITEM_IDS) {
+        if ((PLACED_KINDS as string[]).includes(id)
+          || id === 'concha_agua' || id === 'tripe' || id === 'patio') continue;
+        const have = this.total(id);
+        const inProject = selection[id] ?? 0;
+        if (have <= 0 && inProject <= 0) continue;
+        if (have > 0) {
+          const add = document.createElement('button');
+          add.type = 'button';
+          add.disabled = !canDeposit;
+          add.textContent = `+ ${ITEM_META[id].label}`;
+          add.addEventListener('click', () => this.changeProjectQty(active, id, 1));
+          deposit.appendChild(add);
+        }
+        if (inProject > 0) {
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.disabled = !canDeposit;
+          remove.textContent = `− ${ITEM_META[id].label}`;
+          remove.addEventListener('click', () => this.changeProjectQty(active, id, -1));
+          deposit.appendChild(remove);
+        }
+      }
+      card.appendChild(deposit);
+      const actions = document.createElement('div');
+      actions.className = 'project-actions';
+      const completeBtn = document.createElement('button');
+      completeBtn.type = 'button';
+      completeBtn.textContent = 'Completar projeto';
+      completeBtn.disabled = !progress.complete;
+      completeBtn.addEventListener('click', () => this.completeProject(active));
+      const discardBtn = document.createElement('button');
+      discardBtn.type = 'button';
+      discardBtn.textContent = 'Rasgar desenho (partes voltam)';
+      discardBtn.addEventListener('click', () => this.discardProject(active));
+      actions.append(completeBtn, discardBtn);
+      card.appendChild(actions);
+      panel.appendChild(card);
+    }
+  }
+
+  /** Desenha o projeto numa folha em branco (consome a folha). */
+  private drawProject(key: string): void {
+    const project = projectByKey(key);
+    if (!project || project.locked || this.inventory.folha_projeto <= 0) return;
+    this.inventory.folha_projeto--;
+    this.projects.push({ key, stored: [] });
+    sounds.project('desenhar');
+    this.fusionMsg = `Projeto desenhado: ${project.label}. Deposite as partes na mesa ou no pátio.`;
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
+  }
+
+  private changeProjectQty(active: ActiveProject, id: ItemId, delta: number): void {
+    if (!this.nearWorkbench() && !this.nearYard()) return;
+    const before = projectProgress(
+      active.key, this.selectionFromUnits(active.stored),
+      this.constructionContext(),
+    ).percent;
+    if (delta > 0) {
+      if (this.total(id) <= 0) return;
+      active.stored.push(...allocateConsumption(
+        this.inventory, this.looseParts, { [id]: 1 },
+      ));
+    } else {
+      const idx = active.stored.map((u) => u.item).lastIndexOf(id);
+      if (idx < 0) return;
+      const unit = active.stored.splice(idx, 1)[0];
+      returnPart(
+        this.inventory, this.looseParts, unit.item, 1,
+        unit.condition, unit.origin, unit.trait, unit.wearFactor,
+      );
+    }
+    const after = projectProgress(
+      active.key, this.selectionFromUnits(active.stored),
+      this.constructionContext(),
+    ).percent;
+    if (after > before + 0.001) {
+      if (after >= 0.999) sounds.craftComplete();
+      else sounds.craftProgress(after);
+    }
+    this.refreshCounts();
+    this.refreshFusionUi();
+    this.save();
+  }
+
+  private discardProject(active: ActiveProject): void {
+    for (const unit of active.stored) {
+      returnPart(
+        this.inventory, this.looseParts, unit.item, 1,
+        unit.condition, unit.origin, unit.trait, unit.wearFactor,
+      );
+    }
+    this.projects = this.projects.filter((p) => p !== active);
+    sounds.ui('voltar');
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
+  }
+
+  /** Projeto a 100% na mesa/pátio vira o produto desenhado. */
+  private completeProject(active: ActiveProject): void {
+    const project = projectByKey(active.key);
+    if (!project || project.locked) return;
+    const selection = this.selectionFromUnits(active.stored);
+    const progress = projectProgress(
+      active.key, selection, this.constructionContext(),
+    );
+    if (!progress.complete) {
+      this.fusionMsg = CONSTRUCTION_FAIL_MESSAGE;
+      sounds.craft(false);
+      this.refreshFusionUi();
+      return;
+    }
+    const units = active.stored.splice(0, active.stored.length);
+    this.projects = this.projects.filter((p) => p !== active);
+    sounds.project('completo');
+    sounds.craft(true);
+    if (project.productTool) {
+      const tool: CraftedItem = {
+        id: `tool-${Date.now()}-${this.craftSeq++}`,
+        kind: project.productTool,
+        parts: projectToolParts(active.key, units),
+        quality: 2,
+        reinforcements: {},
+      };
+      this.crafted.push(tool);
+      if (!this.equippedId) this.equippedId = tool.id;
+      this.showTextPopup(`${toolDisplayName(tool)}!`, tool.kind);
+    } else if (project.productItem) {
+      this.inventory[project.productItem]++;
+      this.showTextPopup(
+        `${ITEM_META[project.productItem].label}!`, project.productItem,
+      );
+    }
+    if (!this.discoveries.has(active.key)) sounds.discovery();
+    this.discoveries.add(active.key);
+    this.completedSelections[active.key] = selection;
+    this.fusionMsg = project.message;
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshHotbar();
+    this.refreshHand();
+    this.updateObjective();
+    this.save();
+  }
+
+  // --- Caderno (v13) -------------------------------------------------------
+  // Receitas completadas a 100% podem ser anotadas numa página em
+  // branco, com o desenho da combinação usada; papel novo adiciona
+  // página ao mesmo caderno. Anotar é escolha.
+
+  private addPaperToNotebook(): void {
+    if (!this.notebook || this.inventory.papel <= 0) return;
+    this.inventory.papel--;
+    addNotebookPage(this.notebook);
+    sounds.notebook('pagina');
+    this.showTextPopup(
+      `Página nova no caderno (${this.notebook.pages} páginas)`, 'caderno',
+    );
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
+  }
+
+  private annotateRecipe(key: string): void {
+    if (!this.notebook) return;
+    if (!this.completedSelections[key]) return;
+    if (!annotateNotebook(
+      this.notebook, key, this.completedSelections[key],
+    )) return;
+    sounds.notebook('anotar');
+    this.showTextPopup('Receita anotada no caderno', 'caderno');
+    this.refreshPanel();
     this.save();
   }
 
@@ -3147,14 +3796,63 @@ export class ResourceSystem {
   }
 
   private refreshDiaryUi(): void {
+    // Caderno (v13): páginas, anotações com desenho da combinação
+    // e receitas completadas esperando anotação (escolha).
+    const notebookPanel = document.getElementById('notebook-panel');
+    if (notebookPanel) {
+      notebookPanel.innerHTML = '';
+      if (this.notebook) {
+        const card = document.createElement('div');
+        card.className = 'notebook-card';
+        const blank = notebookBlankPages(this.notebook);
+        const head = document.createElement('div');
+        head.className = 'project-head';
+        head.innerHTML = `${iconSvg('caderno', 28)}<span></span>`;
+        head.lastElementChild!.textContent =
+          `Caderno — ${this.notebook.pages} páginas, ${blank} em branco`;
+        card.appendChild(head);
+        for (const note of this.notebook.notes) {
+          const row = document.createElement('div');
+          row.className = 'notebook-note';
+          const drawing = recipeDrawing(note.key, note.selection)
+            .map((part) => `${part.qty}× ${ITEM_META[part.item].label.toLowerCase()}`)
+            .join(' + ');
+          const project = projectByKey(note.key);
+          const title = RECIPE_TEXT[note.key]?.title ?? project?.label ?? note.key;
+          row.innerHTML = `${iconSvg(project?.icon ?? note.key, 24)}<span></span>`;
+          row.lastElementChild!.textContent =
+            `${title} — desenho: ${drawing || 'combinação anotada'}`;
+          card.appendChild(row);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'notebook-actions';
+        if (this.inventory.papel > 0) {
+          const pageBtn = document.createElement('button');
+          pageBtn.type = 'button';
+          pageBtn.textContent = 'Adicionar página (1 papel)';
+          pageBtn.addEventListener('click', () => this.addPaperToNotebook());
+          actions.appendChild(pageBtn);
+        }
+        for (const key of Object.keys(this.completedSelections)) {
+          if (this.notebook.notes.some((note) => note.key === key)) continue;
+          const project = projectByKey(key);
+          const title = RECIPE_TEXT[key]?.title ?? project?.label ?? key;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.disabled = blank <= 0;
+          btn.textContent = blank > 0
+            ? `Anotar: ${title}` : `Sem página em branco: ${title}`;
+          btn.addEventListener('click', () => this.annotateRecipe(key));
+          actions.appendChild(btn);
+        }
+        if (actions.children.length > 0) card.appendChild(actions);
+        notebookPanel.appendChild(card);
+      }
+    }
     const list = document.getElementById('diary-list');
     if (!list) return;
     list.innerHTML = '';
-    const known = new Set<string>(this.discoveries);
-    if (this.exploration.state.bookTaken) for (const r of BOOK_RECIPES) known.add(r);
-    for (const spot of this.exploration.state.pagesTaken) {
-      for (const key of PAGE_RECIPES[spot]) known.add(key);
-    }
+    const known = this.knownRecipeKeys();
     const entries = [...known].filter((k) => RECIPE_TEXT[k]);
     if (entries.length === 0) {
       list.innerHTML = '<div class="empty-note">Nenhuma descoberta ainda.</div>';
@@ -3361,6 +4059,12 @@ export class ResourceSystem {
       this.useBtn.addEventListener('pointercancel', release);
     }
     document.getElementById('btn-fuse')?.addEventListener('click', () => this.tryFuse());
+    document.getElementById('btn-craft-invent')?.addEventListener(
+      'click', () => this.setCraftMode('inventar'),
+    );
+    document.getElementById('btn-craft-target')?.addEventListener(
+      'click', () => this.setCraftMode('alvo'),
+    );
     document.querySelectorAll('.backpack-tab').forEach((el) => {
       el.addEventListener('click', () => {
         this.setBackpackTab((el as HTMLElement).dataset.tab as typeof this.backpackTab);
@@ -3402,6 +4106,12 @@ export class ResourceSystem {
     this.shellAnim = null;
     this.fusionSelection = {};
     this.fusionMsg = '';
+    this.craftMode = 'inventar';
+    this.craftTarget = null;
+    this.notebook = null;
+    this.projects = [];
+    this.completedSelections = {};
+    this.aimedPress = null;
     this.placed = [];
     this.boatAboard = null;
     this.onBoatMode?.(false);
@@ -4042,13 +4752,23 @@ export class ResourceSystem {
         : this.placement.reason;
     }
     else if (this.boatAboard) {
-      label = this.boatAboard.boat?.grounded
-        ? 'Barco encalhado — S rema para trás, E desembarca'
-        : 'Remando — W rema, A/D vira, S freia, E desembarca';
+      label = this.boatAboard.kind === 'barco_motor'
+        ? `Motor a lenha (${formatBurnTime(this.boatAboard.boat?.fuel ?? 0)}) — W acelera, A/D vira, S freia, E desembarca`
+        : this.boatAboard.kind === 'jangada'
+          ? 'Jangada a vela — W avança, A/D vira, S freia, E desembarca'
+          : this.boatAboard.boat?.grounded
+            ? 'Barco encalhado — S rema para trás, E desembarca'
+            : 'Remando — W rema, A/D vira, S freia, E desembarca';
     }
     else if (this.fishing?.state === 'beliscando') label = 'Beliscou! Clique para fisgar';
     else if (this.fishing) label = 'Esperando beliscar… clique recolhe a linha';
-    else if (this.aimedBoat) label = 'Embarcar no barco';
+    else if (this.aimedBoat) {
+      label = this.aimedBoat.kind === 'barco_motor'
+        ? `Embarcar no barco a motor (lenha: ${formatBurnTime(this.aimedBoat.boat?.fuel ?? 0)})`
+        : this.aimedBoat.kind === 'jangada'
+          ? 'Embarcar na jangada com vela' : 'Embarcar no barco';
+    }
+    else if (this.aimedPress) label = this.pressPrompt(this.aimedPress).label;
     else if (this.aimedLamp) {
       label = this.aimedLamp.lamp?.hung
         ? 'Recolher o lampião pendurado' : 'Recolher o lampião';
@@ -4059,7 +4779,9 @@ export class ResourceSystem {
     else if (this.aimedRubble) {
       label = this.aimedRubble.kind === 'mesa'
         ? 'Coletar escombros da mesa desabada'
-        : 'Coletar escombros do abrigo desabado';
+        : this.aimedRubble.kind === 'prensa_papel'
+          ? 'Coletar escombros da prensa desabada'
+          : 'Coletar escombros do abrigo desabado';
     }
     else if (AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
       && this.wildlife.rootAimLabel(
@@ -4130,6 +4852,8 @@ export class ResourceSystem {
             ? 'EMBARCAR'
             : this.aimedLamp
               ? 'RECOLHER'
+              : this.aimedPress
+                ? this.pressPrompt(this.aimedPress).button
               : this.yardPlacementMode
         ? 'COLOCAR'
         : this.heldLog()
@@ -4295,6 +5019,7 @@ export class ResourceSystem {
     }
     else if (this.aimedBoat) this.boardBoat(this.aimedBoat);
     else if (this.aimedLamp) this.pickUpLamp(this.aimedLamp);
+    else if (this.aimedPress) this.interactPress(this.aimedPress);
     else if (this.yardPlacementMode) this.confirmYardPlacement();
     else if (this.heldLog()) this.dropHeldLog();
     else if (this.aimedLog) this.pickUpLog(this.aimedLog);
@@ -4760,7 +5485,7 @@ export class ResourceSystem {
     this.save();
   }
 
-  /** Bancada v12: equipa tocha acesa, lampião, vara e barco perto. */
+  /** Bancada v13: progresso, prensa, caderno, projetos e veículos. */
   benchLote(): Record<string, unknown> {
     const mk = (kind: ToolKind, parts: CraftedItem['parts']): CraftedItem => {
       const tool: CraftedItem = {
@@ -4784,7 +5509,11 @@ export class ResourceSystem {
     const rod = mk('vara_pesca', [
       part('cabo', 'galho', 2), part('amarra', 'corda'), part('lamina', 'pedra'),
     ]);
-    this.crafted.push(torch, lamp, rod);
+    const longSword = mk('espada_longa', [
+      part('lamina', 'metal', 3), part('cabo', 'madeira', 2),
+      part('amarra', 'corda_grossa'),
+    ]);
+    this.crafted.push(torch, lamp, rod, longSword);
     this.equippedId = torch.id;
     this.shellEquipped = false;
     const p = this.lastPlayerPos;
@@ -4797,8 +5526,85 @@ export class ResourceSystem {
       rot: 0,
       lamp: { tool: { ...lamp, id: 'bench-lamp-placed', lit: true }, hung: false },
     };
-    this.placed = this.placed.filter((pl) => pl.kind !== 'lampiao' && pl.kind !== 'barco');
+    this.placed = this.placed.filter((pl) => pl.kind !== 'lampiao'
+      && !BOAT_KINDS.includes(pl.kind)
+      && pl.kind !== 'mesa' && pl.kind !== 'prensa_papel');
     this.placed.push(lampPl);
+    // v13: mesa guardando itens com alvo e progresso parcial,
+    // prensa com fibra/água/folha, caderno anotado e projetos.
+    const benchAt = (forward: number, side: number) => {
+      const x = p.x + dir.x * forward - dir.z * side;
+      const z = p.z + dir.z * forward + dir.x * side;
+      return { x, y: this.groundHeightAt(x, z), z };
+    };
+    const mesaSpot = benchAt(2.8, -1.5);
+    this.placed.push({
+      kind: 'mesa', ...mesaSpot, rot: Math.atan2(dir.x, dir.z),
+      workbench: {
+        mode: 'alvo', target: 'adaga',
+        stored: [
+          { item: 'pedra', condition: 1, origin: 'bancada' },
+          { item: 'galho', condition: 0.8, origin: 'bancada' },
+        ],
+      },
+    });
+    const pressSpot = benchAt(2.8, 1.5);
+    this.placed.push({
+      kind: 'prensa_papel', ...pressSpot, rot: Math.atan2(dir.x, dir.z),
+      press: { fiber: 5, water: 1, ready: 2, pressing: null },
+    });
+    this.inventory.papel = Math.max(this.inventory.papel, 4);
+    this.inventory.folha_projeto = Math.max(this.inventory.folha_projeto, 2);
+    this.inventory.fibra = Math.max(this.inventory.fibra, 9);
+    this.inventory.concha_agua = Math.max(this.inventory.concha_agua, 1);
+    this.inventory.caderno = 1;
+    this.inventory.tabua = Math.max(this.inventory.tabua, 6);
+    this.inventory.madeira = Math.max(this.inventory.madeira, 6);
+    this.inventory.metal = Math.max(this.inventory.metal, 4);
+    this.inventory.tecido = Math.max(this.inventory.tecido, 2);
+    this.inventory.corda = Math.max(this.inventory.corda, 3);
+    this.inventory.galho_seco = Math.max(this.inventory.galho_seco, 3);
+    this.notebook = {
+      pages: 5,
+      notes: [{
+        key: 'corda', selection: { fibra: 3 },
+      }],
+    };
+    this.completedSelections = {
+      corda: { fibra: 3 },
+      adaga: { pedra: 1, galho: 1, fibra: 1 },
+    };
+    this.discoveries.add('corda');
+    this.discoveries.add('adaga');
+    this.discoveries.add('prensa_papel');
+    this.discoveries.add('caderno');
+    this.discoveries.add('folha_projeto');
+    this.projects = [
+      {
+        key: 'jangada_vela',
+        stored: [
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'tabua', condition: 0.9, origin: 'bancada' },
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'tecido', condition: 1, origin: 'bancada' },
+          { item: 'corda', condition: 1, origin: 'bancada' },
+        ],
+      },
+      {
+        key: 'barco_motor',
+        stored: [
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'tabua', condition: 1, origin: 'bancada' },
+          { item: 'metal', condition: 1, origin: 'bancada' },
+          { item: 'metal', condition: 1, origin: 'bancada' },
+          { item: 'galho_seco', condition: 1, origin: 'bancada' },
+        ],
+      },
+    ];
     // Barco na água mais perto: procura em volta.
     let boatSpot: { x: number; z: number } | null = null;
     for (let r = 4; r < 90 && !boatSpot; r += 3) {
@@ -4811,17 +5617,37 @@ export class ResourceSystem {
     }
     if (boatSpot) {
       this.placed.push({
-        kind: 'barco', x: boatSpot.x, y: -0.12, z: boatSpot.z,
+        kind: 'jangada', x: boatSpot.x, y: -0.12, z: boatSpot.z,
         rot: Math.atan2(-boatSpot.x, -boatSpot.z),
         boat: { speed: 0, grounded: false, cargoLogId: null },
       });
+      this.placed.push({
+        kind: 'barco_motor',
+        x: boatSpot.x + 11, y: -0.12, z: boatSpot.z - 5,
+        rot: Math.atan2(-boatSpot.x, -boatSpot.z),
+        boat: {
+          speed: 0, grounded: false, cargoLogId: null,
+          fuel: MOTOR_INITIAL_FUEL,
+        },
+      });
     }
     this.rebuildPlaced();
+    this.refreshCounts();
+    this.refreshPanel();
     this.refreshHotbar();
     this.refreshHand();
     return {
       torchFuel: torch.fuel, lampFuel: lamp.fuel,
       boat: boatSpot, equipped: this.equipped()?.kind,
+      notebook: this.notebook,
+      projects: this.projects.map((project) => ({
+        key: project.key,
+        progress: projectProgress(
+          project.key, this.selectionFromUnits(project.stored),
+          { nearWorkbench: true },
+        ).percent,
+      })),
+      mesa: mesaSpot, prensa: pressSpot,
     };
   }
 
@@ -5231,8 +6057,141 @@ export class ResourceSystem {
 
   // --- Barco ---------------------------------------------------------
 
-  private placeBoat(): void {
-    if (this.inventory.barco <= 0) return;
+  // --- Prensa de papel (v13) ------------------------------------------------
+  // Item exclusivo do papel: fibra macerada e molhada, prensada
+  // sob a pedra e secando com o tempo vira folha. Guarda a fibra
+  // em processamento; papel só nasce nela.
+
+  private pressPrompt(pl: PlacedStructure): { label: string; button: string } {
+    const press = pl.press ?? initialPaperPress();
+    if (press.ready > 0) {
+      return {
+        label: `Coletar papel pronto (${press.ready} folha(s))`,
+        button: 'PEGAR',
+      };
+    }
+    if (press.pressing !== null) {
+      return {
+        label: `Prensa secando a folha — ${Math.ceil(press.pressing)}s`,
+        button: 'PRENSA',
+      };
+    }
+    if (press.fiber >= PAPER_FIBER_PER_SHEET && press.water >= 1) {
+      return { label: 'Prensar a folha (fibra molhada sob a pedra)', button: 'PRENSAR' };
+    }
+    if (press.fiber >= PAPER_FIBER_PER_SHEET && this.inventory.concha_agua > 0) {
+      return { label: 'Molhar a fibra macerada com a concha', button: 'MOLHAR' };
+    }
+    if (press.fiber < PAPER_PRESS_FIBER_CAP && this.inventory.fibra > 0) {
+      return {
+        label: `Macerar fibra na prensa (${press.fiber}/${PAPER_FIBER_PER_SHEET} por folha)`,
+        button: 'MACERAR',
+      };
+    }
+    return {
+      label: `Prensa de papel — ${press.fiber} fibra, ${press.water} água guardadas`,
+      button: 'PRENSA',
+    };
+  }
+
+  private interactPress(pl: PlacedStructure): void {
+    if (!pl.press) pl.press = initialPaperPress();
+    const press = pl.press;
+    if (press.ready > 0) {
+      const sheets = press.ready;
+      press.ready = 0;
+      sounds.collect('geral', pl);
+      this.gainItem('papel', sheets);
+      this.refreshPrompt();
+      return;
+    }
+    if (press.pressing !== null) {
+      this.showTextPopup(
+        `A folha está prensando e secando — faltam ${Math.ceil(press.pressing)}s`,
+        'prensa_papel',
+      );
+      return;
+    }
+    if (startPaperPress(press)) {
+      sounds.paperPress('prensar', pl);
+      this.showTextPopup('Prensando: a pedra aperta, o tempo seca', 'prensa_papel');
+      this.rebuildPlaced();
+      this.refreshPrompt();
+      this.save();
+      return;
+    }
+    if (press.fiber >= PAPER_FIBER_PER_SHEET
+      && press.water < PAPER_PRESS_WATER_CAP
+      && this.inventory.concha_agua > 0) {
+      this.inventory.concha_agua--;
+      this.inventory.concha++;
+      press.water++;
+      sounds.shellWater('encher');
+      this.showTextPopup('Fibra molhada — agora prense', 'concha_agua');
+      this.refreshCounts();
+      this.rebuildPlaced();
+      this.refreshPrompt();
+      this.save();
+      return;
+    }
+    if (press.fiber < PAPER_PRESS_FIBER_CAP && this.inventory.fibra > 0) {
+      this.inventory.fibra--;
+      press.fiber++;
+      sounds.collect('fibra', pl);
+      this.showTextPopup(
+        `Fibra macerada na prensa (${press.fiber}/${PAPER_FIBER_PER_SHEET} por folha)`,
+        'fibra',
+      );
+      this.refreshCounts();
+      this.rebuildPlaced();
+      this.refreshPrompt();
+      this.save();
+      return;
+    }
+    this.showTextPopup(
+      press.fiber < PAPER_FIBER_PER_SHEET
+        ? 'A prensa pede fibra para macerar'
+        : 'A prensa pede água da concha para molhar a fibra',
+      'prensa_papel',
+    );
+  }
+
+  /** Tempo passa nas prensas: folha seca fica pronta (som real). */
+  private updatePresses(dt: number): void {
+    for (const pl of this.placed) {
+      if (pl.kind !== 'prensa_papel' || !pl.press) continue;
+      if (pl.press.pressing === null) continue;
+      const result = advancePaperPress(pl.press, dt);
+      if (result.finished) {
+        sounds.paperPress('pronto', pl);
+        this.showTextPopup('Papel pronto na prensa!', 'papel');
+        this.rebuildPlaced();
+        this.refreshPrompt();
+        this.save();
+      }
+    }
+  }
+
+  /** Abastece a caldeira do barco a motor com lenha da mochila. */
+  private refuelMotor(id: ItemId): void {
+    const pl = this.boatAboard;
+    if (!pl?.boat || pl.kind !== 'barco_motor') return;
+    const seconds = MOTOR_FUEL_SECONDS[id];
+    if (!seconds || this.inventory[id] <= 0) return;
+    this.inventory[id]--;
+    pl.boat.fuel = (pl.boat.fuel ?? 0) + seconds;
+    sounds.fuel(pl);
+    this.showTextPopup(
+      `Caldeira abastecida — motor para ${formatBurnTime(pl.boat.fuel)}`,
+      'barco_motor',
+    );
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
+  }
+
+  private placeBoat(kind: 'barco' | 'jangada' | 'barco_motor' = 'barco'): void {
+    if (this.inventory[kind] <= 0) return;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
     if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
     dir.normalize();
@@ -5246,19 +6205,22 @@ export class ResourceSystem {
       }
     }
     if (!spot) {
-      this.showTextPopup('Mire em água funda para colocar o barco', 'barco');
+      this.showTextPopup('Mire em água funda para colocar na água', kind);
       return;
     }
-    this.inventory.barco--;
+    this.inventory[kind]--;
     this.placed.push({
-      kind: 'barco', x: spot.x, y: -0.12, z: spot.z,
+      kind, x: spot.x, y: -0.12, z: spot.z,
       rot: Math.atan2(dir.x, dir.z),
-      boat: { speed: 0, grounded: false, cargoLogId: null },
+      boat: {
+        speed: 0, grounded: false, cargoLogId: null,
+        fuel: kind === 'barco_motor' ? MOTOR_INITIAL_FUEL : undefined,
+      },
     });
     sounds.boat('casco', spot, 1);
     this.rebuildPlaced();
     this.togglePanel(false);
-    this.showTextPopup('Barco na água — mire nele e embarque', 'barco');
+    this.showTextPopup('Na água — mire e embarque', kind);
     this.refreshCounts();
     this.refreshPanel();
     this.save();
@@ -5278,7 +6240,14 @@ export class ResourceSystem {
     this.aimedBoat = null;
     this.onBoatMode?.(true);
     sounds.boat('casco', pl, 0.7);
-    this.showTextPopup('Embarcado — W rema, A/D vira, S freia, E desembarca', 'barco');
+    this.showTextPopup(
+      pl.kind === 'barco_motor'
+        ? `Embarcado — W acelera o motor, A/D vira, S freia, E desembarca (lenha: ${formatBurnTime(pl.boat.fuel ?? 0)})`
+        : pl.kind === 'jangada'
+          ? 'Embarcado — a vela empurra: W avança, A/D vira, S freia, E desembarca'
+          : 'Embarcado — W rema, A/D vira, S freia, E desembarca',
+      pl.kind,
+    );
     this.refreshHand();
     this.refreshPrompt();
     this.save();
@@ -5312,7 +6281,7 @@ export class ResourceSystem {
     this.boatAboard = null;
     this.onBoatMode?.(false);
     sounds.boat('casco', pl, 0.5);
-    this.showTextPopup('Desembarcou', 'barco');
+    this.showTextPopup('Desembarcou', pl.kind);
     this.refreshHand();
     this.refreshPrompt();
     this.save();
@@ -5321,7 +6290,7 @@ export class ResourceSystem {
   private updateBoat(dt: number, playerPos: THREE.Vector3): void {
     // Barcos soltos boiam parados; só o embarcado se move.
     for (const pl of this.placed) {
-      if (pl.kind !== 'barco' || !pl.boat) continue;
+      if (!BOAT_KINDS.includes(pl.kind) || !pl.boat) continue;
       const group = this.placedGroups.get(pl);
       const now = performance.now() * 0.001;
       const ground = this.groundHeightAt(pl.x, pl.z);
@@ -5352,30 +6321,75 @@ export class ResourceSystem {
     const input = this.boatInput?.() ?? { x: 0, z: 0, run: false };
     const boat = pl.boat;
     const forward = -input.z; // W = -1
-    const maxSpeed = input.run ? 5.0 : 4.2;
+    // Cada veículo com o seu ritmo: remo, vela e motor a lenha.
+    const isMotor = pl.kind === 'barco_motor';
+    const isRaft = pl.kind === 'jangada';
+    const maxSpeed = isMotor ? MOTOR_MAX_SPEED
+      : isRaft ? 6.2 : input.run ? 5.0 : 4.2;
+    const accel = isMotor ? 2.4 : isRaft ? 0.85 : 1.55;
+    let motorRunning = false;
     if (forward > 0.05) {
-      boat.speed += (boat.grounded ? 0.25 : 1.55) * forward * dt;
+      if (isMotor) {
+        // Motor rudimentar: sem lenha na caldeira, não acelera;
+        // consumo cresce com a velocidade (fundo queima mais).
+        if ((boat.fuel ?? 0) > 0) {
+          motorRunning = true;
+          boat.fuel = Math.max(0, (boat.fuel ?? 0)
+            - dt * (0.55 + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 1.15));
+          boat.speed += (boat.grounded ? 0.3 : accel) * forward * dt;
+          if (boat.fuel <= 0) {
+            this.showTextPopup(
+              'A lenha da caldeira acabou — abasteça pela mochila',
+              'barco_motor',
+            );
+          }
+        } else if (!this.motorWasRunning) {
+          this.showTextPopup(
+            'Caldeira sem lenha — abasteça pela mochila (galho seco/madeira)',
+            'barco_motor',
+          );
+        }
+      } else {
+        boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
+      }
     } else if (forward < -0.05) {
-      boat.speed += 1.1 * forward * dt; // freio e ré devagar
+      if (isMotor && (boat.fuel ?? 0) > 0 && boat.speed <= 0.1) {
+        motorRunning = true;
+        boat.fuel = Math.max(0, (boat.fuel ?? 0) - dt * 0.5);
+      }
+      boat.speed += (isMotor ? 1.6 : 1.1) * forward * dt; // freio e ré
+    }
+    if (isMotor && motorRunning && !this.motorWasRunning) {
+      sounds.motor('ligar', pl);
+    }
+    this.motorWasRunning = motorRunning;
+    this.motorSoundT -= dt;
+    if (isMotor && motorRunning && this.motorSoundT <= 0) {
+      this.motorSoundT = 0.55;
+      sounds.motor(
+        'andando', pl, Math.abs(boat.speed) / MOTOR_MAX_SPEED,
+      );
     }
     // Inércia: o casco desliza e perde velocidade devagar.
     boat.speed *= Math.exp(-dt * (boat.grounded ? 1.6 : 0.32));
-    boat.speed = Math.max(-1.3, Math.min(maxSpeed, boat.speed));
+    boat.speed = Math.max(isMotor ? -2.0 : -1.3, Math.min(maxSpeed, boat.speed));
     // Virar remando: mais velocidade, mais resposta; parado, gira devagar.
     const turnRate = 0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16;
     pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
     const fx = Math.sin(pl.rot);
     const fz = Math.cos(pl.rot);
+    const bowDist = pl.kind === 'barco_motor' ? 3.4
+      : pl.kind === 'jangada' ? 2.9 : 2.5;
     const bowGround = this.groundHeightAt(
-      pl.x + fx * 2.5 * Math.sign(boat.speed || 1),
-      pl.z + fz * 2.5 * Math.sign(boat.speed || 1),
+      pl.x + fx * bowDist * Math.sign(boat.speed || 1),
+      pl.z + fz * bowDist * Math.sign(boat.speed || 1),
     );
     if (bowGround > -0.28 && Math.abs(boat.speed) > 0.45) {
       if (!boat.grounded) {
         sounds.boat('encalhar', pl, 1);
         this.showTextPopup(
-          'Encalhou na areia — reme para trás (S) ou desembarque (E)',
-          'barco',
+          'Encalhou na areia — volte de ré (S) ou desembarque (E)',
+          pl.kind,
         );
       }
       boat.grounded = true;
@@ -5387,7 +6401,7 @@ export class ResourceSystem {
     pl.z += fz * boat.speed * dt;
     // Sons do gesto: remada ritmada e casco deslizando.
     this.rowSoundT -= dt;
-    if (forward > 0.05 && this.rowSoundT <= 0) {
+    if (pl.kind === 'barco' && forward > 0.05 && this.rowSoundT <= 0) {
       this.rowSoundT = input.run ? 0.85 : 1.15;
       sounds.boat('remar', pl, Math.min(1, Math.abs(boat.speed) / 3 + 0.3));
     }
@@ -5408,8 +6422,8 @@ export class ResourceSystem {
   // --- Fogueira / abrigo colocáveis ----------------------------------------
 
   private placeStructure(kind: PlacedKind | 'tripe'): void {
-    if (kind === 'barco') {
-      this.placeBoat();
+    if (kind === 'barco' || kind === 'jangada' || kind === 'barco_motor') {
+      this.placeBoat(kind);
       return;
     }
     if (isCampfireKind(kind)) {
@@ -5447,13 +6461,18 @@ export class ResourceSystem {
     this.placed.push({
       kind: placedKind, x, y, z, rot: Math.atan2(dir.x, dir.z),
       integrity: placedKind === 'abrigo_reforcado' ? 2 : 1,
+      workbench: placedKind === 'mesa'
+        ? { mode: 'inventar', target: null, stored: [] } : undefined,
+      press: placedKind === 'prensa_papel' ? initialPaperPress() : undefined,
     });
     this.rebuildPlaced();
     this.togglePanel(false);
     this.showTextPopup(
       placedKind === 'mesa' ? 'Mesa de trabalho colocada'
-        : placedKind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
-          : 'Abrigo colocado', placedKind,
+        : placedKind === 'prensa_papel'
+          ? 'Prensa de papel colocada — mire nela e macere fibra'
+          : placedKind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
+            : 'Abrigo colocado', placedKind,
     );
     this.refreshCounts();
     this.refreshPanel();
@@ -6084,6 +7103,237 @@ export class ResourceSystem {
         blade.position.set(1.28, 0.22, 0.28);
         blade.rotation.set(0.4, 0.3, 0.4);
         g.add(blade);
+      } else if (pl.kind === 'jangada' || pl.kind === 'barco_motor') {
+        // Veículos de projeto (v13): jangada de plataforma com
+        // mastros e vela de tecido; barco a motor de casco maior
+        // com caldeira, chaminé e hélice. Eixo local Z, proa +Z.
+        const hullMat = new THREE.MeshStandardMaterial({
+          color: 0xa97c4c, flatShading: true, roughness: 1,
+        });
+        const darkMat = new THREE.MeshStandardMaterial({
+          color: 0x6e4c28, flatShading: true, roughness: 1,
+        });
+        const metalMat = new THREE.MeshStandardMaterial({
+          color: 0x7d766c, flatShading: true, roughness: 0.55, metalness: 0.35,
+        });
+        if (pl.kind === 'jangada') {
+          for (let i = -3; i <= 3; i++) {
+            const log = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.17, 0.17, 5.4 - Math.abs(i) * 0.35, 8),
+              i % 2 === 0 ? hullMat : darkMat,
+            );
+            log.rotation.x = Math.PI / 2;
+            log.position.set(i * 0.36, 0.16, 0);
+            log.castShadow = true;
+            log.receiveShadow = true;
+            g.add(log);
+          }
+          for (const t of [-1.9, 0, 1.9]) {
+            const lash = new THREE.Mesh(
+              new THREE.BoxGeometry(2.7, 0.09, 0.22), darkMat,
+            );
+            lash.position.set(0, 0.36, t);
+            lash.castShadow = true;
+            g.add(lash);
+          }
+          for (const [mz, mh] of [[0.7, 3.4], [-1.5, 2.4]] as const) {
+            const mast = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.05, 0.07, mh, 7), darkMat,
+            );
+            mast.position.set(0, 0.3 + mh / 2, mz);
+            mast.castShadow = true;
+            g.add(mast);
+            const yard = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.035, 0.035, mh * 0.62, 6), darkMat,
+            );
+            yard.rotation.z = Math.PI / 2;
+            yard.position.set(0, 0.3 + mh * 0.88, mz);
+            g.add(yard);
+            const sailGeo = new THREE.BufferGeometry();
+            const w = mh * 0.3;
+            const top = 0.3 + mh * 0.86;
+            const bottom = 0.3 + mh * 0.3;
+            sailGeo.setAttribute('position', new THREE.BufferAttribute(
+              new Float32Array([
+                -w, top, mz, w, top, mz, w * 0.82, bottom, mz + 0.24,
+                -w, top, mz, w * 0.82, bottom, mz + 0.24, -w * 0.82, bottom, mz + 0.24,
+              ]), 3,
+            ));
+            sailGeo.computeVertexNormals();
+            const sail = new THREE.Mesh(sailGeo, new THREE.MeshStandardMaterial({
+              color: 0xefe3c2, flatShading: true, roughness: 1,
+              side: THREE.DoubleSide,
+            }));
+            sail.castShadow = true;
+            g.add(sail);
+          }
+          const seat = new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 0.1, 0.45), darkMat,
+          );
+          seat.position.set(0, 0.45, -0.7);
+          seat.castShadow = true;
+          g.add(seat);
+        } else {
+          // Casco maior que o barco a remo: bordas altas, convés,
+          // cabine baixa, caldeira com chaminé e hélice atrás.
+          for (let i = -3; i <= 3; i++) {
+            const plank = new THREE.Mesh(
+              new THREE.BoxGeometry(0.36, 0.14, 6.2 - Math.abs(i) * 0.55),
+              hullMat,
+            );
+            plank.position.set(i * 0.36, 0.14 + Math.abs(i) * 0.06, 0);
+            plank.castShadow = true;
+            plank.receiveShadow = true;
+            g.add(plank);
+          }
+          for (const side of [-1, 1]) {
+            const rail = new THREE.Mesh(
+              new THREE.BoxGeometry(0.16, 0.55, 5.4), darkMat,
+            );
+            rail.position.set(side * 1.18, 0.5, 0);
+            rail.rotation.z = side * -0.18;
+            rail.castShadow = true;
+            g.add(rail);
+          }
+          for (const end of [-1, 1]) {
+            const tip = new THREE.Mesh(
+              new THREE.ConeGeometry(0.95, 1.5, 4), hullMat,
+            );
+            tip.position.set(0, 0.42, end * 3.25);
+            tip.rotation.x = end * Math.PI / 2;
+            tip.rotation.y = Math.PI / 4;
+            tip.scale.set(1.3, 1, 0.6);
+            tip.castShadow = true;
+            g.add(tip);
+          }
+          const cabin = new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 0.85, 1.5), darkMat,
+          );
+          cabin.position.set(0, 0.85, 0.9);
+          cabin.castShadow = true;
+          g.add(cabin);
+          const cabinRoof = new THREE.Mesh(
+            new THREE.BoxGeometry(1.75, 0.1, 1.75), hullMat,
+          );
+          cabinRoof.position.set(0, 1.32, 0.9);
+          cabinRoof.castShadow = true;
+          g.add(cabinRoof);
+          const boiler = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.42, 0.46, 1.05, 12), metalMat,
+          );
+          boiler.position.set(0, 0.85, -1.35);
+          boiler.castShadow = true;
+          g.add(boiler);
+          const stack = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.13, 0.17, 1.15, 9), metalMat,
+          );
+          stack.position.set(0, 1.85, -1.35);
+          stack.castShadow = true;
+          g.add(stack);
+          const firebox = new THREE.Mesh(
+            new THREE.BoxGeometry(0.55, 0.4, 0.12),
+            new THREE.MeshStandardMaterial({
+              color: 0x3a2c20, flatShading: true, roughness: 1,
+              emissive: (pl.boat?.fuel ?? 0) > 0 ? 0x903c08 : 0x000000,
+              emissiveIntensity: 0.8,
+            }),
+          );
+          firebox.position.set(0, 0.55, -0.86);
+          g.add(firebox);
+          const shaft = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.045, 0.045, 1.1, 7), metalMat,
+          );
+          shaft.rotation.x = Math.PI / 2;
+          shaft.position.set(0, 0.12, -3.15);
+          g.add(shaft);
+          for (let i = 0; i < 3; i++) {
+            const blade = new THREE.Mesh(
+              new THREE.BoxGeometry(0.1, 0.62, 0.04), metalMat,
+            );
+            blade.position.set(0, 0.12, -3.68);
+            blade.rotation.z = (i / 3) * Math.PI * 2;
+            blade.rotation.y = 0.5;
+            g.add(blade);
+          }
+          const seat = new THREE.Mesh(
+            new THREE.BoxGeometry(1.6, 0.1, 0.45), darkMat,
+          );
+          seat.position.set(0, 0.55, -0.35);
+          seat.castShadow = true;
+          g.add(seat);
+        }
+      } else if (pl.kind === 'prensa_papel') {
+        // Prensa de papel: pés, duas pranchas, pedra de peso e o
+        // estado visível — fibra macerada, pasta molhada ou folha.
+        const press = pl.press ?? initialPaperPress();
+        const topMat = new THREE.MeshStandardMaterial({
+          color: 0xa97c4c, flatShading: true, roughness: 1,
+        });
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const leg = new THREE.Mesh(
+              new THREE.BoxGeometry(0.13, 0.72, 0.13), woodMat,
+            );
+            leg.position.set(sx * 0.72, 0.36, sz * 0.42);
+            leg.castShadow = true;
+            g.add(leg);
+          }
+        }
+        const lower = new THREE.Mesh(
+          new THREE.BoxGeometry(1.75, 0.1, 1.05), topMat,
+        );
+        lower.position.y = 0.72;
+        lower.castShadow = true;
+        lower.receiveShadow = true;
+        g.add(lower);
+        const pressing = press.pressing !== null;
+        const upper = new THREE.Mesh(
+          new THREE.BoxGeometry(1.6, 0.1, 0.95), topMat,
+        );
+        upper.position.y = pressing ? 0.86 : 1.06;
+        upper.castShadow = true;
+        g.add(upper);
+        for (const sx of [-1, 1]) {
+          const post = new THREE.Mesh(
+            new THREE.BoxGeometry(0.09, 0.62, 0.09), woodMat,
+          );
+          post.position.set(sx * 0.78, 0.98, 0);
+          post.castShadow = true;
+          g.add(post);
+        }
+        const weight = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.34, 0), stoneMat,
+        );
+        weight.position.set(0, pressing ? 1.16 : 1.36, 0);
+        weight.scale.y = 0.78;
+        weight.castShadow = true;
+        g.add(weight);
+        if (press.fiber > 0 && !pressing) {
+          const pulp = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.42, 0.5, 0.1 + press.fiber * 0.018, 10),
+            new THREE.MeshStandardMaterial({
+              color: press.water > 0 ? 0x9db38a : 0xc9d6a8,
+              flatShading: true, roughness: 1,
+            }),
+          );
+          pulp.position.y = 0.82;
+          pulp.castShadow = true;
+          g.add(pulp);
+        }
+        if (press.ready > 0) {
+          for (let i = 0; i < Math.min(4, press.ready); i++) {
+            const sheet = new THREE.Mesh(
+              new THREE.BoxGeometry(0.72, 0.018, 0.52),
+              new THREE.MeshStandardMaterial({
+                color: 0xf4ead2, flatShading: true, roughness: 0.9,
+              }),
+            );
+            sheet.position.set(0.32, 0.79 + i * 0.022, 0.18);
+            sheet.rotation.y = i * 0.12;
+            sheet.castShadow = true;
+            g.add(sheet);
+          }
+        }
       } else if (pl.kind === 'mesa') {
         // Mesa de trabalho: tampo de tábuas, pernas e travessas.
         const topMat = new THREE.MeshStandardMaterial({ color: 0xa97c4c, flatShading: true, roughness: 1 });
@@ -6114,6 +7364,19 @@ export class ResourceSystem {
         mini.position.set(-0.55, 0.92, 0.1);
         mini.castShadow = true;
         g.add(mini);
+        // Itens guardados na mesa (v13) aparecem sobre o tampo.
+        const storedCount = pl.workbench?.stored.length ?? 0;
+        for (let i = 0; i < Math.min(8, storedCount); i++) {
+          const piece = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.075, 0),
+            i % 2 === 0 ? stoneMat : woodMat,
+          );
+          piece.position.set(
+            -0.25 + (i % 4) * 0.28, 0.9, -0.22 + Math.floor(i / 4) * 0.34,
+          );
+          piece.castShadow = true;
+          g.add(piece);
+        }
       } else {
         // Abrigo em A: duas águas de galhos/folhas + fundo. O
         // reforçado é maior, com cobertura mais grossa e mais varas.
@@ -6155,16 +7418,16 @@ export class ResourceSystem {
     // Impostor de cada estrutura colocada (v7): longe vira a
     // imagem dela; perto, modelo de verdade com pose e fogo.
     for (const pl of this.placed) {
-      if (pl.kind === 'lampiao' || pl.kind === 'barco') continue;
+      if (pl.kind === 'lampiao' || BOAT_KINDS.includes(pl.kind)) continue;
       const kind: BillboardKind = isCampfireKind(pl.kind)
         ? 'fogueira'
-        : pl.kind === 'mesa' ? 'mesa' : 'abrigo';
+        : pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 'mesa' : 'abrigo';
       const big = pl.kind === 'abrigo_reforcado' || pl.kind === 'fogueira_grande';
       const sprite = new BillboardSprite(kind, {
         x: pl.x, y: pl.y - 0.05, z: pl.z,
-        width: (pl.kind === 'mesa' ? 2.4 : isCampfireKind(pl.kind) ? 2.2 : 3.6)
+        width: (pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 2.4 : isCampfireKind(pl.kind) ? 2.2 : 3.6)
           * (big ? 1.22 : 1),
-        height: (pl.kind === 'mesa' ? 1.15 : isCampfireKind(pl.kind) ? 1.7 : 2.5)
+        height: (pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 1.15 : isCampfireKind(pl.kind) ? 1.7 : 2.5)
           * (big ? 1.22 : 1),
       }, `estrutura-billboard-${pl.kind}`);
       sprite.setQuality(this.billboardQuality);
@@ -7366,19 +8629,24 @@ export class ResourceSystem {
     this.updatePortableFire(dt, playerPos);
     this.updateFishing(dt, playerPos);
     this.updateBoat(dt, playerPos);
+    this.updatePresses(dt);
     // Lampião/barco mirados (recolher/embarcar).
     this.aimedLamp = null;
     this.aimedBoat = null;
+    this.aimedPress = null;
     if (!this.boatAboard) {
       for (const pl of this.placed) {
-        if (pl.kind !== 'lampiao' && pl.kind !== 'barco') continue;
-        tmpVec.set(pl.x, pl.y + (pl.kind === 'barco' ? 0.5 : 0.4), pl.z)
+        const isBoat = BOAT_KINDS.includes(pl.kind);
+        if (pl.kind !== 'lampiao' && !isBoat
+          && !(pl.kind === 'prensa_papel' && !pl.collapsed)) continue;
+        tmpVec.set(pl.x, pl.y + (isBoat ? 0.5 : 0.55), pl.z)
           .sub(playerPos);
         const dist = tmpVec.length();
-        const maxDist = pl.kind === 'barco' ? reach + 1.6 : reach + 0.3;
+        const maxDist = isBoat ? reach + 1.6 : reach + 0.3;
         if (dist > maxDist) continue;
         if (tmpVec.normalize().dot(tmpDir) > 0.8 || dist < 1.4) {
           if (pl.kind === 'lampiao') this.aimedLamp = pl;
+          else if (pl.kind === 'prensa_papel') this.aimedPress = pl;
           else this.aimedBoat = pl;
         }
       }
@@ -7388,7 +8656,7 @@ export class ResourceSystem {
 
     let rubbleDist = Infinity;
     for (const pl of this.placed) {
-      if (!pl.collapsed || (pl.kind !== 'mesa'
+      if (!pl.collapsed || (pl.kind !== 'mesa' && pl.kind !== 'prensa_papel'
         && pl.kind !== 'abrigo' && pl.kind !== 'abrigo_reforcado')) continue;
       tmpVec.set(pl.x, pl.y - (pl.drop ?? 0) + 0.4, pl.z).sub(playerPos);
       const dist = tmpVec.length();
