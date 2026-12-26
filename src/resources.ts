@@ -3586,7 +3586,7 @@ export class ResourceSystem {
       const btnText = this.placement
         ? 'ARMAR'
         : this.aimedLayer4
-        ? 'PEGAR'
+        ? (this.aimedLayer4.button ?? 'PEGAR')
         : this.aimedCampfire
           ? this.campfirePrompt(this.aimedCampfire).button
           : this.aimedRubble
@@ -3732,8 +3732,11 @@ export class ResourceSystem {
   private interact(): void {
     if (this.aimedLayer4) {
       const action = this.aimedLayer4.action;
+      const wear = this.aimedLayer4.wear ?? 0;
       this.aimedLayer4 = null;
       action();
+      const tool = this.equipped();
+      if (wear > 0 && tool) this.wearTool(tool, wear);
       this.refreshPrompt();
     }
     else if (this.aimedRubble) this.collectRubble(this.aimedRubble);

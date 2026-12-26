@@ -378,7 +378,7 @@ export class EarthField {
     material: EarthMaterial, bornHours: number, grass: boolean,
     terrainAt: (x: number, z: number) => number,
     slopeAt: (x: number, z: number) => number,
-    sourceRadius = 1.8,
+    sourceRadius = 1.15,
   ): { x: number; z: number; r: number; height: number } {
     const baseAngle = Math.atan2(dirZ, dirX);
     // Raio que o monte terá ao assentar: o centro nasce longe o
@@ -386,7 +386,7 @@ export class EarthField {
     // ficava a 2,35 m com raio de 1,9 m+ sobre um buraco de
     // 1,8 m de raio — a cúpula atravessava a depressão como uma
     // ponte e lia flutuando sobre ela (v22).
-    const estimatedR = moundRadiusForVolume(volume, 1.9);
+    const estimatedR = moundRadiusForVolume(volume, 1.3);
     const minDist = sourceRadius + estimatedR * 0.82 + 0.25;
     let best: { x: number; z: number; score: number } | null = null;
     // Leque de candidatos ao lado do buraco, já fora da pegada
@@ -426,7 +426,7 @@ export class EarthField {
       const nz = cz - (gz / gl) * 0.55;
       if (Math.hypot(nx - x, nz - z) >= minDist) { cx = nx; cz = nz; }
     }
-    const baseR = 1.9 * (slope > 0.32 ? 1.4 : slope > 0.18 ? 1.18 : 1);
+    const baseR = 1.3 * (slope > 0.32 ? 1.4 : slope > 0.18 ? 1.18 : 1);
     const r = moundRadiusForVolume(volume, baseR);
     const height = volume / (MOUND_KERNEL_VOLUME * r * r);
     const index = this.addMound(cx, cz, r, height, material, bornHours, grass);
@@ -521,6 +521,38 @@ export class EarthField {
       }
     }
     return total;
+  }
+
+  /** Volume de um monte pelo índice. */
+  moundVolume(index: number): number {
+    return this.moundH[index] > 0
+      ? kernelVolume(this.moundR[index], this.moundH[index]) : 0;
+  }
+
+
+  /** Tira volume de UM monte (tampar pelo monte mirado). */
+  takeMoundByIndex(index: number, volume: number): number {
+    const available = this.moundVolume(index);
+    const use = Math.min(available, Math.max(0, volume));
+    if (use <= 0) return 0;
+    this.moundH[index] -= use
+      / (MOUND_KERNEL_VOLUME * this.moundR[index] * this.moundR[index]);
+    if (this.moundH[index] < 0.01) this.moundH[index] = 0;
+    return use;
+  }
+
+  /** Buraco vizinho a tampar: o mais fundo dentro do alcance. */
+  nearestDig(x: number, z: number, maxDist: number): number {
+    let best = -1;
+    let bestScore = 0;
+    for (let i = 0; i < this.digCount; i++) {
+      if (this.digDepth[i] <= 0.01) continue;
+      const dist = Math.hypot(this.digX[i] - x, this.digZ[i] - z);
+      if (dist > maxDist) continue;
+      const score = this.digDepth[i] - dist * 0.05;
+      if (score > bestScore) { bestScore = score; best = i; }
+    }
+    return best;
   }
 
   /** Golpe que mais contribui no ponto (aterrar reduz esse). */

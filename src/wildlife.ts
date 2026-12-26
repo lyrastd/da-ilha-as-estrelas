@@ -95,6 +95,10 @@ export interface Layer4Callbacks {
 export interface AimedLayer4 {
   label: string;
   action: () => void;
+  /** Texto do botão touch (padrão PEGAR). */
+  button?: string;
+  /** Desgaste na ferramenta equipada ao executar (tampar com a pá). */
+  wear?: number;
 }
 
 type AnimalState =
@@ -1450,7 +1454,7 @@ export class Wildlife {
       return {
         ok: true,
         message: 'Terra do monte movida para o lado',
-        wear: 0.016, cooldown: 0.38,
+        wear: 0.007, cooldown: 0.38,
       };
     }
     const block = this.excavationBlock(target.x, target.z, target.depth);
@@ -1634,6 +1638,68 @@ export class Wildlife {
       this.rebuildBuriedMarkers();
     }
     this.cb.excavationChanged?.(x, z);
+    this.cb.save();
+    return true;
+  }
+
+  /**
+   * Tampar pelo monte (v23): mirando o monte com a pá, E devolve
+   * terra DELE ao buraco vizinho — monte encolhe, buraco enche na
+   * mesma proporção, volume conservado. Clique continua cavando
+   * o monte para o lado; aterrar mirando o buraco continua igual.
+   */
+  private moundFillTarget(
+    playerPos: THREE.Vector3, camDir: THREE.Vector3,
+  ): { mound: number; dig: number } | null {
+    const target = this.aimedExcavation(playerPos, camDir);
+    if (!target) return null;
+    const info = this.earth.moundInfoAt(target.x, target.z);
+    if (!info || info.height <= 0.05) return null;
+    if (info.material === 'cascalho' || info.material === 'pedra'
+      || info.material === 'rocha') return null;
+    const mx = this.earth.moundX[info.index];
+    const mz = this.earth.moundZ[info.index];
+    const dig = this.earth.nearestDig(mx, mz, 7);
+    if (dig < 0) return null;
+    return { mound: info.index, dig };
+  }
+
+  /** Uma pá de terra do monte mirado para o buraco vizinho. */
+  fillFromMound(playerPos: THREE.Vector3, camDir: THREE.Vector3): boolean {
+    const found = this.moundFillTarget(playerPos, camDir);
+    if (!found) return false;
+    const { mound, dig } = found;
+    const stepDepth = Math.min(HOLE_STEP, this.earth.digDepth[dig]);
+    const sliceVolume = digKernelVolume(this.earth.digR[dig], stepDepth);
+    const taken = this.earth.takeMoundByIndex(mound, sliceVolume);
+    if (taken <= 0.001) return false;
+    const fraction = Math.min(1, taken / sliceVolume);
+    this.earth.digDepth[dig] = Math.max(
+      0, this.earth.digDepth[dig] - stepDepth * fraction,
+    );
+    this.pendingDig = null;
+    const mx = this.earth.moundX[mound];
+    const mz = this.earth.moundZ[mound];
+    const x = this.earth.digX[dig];
+    const z = this.earth.digZ[dig];
+    this.spawnDigParticles(
+      new THREE.Vector3(mx, this.groundHeightAt(mx, mz) + 0.2, mz),
+      0xa68a63, 7,
+    );
+    this.deformAround(mx, mz, x, z);
+    let changed = false;
+    for (const spot of this.buried) {
+      if (this.buriedRevealed.has(spot.id)
+        && this.depressionAt(spot.x, spot.z) < spot.depth - 0.13) {
+        this.buriedRevealed.delete(spot.id);
+        changed = true;
+      }
+    }
+    if (changed || this.buriedRevealed.size > 0) {
+      this.rebuildBuriedMarkers();
+    }
+    this.cb.excavationChanged?.(x, z);
+    this.cb.excavationChanged?.(mx, mz);
     this.cb.save();
     return true;
   }
@@ -3777,7 +3843,25 @@ export class Wildlife {
         },
       });
     }
-    if (shovelEquipped && this.canFill(playerPos, camDir)) {
+    if (shovelEquipped && this.moundFillTarget(playerPos, camDir)) {
+      const score = 1.1;
+      const current = best as { score: number; aimed: AimedLayer4 } | null;
+      if (!current || score < current.score) {
+        best = {
+          score,
+          aimed: {
+            label: 'Tampar o buraco com terra do monte (clique cava o monte)',
+            button: 'TAMPAR',
+            wear: 0.007,
+            action: () => {
+              if (this.fillFromMound(playerPos, camDir)) {
+                this.cb.popup('Terra do monte no buraco', 'pa');
+              }
+            },
+          },
+        };
+      }
+    } else if (shovelEquipped && this.canFill(playerPos, camDir)) {
       {
         const score = 1.2;
         const current = best as { score: number; aimed: AimedLayer4 } | null;

@@ -933,8 +933,8 @@ export const HOLE_MAX_LEVEL = HOLE_MAX_DEPTH / HOLE_STEP;
 /** Profundidade a partir da qual o buraco é fosso-armadilha (m). */
 export const TRAP_DEPTH = 1;
 export const TRAP_LEVEL = TRAP_DEPTH / HOLE_STEP;
-/** Raio de influência de um golpe: fundo chato no miolo, ombro suave. */
-export const DIG_RADIUS = 1.8;
+/** Raio de influência de um golpe (v23: 1,8 → 1,15 m, golpe concentrado): fundo chato no miolo, ombro suave. */
+export const DIG_RADIUS = 1.15;
 /** Teto de golpes salvos (orçamento de save/consulta). */
 export const DIG_MAX_STROKES = 900;
 /** Versão do formato de escavação no save (3 = golpes suaves). */
@@ -1327,9 +1327,12 @@ export function excavationHit(
   return {
     effective,
     hitsNeeded,
-    wear: effective
+    // Pá mais resistente (v23): desgaste a 45% no solo dela —
+    // golpe concentrado não pode custar a ferramenta em dobro.
+    wear: (effective
       ? 0.014 + layer.hardness * 0.007
-      : layer.tool === 'pa' ? 0.012 : 0.035,
+      : layer.tool === 'pa' ? 0.012 : 0.035)
+      * (toolKind === 'pa' ? 0.45 : 1),
     cooldown: 0.3 + layer.hardness * 0.09,
   };
 }

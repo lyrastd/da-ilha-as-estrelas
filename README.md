@@ -233,6 +233,8 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v23, ajustes pedidos pelo Thiago após validar a v22: raio do golpe de escavação 1,8 → 1,15 m (fatia de 0,25 m: ~1,03 → ~0,42 m³, buraco cresce devagar e com controle, monte menor assentando ao lado), pá mais resistente (desgaste a 45% no solo dela; amarra dupla, parte que manda, ~64 → ~143 golpes em areia/terra) e tampar pelo monte — mirando o monte com a pá, E/botão TAMPAR devolve terra dele ao buraco vizinho na mesma proporção até tampar e o monte esgotar, clique continua cavando o monte para o lado e aterrar mirando o buraco continua igual.
+
 Na v22, três correções relatadas pelo Thiago jogando: (1)
 transições da grama borradas — cor do terreno por vértice
 contínuo (variação por ruído do lugar, sem sorteio por face),
