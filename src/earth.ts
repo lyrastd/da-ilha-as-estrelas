@@ -181,13 +181,19 @@ export class EarthField {
     }
   }
 
+  // Lista vazia compartilhada: consulta que erra a célula não
+  // aloca array novo no caminho do golpe (v20).
+  private static readonly EMPTY: number[] = [];
+
   /** Índices de golpes que alcançam o ponto (vizinhança só). */
   private nearbyDig(x: number, z: number): number[] {
-    return this.digGrid.get(gridKey(Math.floor(x / CELL), Math.floor(z / CELL))) ?? [];
+    return this.digGrid.get(gridKey(Math.floor(x / CELL), Math.floor(z / CELL)))
+      ?? EarthField.EMPTY;
   }
 
   private nearbyMound(x: number, z: number): number[] {
-    return this.moundGrid.get(gridKey(Math.floor(x / CELL), Math.floor(z / CELL))) ?? [];
+    return this.moundGrid.get(gridKey(Math.floor(x / CELL), Math.floor(z / CELL)))
+      ?? EarthField.EMPTY;
   }
 
   addDig(

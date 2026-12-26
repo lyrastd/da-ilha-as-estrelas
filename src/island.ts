@@ -574,7 +574,23 @@ export class EarthContinuityShell {
   /** Custo da última atualização localizada (ms) e tamanho dela. */
   lastUpdateMs = 0;
   lastTilesUpdated = 0;
-  private readonly tiles = new Map<string, THREE.Mesh>();
+  /**
+   * Alocação da casca (v20, ordem do Thiago): chave de bloco é
+   * inteiro empacotado (coordenada em bits), sem string nem hash
+   * de texto no caminho do golpe; temporários são scratch
+   * pré-alocado reusado entre golpes; cor por vértice é float
+   * direto no buffer, sem objeto de cor por vértice.
+   */
+  private readonly tiles = new Map<number, THREE.Mesh>();
+  private scratchOffsets = new Float32Array(0);
+  private scratchHeights = new Float32Array(0);
+  private scratchKeys = new Int32Array(64);
+  private static readonly SOIL = new THREE.Color(0x6e5233);
+
+  /** Coordenada do bloco empacotada num int (sem string). */
+  private static tileKey(tx: number, tz: number): number {
+    return (tx + 2048) * 4096 + (tz + 2048);
+  }
   private readonly material = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 1,
@@ -612,14 +628,29 @@ export class EarthContinuityShell {
   ): void {
     const started = performance.now();
     const tile = EarthContinuityShell.TILE;
-    const keys = new Set<string>();
+    // Chaves em scratch de inteiros, deduplicadas por varredura
+    // curta — nenhum Set/string por golpe (v20).
+    let keyCount = 0;
+    const pushKey = (key: number) => {
+      for (let i = 0; i < keyCount; i++) {
+        if (this.scratchKeys[i] === key) return;
+      }
+      if (keyCount === this.scratchKeys.length) {
+        const grown = new Int32Array(this.scratchKeys.length * 2);
+        grown.set(this.scratchKeys);
+        this.scratchKeys = grown;
+      }
+      this.scratchKeys[keyCount++] = key;
+    };
     const addCircle = (x: number, z: number, r: number) => {
       const minTx = Math.floor((x - r) / tile);
       const maxTx = Math.floor((x + r) / tile);
       const minTz = Math.floor((z - r) / tile);
       const maxTz = Math.floor((z + r) / tile);
       for (let tx = minTx; tx <= maxTx; tx++) {
-        for (let tz = minTz; tz <= maxTz; tz++) keys.add(`${tx},${tz}`);
+        for (let tz = minTz; tz <= maxTz; tz++) {
+          pushKey(EarthContinuityShell.tileKey(tx, tz));
+        }
       }
     };
     if (region) {
@@ -628,18 +659,20 @@ export class EarthContinuityShell {
       // Sem região (carregar save/rebrota): blocos das entradas e
       // os que já existem, para a cor acompanhar sem varrer a ilha.
       for (const bound of bounds) addCircle(bound.x, bound.z, bound.r);
-      for (const key of this.tiles.keys()) keys.add(key);
+      for (const key of this.tiles.keys()) pushKey(key);
     }
-    for (const key of keys) {
-      const [tx, tz] = key.split(',').map(Number);
-      this.updateTile(tx, tz, offsetAt, exposedColorAt);
+    for (let i = 0; i < keyCount; i++) {
+      const key = this.scratchKeys[i];
+      const tx = Math.floor(key / 4096) - 2048;
+      const tz = (key % 4096) - 2048;
+      this.updateTile(tx, tz, offsetAt, exposedColorAt, region);
     }
-    this.lastTilesUpdated = keys.size;
+    this.lastTilesUpdated = keyCount;
     this.lastUpdateMs = performance.now() - started;
   }
 
   private tileMesh(tx: number, tz: number): THREE.Mesh {
-    const key = `${tx},${tz}`;
+    const key = EarthContinuityShell.tileKey(tx, tz);
     let mesh = this.tiles.get(key);
     if (mesh) return mesh;
     const div = EarthContinuityShell.DIV;
@@ -680,6 +713,7 @@ export class EarthContinuityShell {
     exposedColorAt?: (
       x: number, z: number, depth: number, mound: number,
     ) => { color: THREE.Color; amount: number } | null,
+    region?: { x: number; z: number; radius: number },
   ): void {
     const tile = EarthContinuityShell.TILE;
     const div = EarthContinuityShell.DIV;
@@ -689,9 +723,14 @@ export class EarthContinuityShell {
     // Grade estendida de um passo: gradiente e influência da borda
     // leem o vizinho de fora, sem costura entre blocos.
     const ext = div + 3;
-    const offsets = new Float32Array(ext * ext);
-    const heights = new Float32Array(ext * ext);
-    let maxInfluence = 0;
+    // Scratch pré-alocado reusado entre golpes (v20): deslocamento
+    // e altura escrevem sempre no mesmo lugar, sem array novo.
+    if (this.scratchOffsets.length < ext * ext) {
+      this.scratchOffsets = new Float32Array(ext * ext);
+      this.scratchHeights = new Float32Array(ext * ext);
+    }
+    const offsets = this.scratchOffsets;
+    const heights = this.scratchHeights;
     const mesh = this.tileMesh(tx, tz);
     // Altura-base e cor-base do bloco são fixas: calculadas uma
     // vez e guardadas; golpe novo só reamostra o deslocamento.
@@ -707,8 +746,41 @@ export class EarthContinuityShell {
       }
       mesh.userData.shellBaseHeights = baseHeights;
     }
-    for (let iz = 0; iz < ext; iz++) {
-      for (let ix = 0; ix < ext; ix++) {
+    // Sub-região do golpe (v20): só reamostra os vértices que o
+    // golpe pode ter mudado — caixa da região expandida pela
+    // margem de influência (1 m: gradiente do vizinho + borda
+    // do monte que passa do raio da região). Fora dela o campo
+    // não mudou e o vértice já está certo; sem região
+    // (save/rebrota), bloco inteiro como antes.
+    let ix0 = 0;
+    let ix1 = div;
+    let iz0 = 0;
+    let iz1 = div;
+    // Bloco recém-criado nasce zerado: a primeira regeneração é
+    // inteira, senão vértice fora da sub-região fica na origem e
+    // estica triângulo até lá. Depois, sub-região basta.
+    const firstFill = !mesh.userData.shellFilled;
+    mesh.userData.shellFilled = true;
+    if (region && !firstFill) {
+      const margin = 1.0;
+      ix0 = Math.max(0, Math.ceil(
+        (region.x - region.radius - margin - originX) / step,
+      ));
+      ix1 = Math.min(div, Math.floor(
+        (region.x + region.radius + margin - originX) / step,
+      ));
+      iz0 = Math.max(0, Math.ceil(
+        (region.z - region.radius - margin - originZ) / step,
+      ));
+      iz1 = Math.min(div, Math.floor(
+        (region.z + region.radius + margin - originZ) / step,
+      ));
+      if (ix1 < ix0 || iz1 < iz0) return;
+    }
+    // Amostras estendidas só ao redor da sub-região (vizinho de
+    // um passo para o gradiente de quem está na borda dela).
+    for (let iz = iz0; iz <= iz1 + 2; iz++) {
+      for (let ix = ix0; ix <= ix1 + 2; ix++) {
         const x = originX + (ix - 1) * step;
         const z = originZ + (iz - 1) * step;
         const offset = offsetAt(x, z);
@@ -720,10 +792,15 @@ export class EarthContinuityShell {
     const pos = geo.attributes.position as THREE.BufferAttribute;
     const colors = geo.attributes.color as THREE.BufferAttribute;
     const normals = geo.attributes.normal as THREE.BufferAttribute;
-    const soil = new THREE.Color(0x6e5233);
-    const tmp = new THREE.Color();
-    for (let iz = 0; iz <= div; iz++) {
-      for (let ix = 0; ix <= div; ix++) {
+    const posArr = pos.array as Float32Array;
+    const colArr = colors.array as Float32Array;
+    const norArr = normals.array as Float32Array;
+    const soil = EarthContinuityShell.SOIL;
+    // Cor em float direto no buffer (v20): nenhum objeto de cor
+    // por vértice; a base vem do cache do bloco em floats.
+    const rgb = this.scratchRgb;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
         const x = originX + ix * step;
         const z = originZ + iz * step;
         const ei = (iz + 1) * ext + (ix + 1);
@@ -733,19 +810,25 @@ export class EarthContinuityShell {
         const alpha = earthShellInfluence(
           offset, Math.hypot(gradX, gradZ),
         );
-        if (alpha > maxInfluence) maxInfluence = alpha;
         const i = iz * (div + 1) + ix;
         // 1,2 cm acima da curva: cobre a malha afundada sem o
         // objeto pousado no campo flutuar ou afundar visível.
-        pos.setXYZ(i, x, heights[ei] + 0.012, z);
+        posArr[i * 3] = x;
+        posArr[i * 3 + 1] = heights[ei] + 0.012;
+        posArr[i * 3 + 2] = z;
         const hGradX = (heights[ei + 1] - heights[ei - 1]) / (2 * step);
         const hGradZ = (heights[ei + ext] - heights[ei - ext]) / (2 * step);
         const inv = 1 / Math.hypot(hGradX, 1, hGradZ);
-        normals.setXYZ(i, -hGradX * inv, inv, -hGradZ * inv);
+        norArr[i * 3] = -hGradX * inv;
+        norArr[i * 3 + 1] = inv;
+        norArr[i * 3 + 2] = -hGradZ * inv;
         // Cor: base do terreno (guardada por bloco, grade grossa
         // interpolada) misturada à camada/material exposto,
         // mesma conta da deformação da malha original.
-        tmp.copy(this.baseColorAt(mesh, tx, tz, ix, iz, baseHeights));
+        this.baseColorInto(mesh, tx, tz, ix, iz, baseHeights, rgb);
+        let r = rgb[0];
+        let g = rgb[1];
+        let b = rgb[2];
         const depth = Math.max(0, -offset);
         const mound = Math.max(0, offset);
         if (depth > 0.015 || mound > 0.015) {
@@ -754,10 +837,25 @@ export class EarthContinuityShell {
             ? clamp(exposed.amount, 0, 0.97)
             : Math.min(0.97, Math.max(depth, mound) * 2.2);
           const amount = rawAmount * rawAmount * (3 - 2 * rawAmount);
-          tmp.lerp(exposed?.color ?? soil, amount);
+          const er = exposed ? exposed.color.r : soil.r;
+          const eg = exposed ? exposed.color.g : soil.g;
+          const eb = exposed ? exposed.color.b : soil.b;
+          r += (er - r) * amount;
+          g += (eg - g) * amount;
+          b += (eb - b) * amount;
         }
-        colors.setXYZW(i, tmp.r, tmp.g, tmp.b, alpha);
+        colArr[i * 4] = r;
+        colArr[i * 4 + 1] = g;
+        colArr[i * 4 + 2] = b;
+        colArr[i * 4 + 3] = alpha;
       }
+    }
+    // Visível se algum vértice do bloco inteiro ainda manda —
+    // a sub-região pode ter apagado a influência dela, mas o
+    // resto do bloco continua valendo (alpha já está no buffer).
+    let maxInfluence = 0;
+    for (let i = 3; i < colArr.length; i += 4) {
+      if (colArr[i] > maxInfluence) maxInfluence = colArr[i];
     }
     mesh.visible = maxInfluence > 0.01;
     if (mesh.visible) {
@@ -767,15 +865,23 @@ export class EarthContinuityShell {
       geo.computeBoundingSphere();
     }
   }
-  /** Cor-base do terreno no bloco, grade grossa interpolada e guardada. */
-  private baseColorAt(
+
+  private readonly scratchRgb = new Float32Array(3);
+
+  /**
+   * Cor-base do terreno no bloco, grade grossa interpolada e
+   * guardada, escrita em floats no scratch — sem objeto de cor
+   * por vértice (v20). O cache do bloco nasce uma vez só.
+   */
+  private baseColorInto(
     mesh: THREE.Mesh,
     tx: number,
     tz: number,
     ix: number,
     iz: number,
     baseHeights: Float32Array,
-  ): THREE.Color {
+    out: Float32Array,
+  ): void {
     const tile = EarthContinuityShell.TILE;
     const div = EarthContinuityShell.DIV;
     const step = tile / div;
@@ -810,20 +916,13 @@ export class EarthContinuityShell {
     const gz = Math.min(coarse - 2, Math.floor(fz));
     const ax = fx - gx;
     const az = fz - gz;
-    const sample = (cx: number, cz: number, channel: number) =>
-      cache[((cz * coarse + cx) * 3) + channel];
-    const out = new THREE.Color();
     for (let channel = 0; channel < 3; channel++) {
-      const top = sample(gx, gz, channel) * (1 - ax)
-        + sample(gx + 1, gz, channel) * ax;
-      const bottom = sample(gx, gz + 1, channel) * (1 - ax)
-        + sample(gx + 1, gz + 1, channel) * ax;
-      const value = top * (1 - az) + bottom * az;
-      if (channel === 0) out.r = value;
-      else if (channel === 1) out.g = value;
-      else out.b = value;
+      const top = cache[(gz * coarse + gx) * 3 + channel] * (1 - ax)
+        + cache[(gz * coarse + gx + 1) * 3 + channel] * ax;
+      const bottom = cache[((gz + 1) * coarse + gx) * 3 + channel] * (1 - ax)
+        + cache[((gz + 1) * coarse + gx + 1) * 3 + channel] * ax;
+      out[channel] = top * (1 - az) + bottom * az;
     }
-    return out;
   }
 }
 

@@ -175,11 +175,15 @@ export function rollTemperament(
   return {
     reaction,
     threshold: lerp(1.28, 0.62, reaction),
-    // Caranguejo que viu reage na hora; as outras espécies têm
+    // Caranguejo que viu reage na hora; ave (gaivota/garça)
+    // reage quase tão rápido ao ver (v20), com o temperamento
+    // ainda espalhando os indivíduos; as outras espécies têm
     // atraso de resposta do temperamento.
     responseDelay: species === 'caranguejo'
       ? 0
-      : lerp(1.18, 0.2, reaction) * (0.68 + rng() * 0.85),
+      : species === 'gaivota' || species === 'garca'
+        ? lerp(0.34, 0.05, reaction) * (0.7 + rng() * 0.6)
+        : lerp(1.18, 0.2, reaction) * (0.68 + rng() * 0.85),
     distractionBias,
   };
 }
@@ -248,6 +252,13 @@ export function stepPerception(
       * (0.55 + temperament.reaction)
       * (distracted ? 0.2 : 1)
       * (stimulus.wounded ? 1.45 : 1);
+    // Ave percebe quase instantâneo ao ver (v20): olho de ave
+    // em voo ou no chão fecha a identificação em fração de
+    // segundo dentro do alcance, sem sair da periferia do
+    // olhar nem apagar o temperamento (arisco antes do calmo).
+    if (species === 'gaivota' || species === 'garca') {
+      visualRate *= 3.2;
+    }
     // Perto demais na frente não tem como não ver, mesmo distraído.
     if (distance < 2.2) visualRate = Math.max(visualRate, distracted ? 0.85 : 1.8);
   }
@@ -291,6 +302,54 @@ export function stepPerception(
     visualRate,
     hearingRate,
   };
+}
+
+/**
+ * Voo livre das aves (v20): a altitude é absoluta e referenciada
+ * ao terreno ORIGINAL suavizado — buraco cavado e monte
+ * depositado não existem para quem voa, então a ave não desce
+ * sobre o fosso nem sobe sobre o monte copiando o chão. A
+ * referência acompanha colina de verdade devagar (passa-baixa),
+ * a altura de cruzeiro varia com térmica/manobra e a altitude
+ * integra com taxa de subida/descida limitada: curva de voo
+ * legível, sem teleporte vertical nem nivelamento com o solo.
+ */
+export function stepFlightReference(
+  referenceY: number,
+  originalTerrainY: number,
+  dt: number,
+): number {
+  // Passa-baixa lento: colina entra na referência em segundos,
+  // detalhe curto do relevo não vira ondulação do voo.
+  const rate = 1 - Math.exp(-dt * 0.22);
+  return referenceY + (originalTerrainY - referenceY) * rate;
+}
+
+/** Altitude-alvo absoluta do cruzeiro sobre a referência. */
+export function flightCruiseAltitude(
+  referenceY: number,
+  cruiseAbove: number,
+  thermalPhase: number,
+): number {
+  // Térmica: sobe e desce devagar dentro do cruzeiro, sem
+  // copiar o chão — variação própria do voo.
+  const thermal = Math.sin(thermalPhase) * 1.6;
+  return Math.max(2.5, referenceY) + cruiseAbove + thermal;
+}
+
+/** Integra a altitude com subida/descida limitadas (m/s). */
+export function stepFlightAltitude(
+  altitudeY: number,
+  targetY: number,
+  dt: number,
+  climbRate = 2.6,
+  descentRate = 1.9,
+): { y: number; vy: number } {
+  const diff = targetY - altitudeY;
+  // Aproximação suave perto do alvo, taxa cheia longe dele.
+  const wanted = clamp(diff * 0.85, -descentRate, climbRate);
+  const step = clamp(wanted * dt, -Math.abs(diff), Math.abs(diff));
+  return { y: altitudeY + step, vy: dt > 0 ? step / dt : 0 };
 }
 
 /**

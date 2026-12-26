@@ -233,6 +233,30 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v20, alocação da casca na ordem do Thiago e voo livre das
+aves. Medido antes no barranco vivo (buraco de 2,25 m + monte,
+bancada `preview-mao/v46-bench.mjs`): ~1,8–2,2 ms e 6,4–9,3 KB
+de lixo por golpe. Depois: chave de bloco em inteiro
+empacotado, cor por vértice em float direto no buffer, chave
+da cor exposta também inteira, scratch pré-alocado reusado
+entre golpes e reamostragem só da sub-região do golpe expandida
+pela margem de influência — ~0,73–0,78 ms e 0,1–0,2 KB por
+golpe, visual idêntico e sem costura nos closes
+`preview-mao/v46-casca.png`. Upload parcial descartado
+medindo: bloco de 6,8 m sobe barato inteiro e faixa por linha
+custaria chamadas ao driver sem ganho apontado. Ave
+(gaivota/garça) não nivela mais altura com o solo embaixo:
+altitude absoluta referenciada ao terreno original suavizado
+(passa-baixa), cruzeiro com térmica, subida/descida limitadas
+e pouso no chão de verdade — sobre buraco de 2,25 m e monte de
+0,93 m a altitude variou 19,07 → 19,36 m, sem copiar o chão.
+Reação quase instantânea ao ver, inclusive em voo: olhar
+varrendo em voo, identificação em fração de segundo dentro da
+periferia do campo de visão (bancada: 0,37 s), atraso curto com
+temperamento, tick em tempo real com o jogador se aproximando
+e mudança de rota em curva legível com bank (virada de 142°
+sem teleporte de direção). Atrás do cone continua sem perceber.
+
 Na v19, filtro de nitidez estilo CAS na ampliação da resolução
 interna (`src/sharpen.ts`): o mundo renderiza direto como sempre,
 o quadro pronto é copiado para uma textura e uma passada de tela

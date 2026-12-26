@@ -8,7 +8,8 @@ import {
   compactStrokes, diggableSoil, excavationHit, fleeCommitment,
   groupAlarmDelay, habitatOk, huntDamage, initialAnimalSpots,
   migrateCarcassParts, migrateCellsToStrokes, populationHealth,
-  resolveAnimalCollision, rollTemperament, rootAllowedDepression,
+  flightCruiseAltitude, resolveAnimalCollision, rollTemperament,
+  rootAllowedDepression, stepFlightAltitude, stepFlightReference,
   rootSoilLayer, rootZoneAtPoint, rootZoneRadius, soilLayerAt,
   stepPerception,
   type AnimalBrushZone, type AnimalObstacle, type AnimalTemperament,
@@ -148,6 +149,12 @@ interface Animal {
   carcassParts: ItemId[];
   expiresAt: number;
   flyHeight: number;
+  /** Altitude absoluta do voo livre da ave (v20), sem nivelar com o solo. */
+  flyY: number;
+  /** Referência do terreno original suavizada para o cruzeiro. */
+  flyRefY: number;
+  /** Velocidade vertical atual do voo (pitch legível). */
+  flyVy: number;
   wounded: boolean;
   /** Velocidade real suavizada (m/s), para passada sem deslizar. */
   speed: number;
@@ -919,6 +926,11 @@ export class Wildlife {
     // Voando, os pés são a altura de voo sobre o solo daqui —
     // é ela que decide se copa/pedra alcançam o corpo ao descer.
     if (animal.state === 'voar') {
+      // Ave em voo livre: os pés são a altitude absoluta dela,
+      // não o solo embaixo — buraco/monte não movem a ave.
+      if (animal.species === 'gaivota' || animal.species === 'garca') {
+        return animal.flyY;
+      }
       return this.groundHeightAt(
         animal.group.position.x, animal.group.position.z,
       ) + animal.flyHeight
@@ -955,12 +967,18 @@ export class Wildlife {
       // faixa de profundidade/altura; a rebrota mistura o verde
       // de volta conforme as horas de jogo desde o golpe/monte,
       // só onde o solo original tinha textura de grama.
-      const colorCache = new Map<string, { color: THREE.Color; amount: number }>();
+      // Chave inteira empacotada (v20): nada de string por
+      // vértice no caminho do golpe. O cache vive só nesta
+      // deformação, então a hora não precisa entrar na chave.
+      const colorCache = new Map<number, { color: THREE.Color; amount: number }>();
       const grassGreen = new THREE.Color(0x5d9c46);
       const offsetAt = (x: number, z: number) =>
         this.earth.moundAt(x, z) - this.depressionAt(x, z);
       const exposedColorAt = (x: number, z: number, depth: number, mound: number) => {
-          const key = `${Math.round(x / 2)},${Math.round(z / 2)},${Math.round(depth * 4)},${Math.round(mound * 4)},${Math.floor(this.gameHours / 6)}`;
+          const key = ((Math.round(x / 2) + 512) * 1024
+            + (Math.round(z / 2) + 512)) * 4096
+            + Math.min(63, Math.round(depth * 4)) * 64
+            + Math.min(63, Math.round(mound * 4));
           let entry = colorCache.get(key);
           if (!entry) {
             const moundInfo = mound > 0.015 ? this.earth.moundInfoAt(x, z) : null;
@@ -1805,6 +1823,7 @@ export class Wildlife {
       carcassParts: [], expiresAt: 0,
       flyHeight: species === 'gaivota' && index === 2 ? 11
         : species === 'borboleta' ? 1.15 : 0,
+      flyY: 0, flyRefY: 0, flyVy: 0,
       wounded: false, speed: 0, bank: 0, side: 1,
       waterState: species === 'peixe' ? 'aquatico'
         : species === 'borboleta' ? 'voar' : 'terra',
@@ -1837,16 +1856,26 @@ export class Wildlife {
         'YXZ',
       ));
     } else if (animal.state === 'voar') {
-      const base = animal.species === 'borboleta'
-        ? Math.max(ground, 0)
-        : ground;
-      animal.group.position.y = base + animal.flyHeight
-        + (animal.species === 'borboleta'
-          ? Math.sin(this.elapsed * 2.7 + animal.phase) * 0.22
-          : 0);
+      const bird = animal.species === 'gaivota' || animal.species === 'garca';
+      if (bird) {
+        // Voo livre (v20): altitude absoluta integrada no
+        // update; aqui só assenta o corpo nela. Cavar embaixo
+        // não desce a ave, monte embaixo não levanta.
+        if (snap) {
+          animal.flyRefY = terrainHeight(x, z);
+          animal.flyY = Math.max(ground, animal.flyRefY)
+            + Math.max(animal.flyHeight, 0.4);
+          animal.flyVy = 0;
+        }
+        animal.group.position.y = animal.flyY;
+      } else {
+        const base = Math.max(ground, 0);
+        animal.group.position.y = base + animal.flyHeight
+          + Math.sin(this.elapsed * 2.7 + animal.phase) * 0.22;
+      }
       const pitch = animal.species === 'borboleta'
         ? Math.sin(animal.phase) * 0.12
-        : clamp((animal.flyHeight - 4) * -0.012, -0.12, 0.18);
+        : clamp(-animal.flyVy * 0.09, -0.22, 0.3);
       targetQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(
         pitch, animal.heading, animal.bank, 'YXZ',
       ));
@@ -1921,6 +1950,9 @@ export class Wildlife {
               animal.state = 'voar';
               animal.timer = Math.max(animal.timer, 7);
               animal.flyHeight = Math.max(animal.flyHeight, 0.5);
+              animal.flyY = animal.group.position.y;
+              animal.flyRefY = terrainHeight(x, z);
+              animal.flyVy = 0;
               animal.identified = true;
               animal.suspicion = animal.temperament.threshold;
               this.startFlee(animal);
@@ -2071,8 +2103,11 @@ export class Wildlife {
     const radius = SPECIES[animal.species].alarmRadius;
     if (radius <= 0) return;
     for (const mate of this.groupMates(animal)) {
-      if (mate.state === 'fugir' || mate.state === 'voar'
-        || mate.state === 'preso') continue;
+      // Ave voando também recebe o alarme (v20): olha ao redor
+      // em voo e, se o jogador entrar na periferia, muda a rota.
+      if (mate.state === 'fugir' || mate.state === 'preso') continue;
+      if (mate.state === 'voar'
+        && mate.species !== 'gaivota' && mate.species !== 'garca') continue;
       const dist = Math.hypot(
         mate.group.position.x - animal.group.position.x,
         mate.group.position.z - animal.group.position.z,
@@ -2211,7 +2246,7 @@ export class Wildlife {
     // Olhar dirigido ao jogador SÓ com ele na periferia do
     // campo de visão. Ouvido ou suspeita sem visão: alerta
     // genérico, cabeça levantada olhando ao redor.
-    if (step.inView && !flying) {
+    if (step.inView) {
       animal.gazeTarget = bearing;
       animal.gazeTimer = Math.max(animal.gazeTimer, 0.9);
       animal.genericAlertT = 0;
@@ -2219,8 +2254,8 @@ export class Wildlife {
         animal.distractedT = 0;
         animal.vigilanceT = Math.max(animal.vigilanceT, 1.6);
       }
-    } else if (!flying && (step.audible
-      || animal.suspicion > animal.temperament.threshold * 0.22)) {
+    } else if (step.audible
+      || animal.suspicion > animal.temperament.threshold * 0.22) {
       animal.gazeTimer -= dt;
       if (animal.gazeTimer <= 0 || animal.genericAlertT <= 0) {
         this.genericLookAround(animal, bearing);
@@ -2269,6 +2304,18 @@ export class Wildlife {
       animal.distractedT = 0;
     }
 
+    // Em voo, o olhar varre ao redor do rumo (v20): é a
+    // varredura que traz o jogador para a periferia do campo
+    // de visão da ave — sem ela, ave voando nunca percebia.
+    if (flying && !step.inView && animal.genericAlertT <= 0) {
+      animal.gazeTimer -= dt;
+      if (animal.gazeTimer <= 0) {
+        animal.gazeTarget = animal.heading
+          + (animal.rng() * 2 - 1) * 1.15;
+        animal.gazeTimer = 0.6 + animal.rng() * 1.1;
+      }
+    }
+
     // O olhar vira com taxa própria: cabeça rápida em gaivota,
     // lenta em tartaruga, e temperamento arisco vira antes.
     const gazeRate = (animal.species === 'tartaruga' ? 1.15
@@ -2296,7 +2343,8 @@ export class Wildlife {
         const urgency = clamp(1.25 - distPlayer / (spec.visionRange * 0.9), 0.45, 1.25)
           * (playerSpeed > 6 ? 0.72 : 1);
         animal.reactionT = Math.max(
-          0.14,
+          animal.species === 'gaivota' || animal.species === 'garca'
+            ? 0.03 : 0.14,
           animal.temperament.responseDelay
             * (0.7 + animal.rng() * 0.75)
             * urgency
@@ -2668,8 +2716,9 @@ export class Wildlife {
     const feetAt = (x: number, z: number) => animal.species === 'peixe'
       ? pos.y - spec.bodyHeight * animal.scale
       : flying
-        ? this.groundHeightAt(x, z) + animal.flyHeight
-          - (animal.species === 'borboleta' ? 0.22 : 0)
+        ? (animal.species === 'gaivota' || animal.species === 'garca'
+          ? animal.flyY
+          : this.groundHeightAt(x, z) + animal.flyHeight - 0.22)
         : this.groundHeightAt(x, z);
     const pathClear = (x: number, z: number): boolean => !animalPathBlocked(
       { x: pos.x, z: pos.z }, { x, z }, bodyRadius,
@@ -2764,6 +2813,8 @@ export class Wildlife {
     const turn = this.angleDelta(animal.heading, targetFacing);
     const swimming = currentWater.state === 'nadar' || currentWater.state === 'flutuar';
     const turnRate = (animal.species === 'tartaruga' ? 1.15
+      : flying && (animal.species === 'gaivota' || animal.species === 'garca')
+        ? (animal.state === 'fugir' || animal.identified ? 2.3 : 1.55)
       : animal.species === 'porco' || animal.species === 'cabra' ? 2.5
       : animal.species === 'peixe' ? 3.4
       : animal.species === 'borboleta' ? 4.2
@@ -2929,7 +2980,11 @@ export class Wildlife {
       }
       const urgent = animal.identified || animal.reactionT !== null
         || animal.state === 'preso' || animal.state === 'fugir'
-        || animal.airborne;
+        || animal.airborne
+        // Ave com o jogador se aproximando reage em tempo real,
+        // inclusive em voo (v20): nada de esperar o tick longe.
+        || ((animal.species === 'gaivota' || animal.species === 'garca')
+          && distPlayer < spec.visionRange * 1.8);
       const simDt = this.simScheduler.tick(
         animalIndex, dt, distPlayer, urgent,
       );
@@ -3027,6 +3082,9 @@ export class Wildlife {
           animal.state = 'voar';
           animal.timer = 7 + animal.rng() * 6;
           animal.flyHeight = Math.max(animal.flyHeight, 0.4);
+          animal.flyY = pos.y;
+          animal.flyRefY = terrainHeight(pos.x, pos.z);
+          animal.flyVy = 0;
         }
         if (animal.state === 'voar') {
           animal.timer -= dtTick;
@@ -3034,8 +3092,12 @@ export class Wildlife {
           // Circula subindo, depois procura praia longe para pousar.
           // Sem susto (jogador longe), circula a costa devagar em
           // vez de fugir em linha reta até sumir no horizonte.
-          const circling = animal.species !== 'borboleta' && animal.timer > 3;
           const calm = !fleeing && !animal.identified;
+          // Circular é voo calmo: identificou o jogador, a rota
+          // muda na hora para longe dele, em curva legível —
+          // nada de continuar o círculo como se não tivesse visto.
+          const circling = animal.species !== 'borboleta'
+            && animal.timer > 3 && calm;
           let moveDir = circling
             ? { x: dir.x * 0.4 - dir.z * 0.9, z: dir.z * 0.4 + dir.x * 0.9 }
             : dir;
@@ -3090,19 +3152,46 @@ export class Wildlife {
           if (fleeing) {
             animal.fleeDistance = Math.max(0, animal.fleeDistance - traveled);
           }
-          // Não pousa perto do jogador: continua circulando alto
-          // (vida no céu) e só desce com a praia livre.
-          const targetH = animal.species === 'borboleta'
-            ? (fleeing ? 2 : 1.15)
-              + Math.sin(this.elapsed * 1.9 + animal.phase) * 0.35
-            : circling
-              ? 8.5 + Math.sin(this.elapsed * 0.7 + animal.phase) * 2 : 0;
-          animal.flyHeight = lerp(animal.flyHeight, targetH, Math.min(1, dtTick * 0.9));
+          // Altitude de voo livre (v20): absoluta, referenciada
+          // ao terreno original suavizado — buraco e monte não
+          // movem a ave. Cruzeiro com térmica, fuga sobe,
+          // pouso desce até o chão de verdade do lugar.
+          // Não pousa perto do jogador: continua alto (vida no
+          // céu) e só desce com a praia livre.
+          if (animal.species === 'borboleta') {
+            const targetH = (fleeing ? 2 : 1.15)
+              + Math.sin(this.elapsed * 1.9 + animal.phase) * 0.35;
+            animal.flyHeight = lerp(
+              animal.flyHeight, targetH, Math.min(1, dtTick * 0.9),
+            );
+          } else {
+            animal.flyRefY = stepFlightReference(
+              animal.flyRefY, terrainHeight(pos.x, pos.z), dtTick,
+            );
+            const landing = animal.timer <= 0 && calm;
+            const targetY = landing
+              ? this.groundHeightAt(pos.x, pos.z)
+              : flightCruiseAltitude(
+                animal.flyRefY,
+                fleeing || animal.identified ? 11.5 : 8.5,
+                this.elapsed * 0.35 + animal.phase,
+              );
+            const stepped = stepFlightAltitude(
+              animal.flyY, targetY, dtTick,
+              fleeing ? 3.4 : 2.4, landing ? 1.6 : 1.9,
+            );
+            animal.flyY = stepped.y;
+            animal.flyVy = stepped.vy;
+            animal.flyHeight = Math.max(
+              0, animal.flyY - this.groundHeightAt(pos.x, pos.z),
+            );
+          }
           if (animal.species !== 'borboleta' && animal.timer <= 0
             && animal.flyHeight < 0.6
             && this.habitatOk(animal.species, pos.x, pos.z) && distPlayer > 18) {
             animal.state = 'pastar';
             animal.flyHeight = 0;
+            animal.flyVy = 0;
             animal.timer = 3 + animal.rng() * 5;
           } else if (animal.species !== 'borboleta' && animal.timer <= -6) {
             if (distPlayer < 85) {
