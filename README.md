@@ -233,6 +233,20 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v21, correção do defeito relatado pelo Thiago na v19/v20:
+a cada degrau que a resolução dinâmica descia, a tela diminuía
+para a lateral inferior esquerda e a margem congelava com a
+imagem anterior, empilhando retângulos. Causa: `SharpenPass`
+redimensionava a `FramebufferTexture` mudando só
+`image.width/height` + needsUpdate, o que não realoca a textura
+na GPU (texStorage imutável, alocação só na primeira subida);
+a cópia do quadro menor caía no canto inferior esquerdo da
+textura antiga e o resto ficava congelado. Correção: textura
+nova no tamanho certo a cada troca de degrau, antiga
+descartada. Só o filtro foi corrigido. Bancada `preview-mao/v47.mjs` desce os
+degraus em sequência dia e noite conferindo tela cheia sem
+margem congelada.
+
 Na v20, alocação da casca na ordem do Thiago e voo livre das
 aves. Medido antes no barranco vivo (buraco de 2,25 m + monte,
 bancada `preview-mao/v46-bench.mjs`): ~1,8–2,2 ms e 6,4–9,3 KB

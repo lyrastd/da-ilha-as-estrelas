@@ -17,18 +17,15 @@ import * as THREE from 'three';
  * Intensidade zero nem entra: nenhuma cópia, nenhuma passada.
  */
 export class SharpenPass {
-  private readonly texture: THREE.FramebufferTexture;
+  private texture: THREE.FramebufferTexture;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly material: THREE.ShaderMaterial;
   private readonly size = new THREE.Vector2(1, 1);
+  private readonly bufferSize = new THREE.Vector2();
 
   constructor() {
-    this.texture = new THREE.FramebufferTexture(1, 1);
-    this.texture.minFilter = THREE.LinearFilter;
-    this.texture.magFilter = THREE.LinearFilter;
-    this.texture.generateMipmaps = false;
-    this.texture.colorSpace = THREE.NoColorSpace;
+    this.texture = SharpenPass.makeTexture(1, 1);
 
     this.material = new THREE.ShaderMaterial({
       depthTest: false,
@@ -94,15 +91,36 @@ export class SharpenPass {
     this.scene.add(triangle);
   }
 
-  /** Acompanha o tamanho real do buffer de desenho (resolução interna). */
+  private static makeTexture(
+    width: number, height: number,
+  ): THREE.FramebufferTexture {
+    const texture = new THREE.FramebufferTexture(width, height);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = false;
+    texture.colorSpace = THREE.NoColorSpace;
+    return texture;
+  }
+
+  /**
+   * Acompanha o tamanho real do buffer de desenho (resolução
+   * interna). Trocar só `image.width/height` + needsUpdate NÃO
+   * realoca a textura na GPU (texStorage é imutável e o Three só
+   * aloca na primeira subida): a cópia do quadro menor caía no
+   * canto inferior esquerdo da textura antiga e o resto da margem
+   * ficava congelado, empilhando retângulos a cada degrau que
+   * descia (defeito v19/v20 relatado pelo Thiago). Textura nova
+   * no tamanho certo, antiga descartada.
+   */
   setSize(width: number, height: number): void {
     const w = Math.max(1, Math.floor(width));
     const h = Math.max(1, Math.floor(height));
     if (w === this.size.x && h === this.size.y) return;
     this.size.set(w, h);
-    this.texture.image.width = w;
-    this.texture.image.height = h;
-    this.texture.needsUpdate = true;
+    const old = this.texture;
+    this.texture = SharpenPass.makeTexture(w, h);
+    this.material.uniforms.tDiffuse.value = this.texture;
+    old.dispose();
     (this.material.uniforms.texelSize.value as THREE.Vector2)
       .set(1 / w, 1 / h);
   }
@@ -118,6 +136,15 @@ export class SharpenPass {
     intensity: number,
   ): void {
     renderer.setRenderTarget(null);
+    // Viewport sempre no buffer inteiro: nenhuma passada herda
+    // recorte de degrau anterior nem deixa margem sem redesenhar.
+    const buffer = renderer.getDrawingBufferSize(this.bufferSize);
+    if (buffer.x !== this.size.x || buffer.y !== this.size.y) {
+      this.setSize(buffer.x, buffer.y);
+    }
+    renderer.setViewport(0, 0, buffer.x / renderer.getPixelRatio(),
+      buffer.y / renderer.getPixelRatio());
+    renderer.setScissorTest(false);
     renderer.render(scene, camera);
     if (!(intensity > 0.001)) return;
     this.material.uniforms.intensity.value =
