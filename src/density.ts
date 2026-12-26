@@ -1,5 +1,6 @@
 import { CONFIG } from './config';
 import { clamp, fbm, lerp, smoothstep } from './noise';
+import { cachedGrid } from './spatial';
 
 /**
  * Forma da costa e campo de densidade da vegetação (pedidos do
@@ -18,7 +19,7 @@ import { clamp, fbm, lerp, smoothstep } from './noise';
  * animais e colisão enxergam a mesma costa.
  *
  * A densidade combina a distância real da costa/arenosidade com
- * ruído de baixa frequência (manchas de ~40–60 m): onde o ruído
+ * ruído de baixa frequência (manchas de ~90–130 m): onde o ruído
  * sobe vira mata fechada, onde desce vira clareira. Dois ruídos
  * deslocados — um para árvores, outro para mato — fazem regiões
  * com pouca árvore mas com mato, e regiões sem quase nada.
@@ -38,18 +39,18 @@ interface CoastControl {
 }
 
 const COAST_CONTROLS: CoastControl[] = [
-  { angle: -180, radius: 62, sandiness: 0.75 }, // enseada oeste
-  { angle: -150, radius: 82, sandiness: 0.25 }, // lóbulo noroeste
-  { angle: -120, radius: 86, sandiness: 0.45 },
-  { angle: -90, radius: 78, sandiness: 0.8 }, // praia do norte
-  { angle: -60, radius: 90, sandiness: 0.05 }, // ponta nordeste rochosa
-  { angle: -30, radius: 84, sandiness: 0.15 },
-  { angle: 0, radius: 72, sandiness: 0.55 }, // leste misto
-  { angle: 30, radius: 66, sandiness: 0.95 }, // baía sudeste
-  { angle: 60, radius: 76, sandiness: 1 },
-  { angle: 90, radius: 74, sandiness: 1 }, // praia larga do spawn
-  { angle: 120, radius: 82, sandiness: 0.35 },
-  { angle: 150, radius: 76, sandiness: 0.1 }, // sudoeste rochoso
+  { angle: -180, radius: 186, sandiness: 0.75 }, // enseada oeste
+  { angle: -150, radius: 246, sandiness: 0.25 }, // lóbulo noroeste
+  { angle: -120, radius: 258, sandiness: 0.45 },
+  { angle: -90, radius: 234, sandiness: 0.8 }, // praia do norte
+  { angle: -60, radius: 270, sandiness: 0.05 }, // ponta nordeste rochosa
+  { angle: -30, radius: 252, sandiness: 0.15 },
+  { angle: 0, radius: 216, sandiness: 0.55 }, // leste misto
+  { angle: 30, radius: 198, sandiness: 0.95 }, // baía sudeste
+  { angle: 60, radius: 228, sandiness: 1 },
+  { angle: 90, radius: 222, sandiness: 1 }, // praia larga do spawn
+  { angle: 120, radius: 246, sandiness: 0.35 },
+  { angle: 150, radius: 228, sandiness: 0.1 }, // sudoeste rochoso
 ];
 
 /** Interpola um campo dos controles da costa (Catmull-Rom periódico). */
@@ -93,12 +94,12 @@ export function coastSandinessAtAngle(angle: number): number {
 
 /**
  * Largura da faixa de areia nessa direção (m a partir da linha
- * d'água): costa rochosa não tem areia; praia larga chega a ~16 m.
+ * d'água): costa rochosa não tem areia; praia larga chega a ~27 m.
  */
 export function sandWidthAtAngle(angle: number): number {
   const sandiness = coastSandinessAtAngle(angle);
   if (sandiness < 0.18) return 0;
-  return lerp(2, 16, smoothstep(0.18, 1, sandiness));
+  return lerp(3, 27, smoothstep(0.18, 1, sandiness));
 }
 
 export interface CoastMetrics {
@@ -150,9 +151,9 @@ export function shoreFactor(height: number, x?: number, z?: number): number {
   if (x === undefined || z === undefined) return byHeight;
   const coast = coastMetrics(x, z);
   const openBeach = coast.sandiness
-    * (1 - smoothstep(coast.sandWidth * 0.55, coast.sandWidth + 7, coast.inland));
+    * (1 - smoothstep(coast.sandWidth * 0.55, coast.sandWidth + 12, coast.inland));
   const rockyEdge = (1 - coast.sandiness)
-    * (1 - smoothstep(2.5, 9, coast.inland));
+    * (1 - smoothstep(4, 15, coast.inland));
   return byHeight * (1 - 0.94 * openBeach) * (1 - 0.55 * rockyEdge);
 }
 
@@ -160,7 +161,7 @@ export function shoreFactor(height: number, x?: number, z?: number): number {
  * Fator de interior pela distância normalizada da costa assimétrica:
  * perto do centro vale ~1,3, na faixa da costa ~0,45, em qualquer
  * direção — a enseada oeste não vira "interior" só por estar a
- * 60 m do centro, nem a ponta nordeste vira perímetro vazio.
+ * 180 m do centro, nem a ponta nordeste vira perímetro vazio.
  * A orla continua limpa pelo shoreFactor.
  */
 export function interiorFactor(x: number, z: number): number {
@@ -179,12 +180,12 @@ export function clearOfTrees(
   trees: readonly { x: number; z: number; scale?: number }[],
   minDist: number,
 ): boolean {
-  for (const t of trees) {
+  // Grade espacial (v25): só troncos da vizinhança importam.
+  return !cachedGrid(trees).someNear(x, z, minDist + 0.35, (t) => {
     // Árvore maior tem tronco mais grosso: a folga acompanha.
     const effective = minDist + 0.28 * Math.max(0, (t.scale ?? 1) - 0.8);
-    if (Math.hypot(t.x - x, t.z - z) < effective) return false;
-  }
-  return true;
+    return Math.hypot(t.x - x, t.z - z) < effective;
+  });
 }
 
 /**
@@ -193,13 +194,13 @@ export function clearOfTrees(
  * lerem como regiões, não como salpico uniforme.
  */
 export function forestPatch(x: number, z: number): number {
-  const n = fbm(x * 0.017 + 13.7, z * 0.017 - 4.2, CONFIG.seed ^ 0xde51, 3);
+  const n = fbm(x * 0.0077 + 13.7, z * 0.0077 - 4.2, CONFIG.seed ^ 0xde51, 3);
   return smoothstep(0.34, 0.68, n);
 }
 
 /** Mancha de mato: ruído próprio, deslocado do das árvores. */
 export function brushPatch(x: number, z: number): number {
-  const n = fbm(x * 0.021 - 8.4, z * 0.021 + 11.9, CONFIG.seed ^ 0xb705, 3);
+  const n = fbm(x * 0.0095 - 8.4, z * 0.0095 + 11.9, CONFIG.seed ^ 0xb705, 3);
   return smoothstep(0.3, 0.7, n);
 }
 
@@ -226,7 +227,7 @@ export function treeDensity(
 ): number {
   const patch = forestPatch(x, z);
   // Perto do pico a mata afina um pouco (alto e seco), sem zerar.
-  const peakThin = 1 - 0.3 * smoothstep(10.5, 13.5, height);
+  const peakThin = 1 - 0.3 * smoothstep(13, 17, height);
   const density = shoreFactor(height, x, z) * interiorFactor(x, z)
     * (0.05 + 0.95 * patch * patch) * peakThin;
   return clamp(density, 0, 1) * clearingFactor(x, z, clearings);

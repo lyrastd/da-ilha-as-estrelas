@@ -250,12 +250,12 @@ function findSpot(
   const { spawn } = CONFIG.player;
   // Relaxa separação/distância do spawn se o bioma for apertado,
   // mas nunca coloca ponto de exploração de cara no nascimento.
-  for (const [sepWanted, spawnWanted] of [[minSep, 32], [minSep * 0.6, 26], [12, 22]] as const) {
+  for (const [sepWanted, spawnWanted] of [[minSep, 96], [minSep * 0.6, 78], [36, 66]] as const) {
   let best: { x: number; z: number } | null = null;
   let bestScore = -Infinity;
   for (let i = 0; i < 6000; i++) {
     const angle = rng() * Math.PI * 2;
-    const dist = 14 + Math.sqrt(rng()) * 92;
+    const dist = 42 + Math.sqrt(rng()) * 276;
     const x = Math.cos(angle) * dist;
     const z = Math.sin(angle) * dist;
     const h = terrainHeight(x, z);
@@ -265,7 +265,7 @@ function findSpot(
     if (fromSpawn < spawnWanted) continue; // nunca de cara
     const sep = Math.min(...others.map((o) => Math.hypot(o.x - x, o.z - z)), 999);
     if (sep < sepWanted) continue;
-    const score = Math.min(fromSpawn, 70) + Math.min(sep, 50);
+    const score = Math.min(fromSpawn, 210) + Math.min(sep, 150);
     if (score > bestScore) {
       bestScore = score;
       best = { x, z };
@@ -288,17 +288,17 @@ export function explorationSpots(): Record<BookSpot, { x: number; z: number }> {
   // interior — nunca em costa rochosa nem parede inacessível.
   const wreck = findSpot(rng, (x, z, h, s) => {
     const coast = coastMetrics(x, z);
-    return coast.sandiness > 0.55 && coast.inland > -1 && coast.inland < 7
+    return coast.sandiness > 0.55 && coast.inland > -1 && coast.inland < 10
       && h > -0.35 && h < 1.15 && s < 0.32;
   }, [], 0);
   const cabin = findSpot(rng, (x, z, h, s) => {
     const coast = coastMetrics(x, z);
-    return coast.inland > 16 && h > 2 && h < 9 && s < 0.38;
-  }, [wreck], 30);
+    return coast.inland > 48 && h > 2 && h < 11 && s < 0.38;
+  }, [wreck], 90);
   const cave = findSpot(rng, (x, z, h, s) => {
     const coast = coastMetrics(x, z);
-    return coast.inland > 12 && h > 4.5 && s > 0.3 && s < 0.62;
-  }, [wreck, cabin], 28);
+    return coast.inland > 36 && h > 5 && s > 0.22 && s < 0.62;
+  }, [wreck, cabin], 84);
   return { naufragio: wreck, cabana: cabin, caverna: cave };
 }
 

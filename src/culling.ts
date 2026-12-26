@@ -10,7 +10,7 @@ import * as THREE from 'three';
  * inclusive dentro da cabana e de costas para a ilha.
  *
  * A abordagem que acumulou ganho sem perda perceptível: partir as
- * instâncias em blocos de 58 m. Cada bloco tem esfera envolvente
+ * instâncias em blocos de 40 m (v25, ilha triplicada). Cada bloco tem esfera envolvente
  * própria (o motor descarta bloco fora do enquadramento e fora da
  * câmera de sombra) e distância máxima de desenho por tipo (grama
  * longe é subpixel; árvore é marco e não some). O índice global de
@@ -23,7 +23,7 @@ import * as THREE from 'three';
  * oclusão custaria mais que o desenho economizado (medido na v40).
  */
 
-export const CHUNK_CELL = 58;
+export const CHUNK_CELL = 40;
 
 /** Célula espacial de um ponto (bloco de CHUNK_CELL metros). */
 export function chunkKey(x: number, z: number, cell = CHUNK_CELL): string {

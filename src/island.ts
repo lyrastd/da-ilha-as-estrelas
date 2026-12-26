@@ -5,6 +5,7 @@ import {
   coastSandinessAtAngle, treeDensity, type Clearing,
 } from './density';
 import { ChunkedInstances } from './culling';
+import { cachedGrid, PointGrid } from './spatial';
 import { mergeGeometries } from './geometry';
 import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
 import {
@@ -55,7 +56,7 @@ export function terrainHeight(x: number, z: number): number {
     // para o fundo do mar sem degrau na borda da malha.
     const offshore = -inland;
     const shallow = (0.16 + 0.26 * (1 - sandiness)) * Math.pow(offshore, 0.82);
-    const deepening = smoothstep(24, 62, offshore) * 2.6;
+    const deepening = smoothstep(36, 110, offshore) * 2.6;
     return -Math.min(5, shallow + deepening);
   }
 
@@ -63,10 +64,10 @@ export function terrainHeight(x: number, z: number): number {
   // de areia é a arenosidade do trecho, não só a altura. Os dois
   // perfis nascem em 0 na linha d'água — antes começavam em
   // 0,12/0,25 m e a praia tinha um degrau seco ao sair do mar.
-  const sandyProfile = 1.72 * (1 - Math.exp(-inland / 14))
-    + Math.max(0, inland - 13) * 0.05;
-  const rockyProfile = 2.9 * (1 - Math.exp(-inland / 8))
-    + Math.max(0, inland - 8) * 0.08;
+  const sandyProfile = 1.72 * (1 - Math.exp(-inland / 21))
+    + Math.max(0, inland - 20) * 0.035;
+  const rockyProfile = 2.9 * (1 - Math.exp(-inland / 13))
+    + Math.max(0, inland - 13) * 0.055;
   const coastProfile = lerp(rockyProfile, sandyProfile, sandiness);
 
   // Interior: base larga e baixa + colinas deslocadas assimétricas
@@ -74,23 +75,30 @@ export function terrainHeight(x: number, z: number): number {
   // Colinas mais largas e baixas e ruído fino contido: a subida
   // varia de inclinação sem quebrar em degraus (pedido do Thiago
   // na v4 — a bancada quantizada de antes fazia platô e salto).
-  let interior = 1.05 + 6.6 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
-  interior += gaussianHill(x, z, -28, -24, 4.2, 36);
-  interior += gaussianHill(x, z, 28, -12, 2.9, 29);
-  interior += gaussianHill(x, z, -6, 20, 1.8, 33);
-  interior += gaussianHill(x, z, 34, -34, 2.4, 19);
-  interior += gaussianHill(x, z, -42, 28, 2, 22);
-  interior += (fbm(x * 0.012 + 7.3, z * 0.012 - 2.1, CONFIG.seed) - 0.5) * 3.8;
-  interior += (fbm(x * 0.038, z * 0.038, CONFIG.seed + 77, 3) - 0.5) * 0.3;
+  // Ilha triplicada (v25): centros e larguras das colinas acompanham
+  // a escala, altura sobe só ~25% — relevo de ilha grande, não
+  // montanha esticada nem planície.
+  let interior = 1.2 + 8.8 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
+  interior += gaussianHill(x, z, -84, -72, 5.2, 94);
+  interior += gaussianHill(x, z, 84, -36, 3.6, 76);
+  interior += gaussianHill(x, z, -18, 60, 2.3, 86);
+  interior += gaussianHill(x, z, 102, -102, 3, 50);
+  interior += gaussianHill(x, z, -126, 84, 2.5, 58);
+  interior += gaussianHill(x, z, -150, -30, 2.8, 62);
+  interior += gaussianHill(x, z, 132, 66, 2.2, 66);
+  interior += gaussianHill(x, z, 18, -150, 2.6, 70);
+  interior += gaussianHill(x, z, -54, 132, 1.9, 64);
+  interior += (fbm(x * 0.0055 + 7.3, z * 0.0055 - 2.1, CONFIG.seed) - 0.5) * 4.6;
+  interior += (fbm(x * 0.02, z * 0.02, CONFIG.seed + 77, 3) - 0.5) * 0.35;
 
-  const blend = smoothstep(7, 36, inland);
+  const blend = smoothstep(10, 70, inland);
   let height = lerp(coastProfile, smoothMax(coastProfile, interior, 1.6), blend);
 
   // Nascimento jogável: praia do spawn assentada e quase plana,
   // sem apagar a subida suave para a mata à frente.
   const spawn = CONFIG.player.spawn;
   const spawnDist = Math.hypot(x - spawn.x, z - spawn.z);
-  const spawnBlend = (1 - smoothstep(4, 11, spawnDist)) * 0.72;
+  const spawnBlend = (1 - smoothstep(6, 17, spawnDist)) * 0.72;
   height = lerp(height, 0.78, spawnBlend);
   return height;
 }
@@ -161,7 +169,7 @@ const PALETTE = {
 
 /** Variação contínua do solo: mesmo ponto, mesma cor, sem sorteio por face. */
 export function terrainVariationAt(x: number, z: number): number {
-  return clamp(fbm(x * 0.055 + 31.7, z * 0.055 - 18.4, CONFIG.seed ^ 0x51ab, 3), 0, 1);
+  return clamp(fbm(x * 0.028 + 31.7, z * 0.028 - 18.4, CONFIG.seed ^ 0x51ab, 3), 0, 1);
 }
 
 function terrainColor(
@@ -176,18 +184,18 @@ function terrainColor(
   const sandBase = PALETTE.deepSand.clone()
     .lerp(PALETTE.sand, smoothstep(-2.5, 1.4, h));
   const grassBase = PALETTE.grassLow.clone()
-    .lerp(PALETTE.grassHigh, smoothstep(1.2, 7.2, h))
+    .lerp(PALETTE.grassHigh, smoothstep(1.2, 9, h))
     .lerp(PALETTE.dryGrass, variation * 0.30);
   c.copy(sandBase).lerp(grassBase, smoothstep(0.35, 2.35, h));
-  c.lerp(PALETTE.dryGrass, smoothstep(8.8, 12.8, h) * 0.42);
-  c.lerp(PALETTE.peak, smoothstep(11.8, 14.2, h) * 0.50);
+  c.lerp(PALETTE.dryGrass, smoothstep(10.5, 15.5, h) * 0.42);
+  c.lerp(PALETTE.peak, smoothstep(14, 17.5, h) * 0.50);
 
   // Faixa de areia de verdade: só onde a costa é arenosa, pela
   // largura do trecho (até ~16 m), com borda irregular contínua
   // e mistura larga. Praia larga continua areia mesmo subindo.
-  const sandEdge = coast.sandWidth + (variation - 0.5) * 4.2;
+  const sandEdge = coast.sandWidth + (variation - 0.5) * 6;
   const sandAmount = coast.sandiness > 0.05
-    ? (1 - smoothstep(sandEdge - 4.8, sandEdge + 4.8, coast.inland))
+    ? (1 - smoothstep(sandEdge - 7, sandEdge + 7, coast.inland))
       * smoothstep(-3.4, -0.2, h)
       * smoothstep(0.05, 0.42, coast.sandiness)
     : 0;
@@ -201,7 +209,7 @@ function terrainColor(
   // pedra seca subindo, até a mata tomar o interior — também
   // em faixa larga, sem degrau grama→pedra.
   const rockyAmount = (1 - coast.sandiness)
-    * (1 - smoothstep(5.5, 18, coast.inland))
+    * (1 - smoothstep(7, 28, coast.inland))
     * smoothstep(-3.6, -0.2, h);
   if (rockyAmount > 0) {
     const rockColor = PALETTE.wetRock.clone()
@@ -227,7 +235,7 @@ export function terrainColorAt(x: number, z: number): THREE.Color {
 }
 
 /**
- * Terreno em 4×4 pedaços (v16): a mesma malha facetada de sempre,
+ * Terreno em 12×12 pedaços (v25; era 4×4 na ilha pequena): a mesma malha facetada de sempre,
  * só partida por região para o corte pelo enquadramento descartar
  * o que está atrás da câmera — eram 72 mil triângulos desenhados
  * olhando para qualquer lado. Altura, cor e deformação idênticas.
@@ -273,32 +281,47 @@ export function buildTerrain(): THREE.Group {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   const group = new THREE.Group();
   group.name = 'terreno';
-  const TILES = 4;
+  const TILES = 24;
   const tileSize = terrainSize / TILES;
   const normals = flat.attributes.normal as THREE.BufferAttribute;
+  // Partição em passada única (v25): cada triângulo vai direto
+  // ao seu pedaço pelo centro — antes cada um dos 144 pedaços
+  // varria a malha inteira (dezenas de milhões de testes).
+  const buckets = Array.from({ length: TILES * TILES }, () => ({
+    pos: [] as number[], col: [] as number[], nor: [] as number[],
+  }));
+  const posArrAll = fpos.array as Float32Array;
+  const norArrAll = normals.array as Float32Array;
+  for (let f = 0; f < fpos.count; f += 3) {
+    const cx = (posArrAll[f * 3] + posArrAll[(f + 1) * 3]
+      + posArrAll[(f + 2) * 3]) / 3;
+    const cz = (posArrAll[f * 3 + 2] + posArrAll[(f + 1) * 3 + 2]
+      + posArrAll[(f + 2) * 3 + 2]) / 3;
+    const tx = Math.min(TILES - 1, Math.max(0,
+      Math.floor((cx + terrainSize / 2) / tileSize)));
+    const tz = Math.min(TILES - 1, Math.max(0,
+      Math.floor((cz + terrainSize / 2) / tileSize)));
+    const bucket = buckets[tx * TILES + tz];
+    for (let v = 0; v < 3; v++) {
+      const i = (f + v) * 3;
+      bucket.pos.push(posArrAll[i], posArrAll[i + 1], posArrAll[i + 2]);
+      bucket.col.push(colors[i], colors[i + 1], colors[i + 2]);
+      bucket.nor.push(norArrAll[i], norArrAll[i + 1], norArrAll[i + 2]);
+    }
+  }
   for (let tx = 0; tx < TILES; tx++) {
     for (let tz = 0; tz < TILES; tz++) {
+      const bucket = buckets[tx * TILES + tz];
+      if (bucket.pos.length === 0) continue;
       const minX = -terrainSize / 2 + tx * tileSize;
       const minZ = -terrainSize / 2 + tz * tileSize;
-      const posArr: number[] = [];
-      const colArr: number[] = [];
-      const norArr: number[] = [];
-      for (let f = 0; f < fpos.count; f += 3) {
-        const cx = (fpos.getX(f) + fpos.getX(f + 1) + fpos.getX(f + 2)) / 3;
-        const cz = (fpos.getZ(f) + fpos.getZ(f + 1) + fpos.getZ(f + 2)) / 3;
-        if (cx < minX || cx >= minX + tileSize
-          || cz < minZ || cz >= minZ + tileSize) continue;
-        for (let v = 0; v < 3; v++) {
-          posArr.push(fpos.getX(f + v), fpos.getY(f + v), fpos.getZ(f + v));
-          colArr.push(colors[(f + v) * 3], colors[(f + v) * 3 + 1], colors[(f + v) * 3 + 2]);
-          norArr.push(normals.getX(f + v), normals.getY(f + v), normals.getZ(f + v));
-        }
-      }
-      if (posArr.length === 0) continue;
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(norArr, 3));
+      geo.setAttribute('position',
+        new THREE.Float32BufferAttribute(bucket.pos, 3));
+      geo.setAttribute('color',
+        new THREE.Float32BufferAttribute(bucket.col, 3));
+      geo.setAttribute('normal',
+        new THREE.Float32BufferAttribute(bucket.nor, 3));
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = true;
@@ -633,7 +656,7 @@ export class EarthContinuityShell {
   });
   private static readonly TILE =
     (CONFIG.island.terrainSize / CONFIG.island.terrainSegments) * 5;
-  private static readonly DIV = 32;
+  private static readonly DIV = 40;
 
   constructor() {
     this.group.name = 'casca-continuidade-terra';
@@ -1080,18 +1103,22 @@ export function pushOutOfRocks(
 ): { x: number; z: number } {
   let px = x;
   let pz = z;
-  for (const rock of rocks) {
-    const footprint = 0.8 * rockVisualScale(rock.scale) + clearance;
-    const dx = px - rock.x;
-    const dz = pz - rock.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist >= footprint) continue;
-    if (dist < 1e-6) {
-      px = rock.x + footprint;
-      continue;
-    }
-    px = rock.x + (dx / dist) * footprint;
-    pz = rock.z + (dz / dist) * footprint;
+  // Grade espacial (v25): empurrão só lê pedras da vizinhança;
+  // duas passadas porque sair de uma pode encostar na vizinha.
+  for (let pass = 0; pass < 2; pass++) {
+    cachedGrid(rocks).forEachNear(px, pz, 3.2, (rock) => {
+      const footprint = 0.8 * rockVisualScale(rock.scale) + clearance;
+      const dx = px - rock.x;
+      const dz = pz - rock.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= footprint) return;
+      if (dist < 1e-6) {
+        px = rock.x + footprint;
+        return;
+      }
+      px = rock.x + (dx / dist) * footprint;
+      pz = rock.z + (dz / dist) * footprint;
+    });
   }
   return { x: px, z: pz };
 }
@@ -1110,18 +1137,20 @@ export function pushOutOfTrees(
 ): { x: number; z: number } {
   let px = x;
   let pz = z;
-  for (const tree of trees) {
-    const footprint = 0.3 * tree.scale + clearance;
-    const dx = px - tree.x;
-    const dz = pz - tree.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist >= footprint) continue;
-    if (dist < 1e-6) {
-      px = tree.x + footprint;
-      continue;
-    }
-    px = tree.x + (dx / dist) * footprint;
-    pz = tree.z + (dz / dist) * footprint;
+  for (let pass = 0; pass < 2; pass++) {
+    cachedGrid(trees).forEachNear(px, pz, 2.4, (tree) => {
+      const footprint = 0.3 * tree.scale + clearance;
+      const dx = px - tree.x;
+      const dz = pz - tree.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= footprint) return;
+      if (dist < 1e-6) {
+        px = tree.x + footprint;
+        return;
+      }
+      px = tree.x + (dx / dist) * footprint;
+      pz = tree.z + (dz / dist) * footprint;
+    });
   }
   return { x: px, z: pz };
 }
@@ -1142,13 +1171,13 @@ export interface SlowZone {
  */
 export function brushSlowFactorAt(zones: readonly SlowZone[], x: number, z: number): number {
   let result = 1;
-  for (const zone of zones) {
+  cachedGrid(zones).forEachNear(x, z, 2, (zone) => {
     const dist = Math.hypot(x - zone.x, z - zone.z);
-    if (dist >= zone.radius) continue;
+    if (dist >= zone.radius) return;
     const edge = smoothstep(0.55, 1, dist / zone.radius);
     const factor = zone.factor + (1 - zone.factor) * edge;
     if (factor < result) result = factor;
-  }
+  });
   return result;
 }
 
@@ -1335,7 +1364,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // Relevo novo tem topo ~13,5 m: mata cobre platôs e colinas,
   // rarefazendo só no alto (density.ts) e na praia aberta.
   const treeSpots = scatter(
-    trees, rng, (h, s) => h > 1.1 && h < 14.5 && s < 0.68, [0.8, 1.7],
+    trees, rng, (h, s) => h > 1.1 && h < 18 && s < 0.68, [0.8, 1.7],
     (x, z, h) => treeDensity(x, z, h, clearings),
   ).filter(farFromSpawn);
   for (const p of treeSpots) {
@@ -1370,7 +1399,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const trunkInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
   });
-  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true });
+  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 380 });
   const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
   canopyGeo.scale(1, 1.05, 1);
   canopyGeo.translate(0, 2.75, 0);
@@ -1378,7 +1407,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     canopyGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
     treeSpots,
-    { name: 'copas', castShadow: true },
+    { name: 'copas', castShadow: true, maxDistance: 380 },
   );
   const composeTree = (p: Placement) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
@@ -1409,7 +1438,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const branches = chunked(
     branchGeo, trunkMat,
     treeSpots.flatMap((p) => Array.from({ length: BRANCHES_PER_TREE }, () => p)),
-    { name: 'galhos-arvore', castShadow: true },
+    { name: 'galhos-arvore', castShadow: true, maxDistance: 165 },
   );
   const branchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   treeSpots.forEach((p, i) => {
@@ -1540,12 +1569,12 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // areia: mesmo total de instâncias, mas a costa rochosa ganha
   // pedra grande na água/na borda, coletável pela mesma regra de
   // tamanho/ferramenta, com colisor e plataforma das demais.
-  const COASTAL_ROCKS = 44;
+  const COASTAL_ROCKS = 264;
   const inlandRocks = scatter(
     rocks - COASTAL_ROCKS, rng, (h, s) => h > -0.4 && s < 0.85, [0.35, 1.9],
   ).filter((p) => p.scale < SPAWN_ROCK_SCALE || farFromSpawn(p));
   const coastalRocks: Placement[] = [];
-  for (let attempt = 0; attempt < 6000 && coastalRocks.length < COASTAL_ROCKS; attempt++) {
+  for (let attempt = 0; attempt < 60000 && coastalRocks.length < COASTAL_ROCKS; attempt++) {
     const angle = rng() * Math.PI * 2;
     const sandiness = coastSandinessAtAngle(angle);
     if (sandiness > 0.45) continue;
@@ -1558,7 +1587,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     if (Math.hypot(x - CONFIG.player.spawn.x, z - CONFIG.player.spawn.z) < 18) continue;
     if (clearingFactor(x, z, clearings) < 0.3) continue;
     if (coastalRocks.some((p) => Math.hypot(p.x - x, p.z - z) < 3.4)) continue;
-    if (treeSpots.some((p) => Math.hypot(p.x - x, p.z - z) < 2.2)) continue;
+    if (cachedGrid(treeSpots).someNear(x, z, 2.2, (p) => Math.hypot(p.x - x, p.z - z) < 2.2)) continue;
     const roll = rng();
     const scale = roll < 0.68
       ? lerp(1.35, 1.9, rng())
@@ -1605,7 +1634,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
     }),
     rockSpots,
-    { name: 'pedras', castShadow: true, receiveShadow: true },
+    { name: 'pedras', castShadow: true, receiveShadow: true, maxDistance: 380 },
   );
   fillInstances(
     rockMesh,
@@ -1662,7 +1691,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   // Mato não atravessa pedra: tufo que cairia dentro de uma pedra é
   // empurrado para a borda dela (sem consumir RNG; resto igual).
   const grassSpots = scatter(
-    grassTufts, rng, (h, s) => h > 0.8 && h < 14.5 && s < 0.72, [0.7, 1.5],
+    grassTufts, rng, (h, s) => h > 0.8 && h < 18 && s < 0.72, [0.7, 1.5],
     (x, z, h) => brushDensity(x, z, h, clearings),
   )
     .map((p) => {
@@ -1784,7 +1813,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const coverSpots = scatter(
     CONFIG.island.groundCover,
     coverRng,
-    (h, s) => h > 0.7 && h < 14.5 && s < 0.72,
+    (h, s) => h > 0.7 && h < 18 && s < 0.72,
     [0.85, 1.1],
     (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {
@@ -1829,7 +1858,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const flowerSpots = scatter(
     CONFIG.island.decorativeFlowers,
     flowerRng,
-    (h, s) => h > 0.9 && h < 13.5 && s < 0.65,
+    (h, s) => h > 0.9 && h < 16 && s < 0.65,
     [0.8, 1.25],
     (x, z, h) => brushDensity(x, z, h, clearings),
   ).map((p) => {
@@ -2029,23 +2058,38 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     };
   };
 
+  // Grade dos objetos soltos pela origem (v25): escavar só acorda
+  // a vizinhança do golpe; quem já está caindo continua no conjunto
+  // ativo até pousar, sem varrer a ilha inteira a cada quadro.
+  const looseGrid = new PointGrid(
+    looseEntries.map((entry) => ({ x: entry.spot.x, z: entry.spot.z, entry })),
+    6,
+  );
+  const activeLoose = new Set<LooseEntry>();
   const updateExcavation = (
     dt: number,
     groundHeightAt: (x: number, z: number) => number,
     depressionAt: (x: number, z: number) => number,
     center?: { x: number; z: number } | null,
   ): void => {
-    for (const entry of looseEntries) {
-      if (!entry.active && center
-        && Math.hypot(entry.body.x - center.x, entry.body.z - center.z) > 3.2) {
-        continue;
-      }
+    const candidates = new Set<LooseEntry>(activeLoose);
+    if (center) {
+      looseGrid.forEachNear(center.x, center.z, 4.5, ({ entry }) => {
+        if (Math.hypot(entry.body.x - center.x, entry.body.z - center.z) <= 3.2) {
+          candidates.add(entry);
+        }
+      });
+    } else {
+      for (const entry of looseEntries) candidates.add(entry);
+    }
+    for (const entry of candidates) {
       const support = sampleSupport(entry, groundHeightAt, depressionAt);
       const buried = entry.body.y < support.groundCenter - 0.05;
       if (!entry.active) {
         if (support.depMax <= 0.12 && !buried
           && entry.body.y <= support.groundCenter + 0.05) continue;
         entry.active = true;
+        activeLoose.add(entry);
         entry.body.settled = false;
         // Apoio parcial: tomba para o lado que perdeu o solo.
         const dir = support.unsupportedDir;
@@ -2071,7 +2115,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         entry.body.tiltZ += ((-(dir.x / len)) * tilt - entry.body.tiltZ)
           * Math.min(1, dt * 5);
         entry.write();
-        if (Math.abs(entry.body.y - targetY) < 0.01) entry.active = false;
+        if (Math.abs(entry.body.y - targetY) < 0.01) { entry.active = false; activeLoose.delete(entry); }
         continue;
       }
       const e = 0.35;
@@ -2086,7 +2130,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         : Math.min(support.groundCenter, support.groundMin + 0.06);
       stepLooseBody(entry.body, dt, floor, gradient, entry.options);
       entry.write();
-      if (entry.body.settled && !entry.body.airborne) entry.active = false;
+      if (entry.body.settled && !entry.body.airborne) { entry.active = false; activeLoose.delete(entry); }
     }
   };
 

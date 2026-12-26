@@ -79,9 +79,9 @@ export function defaultGraphicsSettings(smallScreen: boolean): GraphicsSettings 
     shadowDistance: 70,
     vegetationDistance: 1,
     animalDetailDistance: 55,
-    animalDrawDistance: 125,
-    fogNear: 90,
-    fogFar: 340,
+    animalDrawDistance: 160,
+    fogNear: 120,
+    fogFar: 520,
     fieldOfView: 72,
     brightness: 1.08,
     cloudAmount: 1,
@@ -111,11 +111,11 @@ export function normalizeGraphicsSettings(
   const shadowMapSize = SHADOW_MAP_SIZES.reduce((best, size) =>
     Math.abs(size - shadowRaw) < Math.abs(best - shadowRaw) ? size : best,
   SHADOW_MAP_SIZES[0] as number);
-  const fogNear = clamp(numberOr(data.fogNear, base.fogNear), 15, 220);
+  const fogNear = clamp(numberOr(data.fogNear, base.fogNear), 15, 300);
   const fogFar = clamp(
     Math.max(numberOr(data.fogFar, base.fogFar), fogNear + 40),
     80,
-    760,
+    1000,
   );
   return {
     dynamicResolution: typeof data.dynamicResolution === 'boolean'
@@ -139,7 +139,7 @@ export function normalizeGraphicsSettings(
       numberOr(data.animalDetailDistance, base.animalDetailDistance), 10, 180,
     ),
     animalDrawDistance: clamp(
-      numberOr(data.animalDrawDistance, base.animalDrawDistance), 35, 340,
+      numberOr(data.animalDrawDistance, base.animalDrawDistance), 35, 420,
     ),
     fogNear,
     fogFar,
@@ -192,8 +192,8 @@ export function graphicsPreset(
         vegetationDistance: 0.62,
         animalDetailDistance: 34,
         animalDrawDistance: 88,
-        fogNear: 62,
-        fogFar: 250,
+        fogNear: 90,
+        fogFar: 360,
       };
     case 'qualidade':
       return {
@@ -207,8 +207,8 @@ export function graphicsPreset(
         vegetationDistance: 1.35,
         animalDetailDistance: 82,
         animalDrawDistance: 180,
-        fogNear: 112,
-        fogFar: 430,
+        fogNear: 150,
+        fogFar: 620,
       };
     case 'maxima':
       return {
@@ -223,7 +223,7 @@ export function graphicsPreset(
         animalDetailDistance: 130,
         animalDrawDistance: 280,
         fogNear: 145,
-        fogFar: 560,
+        fogFar: 820,
       };
     case 'equilibrado':
     default:

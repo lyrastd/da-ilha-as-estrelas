@@ -31,7 +31,9 @@ export const SOUND_EVENTS = [
   'combustivel', 'cinzas', 'assar-chiado', 'carne-pronta',
   'carne-queimou', 'carne-virar', 'espetar-carne',
   // Ambiente (camadas reais, cruzam conforme o lugar)
-  'ambiente-mar', 'ambiente-mata', 'ambiente-vento', 'fogo-crepitar',
+  'ambiente-mar', 'ambiente-mata', 'ambiente-vento', 'ambiente-onda',
+  'ambiente-folhas', 'ambiente-rajada', 'ambiente-bicho-distante',
+  'fogo-crepitar',
   // Bichos (só em mudança de estado, pela posição)
   'bicho-porco', 'bicho-cabra', 'bicho-gaivota', 'bicho-garca',
   'bicho-caranguejo', 'bicho-tartaruga', 'bicho-lagarto',
@@ -73,4 +75,70 @@ export function panFor(
   const rightX = -forwardZ;
   const rightZ = forwardX;
   return Math.min(1, Math.max(-1, (dx * rightX + dz * rightZ) / len));
+}
+
+/**
+ * Passo sincronizado à velocidade (v25): a passada em metros é a
+ * mesma andando ou correndo, então a cadência (passos/s =
+ * velocidade ÷ passada) acompanha o deslocamento real — correr
+ * a 8 m/s soa ~1,74× mais rápido que andar a 4,6 m/s, sem o
+ * passo "esticar" e atrasar. Vadear/nadar tem passada própria.
+ */
+export function footstepStride(inWater = false): number {
+  return inWater ? 2.35 : 2.05;
+}
+
+export function footstepCadence(speed: number, inWater = false): number {
+  return Math.max(0, speed) / footstepStride(inWater);
+}
+
+/** Intensidade do passo pelo ritmo real: 0 parado, 1 correndo. */
+export function footstepIntensity(speed: number): number {
+  return Math.min(1, Math.max(0, (speed - 0.4) / 7.6));
+}
+
+/**
+ * Intensidade da aterrissagem: altura da queda manda, velocidade
+ * horizontal soma um pouco. Pulo comum (~1,1 m) fica no meio;
+ * cair de pedra alta pesa; descer degrau quase não soa.
+ */
+export function landingIntensity(fallHeight: number, speed: number): number {
+  return Math.min(1, Math.max(0,
+    0.16 + Math.max(0, fallHeight) / 3.1 + Math.max(0, speed) / 30));
+}
+
+export type AmbientKind = 'onda' | 'folhas' | 'rajada' | 'bicho';
+
+/**
+ * Intervalo irregular entre acontecimentos do fundo: às vezes
+ * dois perto, às vezes um silêncio longo — nunca metrônomo.
+ * `roll` 0–1 decide o regime; `roll2` sorteia dentro dele.
+ */
+export function ambientInterval(roll: number, roll2: number, intensity: number): number {
+  const lively = Math.min(1, Math.max(0, intensity));
+  if (roll < 0.18) return 0.8 + roll2 * 1.7; // agrupamento natural
+  if (roll > 0.86) return 10 + roll2 * 9; // respiro longo
+  return (3.2 + roll2 * 6.5) * (1.15 - lively * 0.45);
+}
+
+/**
+ * Escolhe o acontecimento pelos pesos do lugar (mar/mata/vento),
+ * evitando repetir o anterior quando há alternativa com peso.
+ */
+export function chooseAmbientKind(
+  weights: Record<AmbientKind, number>, roll: number,
+  last: AmbientKind | '',
+): AmbientKind {
+  const kinds: AmbientKind[] = ['onda', 'folhas', 'rajada', 'bicho'];
+  const usable = kinds.filter((k) => weights[k] > 0.02 && k !== last);
+  const pool = usable.length ? usable
+    : kinds.filter((k) => weights[k] > 0.02);
+  if (!pool.length) return 'rajada';
+  const total = pool.reduce((sum, k) => sum + weights[k], 0);
+  let pick = Math.min(0.999999, Math.max(0, roll)) * total;
+  for (const kind of pool) {
+    pick -= weights[kind];
+    if (pick <= 0) return kind;
+  }
+  return pool[pool.length - 1];
 }

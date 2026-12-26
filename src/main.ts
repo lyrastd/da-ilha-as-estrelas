@@ -73,7 +73,7 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xcfe0ea, graphics.fogNear, graphics.fogFar);
 
 const camera = new THREE.PerspectiveCamera(
-  graphics.fieldOfView, window.innerWidth / window.innerHeight, 0.1, 1400,
+  graphics.fieldOfView, window.innerWidth / window.innerHeight, 0.1, 2400,
 );
 
 const terrain = buildTerrain();

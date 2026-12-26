@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import { clamp, lerp, smoothstep } from './noise';
 import { colliderRadiusAt, groundHeight, type CircleCollider } from './island';
+import { cachedGrid } from './spatial';
 
 /** Raio do corpo do jogador para colisão com troncos/pedras grandes. */
 const PLAYER_RADIUS = 0.35;
@@ -263,9 +264,15 @@ export class Player {
    */
   private resolveCollisions(): void {
     const feetY = this.position.y - CONFIG.player.eyeHeight;
+    // Grade espacial (v25): colisores fixos só da vizinhança;
+    // dinâmicos são poucos e entram inteiros.
+    const near: CircleCollider[] = [];
+    cachedGrid(this.colliders).forEachNear(
+      this.position.x, this.position.z, 6, (c) => near.push(c),
+    );
     const all = this.dynamicColliders
-      ? [...this.colliders, ...this.dynamicColliders()]
-      : this.colliders;
+      ? [...near, ...this.dynamicColliders()]
+      : near;
     for (const c of all) {
       // Parede com topo (casco/mesa/pedra): em cima da plataforma
       // não empurra — dá para pousar e ficar sobre a pedra.

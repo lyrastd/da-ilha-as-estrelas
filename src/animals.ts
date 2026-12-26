@@ -64,79 +64,79 @@ export interface SpeciesSpec {
 
 export const SPECIES: Record<Species, SpeciesSpec> = {
   caranguejo: {
-    label: 'Caranguejo', plural: 'Caranguejos', count: 5, hp: 2,
+    label: 'Caranguejo', plural: 'Caranguejos', count: 15, hp: 2,
     walkSpeed: 0.55, fleeSpeed: 2.8, visionRange: 10,
     visionHalfAngle: 2.25, hearingRange: 7, distractionChance: 0.46,
     bodyRadius: 0.34, bodyHeight: 0.16, trappable: true,
-    groupSizes: [3, 2], groupRadius: 3.2, alarmRadius: 12,
+    groupSizes: [3, 3, 3, 3, 3], groupRadius: 3.2, alarmRadius: 12,
     yields: ['carne_crua'], swim: 'bom', wadeDepth: 0.65, huntable: true,
   },
   gaivota: {
-    label: 'Gaivota', plural: 'Gaivotas', count: 4, hp: 2,
+    label: 'Gaivota', plural: 'Gaivotas', count: 12, hp: 2,
     walkSpeed: 0.8, fleeSpeed: 7.8, visionRange: 24,
     visionHalfAngle: 1.28, hearingRange: 12, distractionChance: 0.2,
     bodyRadius: 0.36, bodyHeight: 0.32, trappable: false,
-    groupSizes: [2, 2], groupRadius: 4.5, alarmRadius: 20,
+    groupSizes: [3, 3, 3, 3], groupRadius: 4.5, alarmRadius: 20,
     yields: ['pena', 'pena', 'carne_crua', 'osso'], swim: 'flutua', wadeDepth: 0.35, huntable: true,
   },
   tartaruga: {
-    label: 'Tartaruga', plural: 'Tartarugas', count: 2, hp: 6,
+    label: 'Tartaruga', plural: 'Tartarugas', count: 6, hp: 6,
     walkSpeed: 0.35, fleeSpeed: 1, visionRange: 9,
     visionHalfAngle: 1.18, hearingRange: 5, distractionChance: 0.3,
     bodyRadius: 0.55, bodyHeight: 0.3, trappable: true,
-    groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
+    groupSizes: [1, 1, 1, 1, 1, 1], groupRadius: 0, alarmRadius: 0,
     yields: ['couro', 'carne_crua', 'carne_crua', 'osso'], swim: 'bom', wadeDepth: 0.8, huntable: true,
   },
   porco: {
-    label: 'Porco do mato', plural: 'Porcos do mato', count: 5, hp: 9,
+    label: 'Porco do mato', plural: 'Porcos do mato', count: 15, hp: 9,
     walkSpeed: 1.1, fleeSpeed: 5.9, visionRange: 26,
     visionHalfAngle: 1.06, hearingRange: 16, distractionChance: 0.42,
     bodyRadius: 0.62, bodyHeight: 0.55, trappable: true,
-    groupSizes: [3, 2], groupRadius: 5.5, alarmRadius: 18,
+    groupSizes: [3, 3, 3, 3, 3], groupRadius: 5.5, alarmRadius: 18,
     yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso', 'osso'],
     swim: 'ruim', wadeDepth: 0.32, huntable: true,
   },
   peixe: {
-    label: 'Peixe', plural: 'Peixes', count: 6, hp: 1.5,
+    label: 'Peixe', plural: 'Peixes', count: 18, hp: 1.5,
     walkSpeed: 1.2, fleeSpeed: 4.5, visionRange: 10,
     visionHalfAngle: 2.35, hearingRange: 6, distractionChance: 0.26,
     bodyRadius: 0.22, bodyHeight: 0, trappable: false,
-    groupSizes: [3, 3], groupRadius: 2.6, alarmRadius: 10,
+    groupSizes: [3, 3, 3, 3, 3, 3], groupRadius: 2.6, alarmRadius: 10,
     yields: ['carne_crua', 'osso'], swim: 'aquatico', wadeDepth: 99, huntable: true,
   },
   lagarto: {
-    label: 'Lagarto', plural: 'Lagartos', count: 2, hp: 2.5,
+    label: 'Lagarto', plural: 'Lagartos', count: 6, hp: 2.5,
     walkSpeed: 0.75, fleeSpeed: 4.2, visionRange: 15,
     visionHalfAngle: 1.85, hearingRange: 8, distractionChance: 0.38,
     bodyRadius: 0.3, bodyHeight: 0.18, trappable: true,
-    groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
+    groupSizes: [1, 1, 1, 1, 1, 1], groupRadius: 0, alarmRadius: 0,
     yields: ['couro', 'carne_crua'], swim: 'nao_nada', wadeDepth: 0.1,
     huntable: true,
   },
   cabra: {
-    label: 'Cabra', plural: 'Cabras', count: 3, hp: 7,
+    label: 'Cabra', plural: 'Cabras', count: 9, hp: 7,
     walkSpeed: 1.15, fleeSpeed: 6.4, visionRange: 28,
     visionHalfAngle: 1.22, hearingRange: 15, distractionChance: 0.34,
     bodyRadius: 0.52, bodyHeight: 0.62, trappable: false,
-    groupSizes: [3], groupRadius: 5, alarmRadius: 19,
+    groupSizes: [3, 3, 3], groupRadius: 5, alarmRadius: 19,
     yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'osso'],
     swim: 'ruim', wadeDepth: 0.3, huntable: true,
   },
   garca: {
-    label: 'Garça', plural: 'Garças', count: 2, hp: 2.5,
+    label: 'Garça', plural: 'Garças', count: 6, hp: 2.5,
     walkSpeed: 0.65, fleeSpeed: 8.4, visionRange: 27,
     visionHalfAngle: 1.34, hearingRange: 12, distractionChance: 0.24,
     bodyRadius: 0.34, bodyHeight: 0.72, trappable: false,
-    groupSizes: [2], groupRadius: 4.2, alarmRadius: 20,
+    groupSizes: [2, 2, 2], groupRadius: 4.2, alarmRadius: 20,
     yields: ['pena', 'pena', 'carne_crua', 'osso'],
     swim: 'flutua', wadeDepth: 0.55, huntable: true,
   },
   borboleta: {
-    label: 'Borboleta', plural: 'Borboletas', count: 2, hp: 0.5,
+    label: 'Borboleta', plural: 'Borboletas', count: 6, hp: 0.5,
     walkSpeed: 1.25, fleeSpeed: 2.6, visionRange: 7,
     visionHalfAngle: 2.5, hearingRange: 3, distractionChance: 0.55,
     bodyRadius: 0.14, bodyHeight: 0.1, trappable: false,
-    groupSizes: [2], groupRadius: 3.2, alarmRadius: 6,
+    groupSizes: [2, 2, 2], groupRadius: 3.2, alarmRadius: 6,
     yields: [], swim: 'voa', wadeDepth: 0, huntable: false,
   },
 };
@@ -511,15 +511,15 @@ export function habitatOk(
     case 'caranguejo': return height > -0.2 && height < 1.0 && slope < 0.5;
     case 'gaivota': return height > 0.15 && height < 2.8 && slope < 0.5;
     case 'tartaruga': return height > 0.1 && height < 1.8 && slope < 0.45;
-    case 'porco': return height > 1.7 && height < 13.5 && slope < 0.58;
+    case 'porco': return height > 1.7 && height < 16.5 && slope < 0.58;
     // Peixe só em água com profundidade mínima de verdade: fundo
     // a pelo menos 0,85 m abaixo da superfície, nunca sobre
     // areia/terra nem na lâmina da margem.
     case 'peixe': return height < -0.85 && height > -3.0;
-    case 'lagarto': return height > 0.15 && height < 13.5 && slope < 0.78;
-    case 'cabra': return height > 1.8 && height < 13.8 && slope < 0.72;
+    case 'lagarto': return height > 0.15 && height < 16.5 && slope < 0.78;
+    case 'cabra': return height > 1.8 && height < 16.8 && slope < 0.72;
     case 'garca': return height > -0.35 && height < 2.4 && slope < 0.48;
-    case 'borboleta': return height > 0.8 && height < 13.5 && slope < 0.62;
+    case 'borboleta': return height > 0.8 && height < 16.5 && slope < 0.62;
   }
 }
 
@@ -545,7 +545,7 @@ export function animalGroupId(species: Species, index: number): number {
  * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 5;
+export const ANIMAL_POPULATION_VERSION = 6;
 
 /**
  * Saúde da população: viva o bastante e com algum bicho na
@@ -579,8 +579,8 @@ const SPAWN_MIN_DIST: Record<Species, number> = {
 
 /** Afastamento mínimo entre centros de grupo da mesma espécie. */
 const GROUP_SEPARATION: Record<Species, number> = {
-  caranguejo: 30, gaivota: 38, tartaruga: 36, porco: 36, peixe: 30,
-  lagarto: 34, cabra: 40, garca: 38, borboleta: 34,
+  caranguejo: 60, gaivota: 76, tartaruga: 72, porco: 72, peixe: 60,
+  lagarto: 68, cabra: 80, garca: 76, borboleta: 68,
 };
 
 /**
@@ -624,15 +624,15 @@ export function initialAnimalSpots(
   }
 
   const radiusRange: Record<Species, [number, number]> = {
-    porco: [14, 60],
-    caranguejo: [46, 96],
-    gaivota: [46, 96],
-    tartaruga: [46, 96],
-    peixe: [58, 106],
-    lagarto: [30, 92],
-    cabra: [16, 66],
-    garca: [46, 98],
-    borboleta: [18, 72],
+    porco: [42, 180],
+    caranguejo: [138, 288],
+    gaivota: [138, 288],
+    tartaruga: [138, 288],
+    peixe: [174, 318],
+    lagarto: [90, 276],
+    cabra: [48, 198],
+    garca: [138, 294],
+    borboleta: [54, 216],
   };
   const memberSpread: Record<Species, [number, number]> = {
     porco: [2.2, 4.8],
@@ -664,18 +664,18 @@ export function initialAnimalSpots(
       let bestScore = Infinity;
       for (let i = 0; i < 520; i++) {
         const angle = sectorCenter + (rng() - 0.5) * sectorWidth;
-        const [rMin, rMax] = nearSpawnSchool ? [78, 92] as const : radiusRange[species];
+        const [rMin, rMax] = nearSpawnSchool ? [228, 244] as const : radiusRange[species];
         const radius = rMin + rng() * (rMax - rMin);
         const x = Math.cos(angle) * radius;
         const z = Math.sin(angle) * radius;
         if (!ok(x, z)) continue;
         if (distSpawn(x, z) < SPAWN_MIN_DIST[species] + 3) continue;
-        if (nearSpawnSchool && distSpawn(x, z) > 34) continue;
+        if (nearSpawnSchool && distSpawn(x, z) > 38) continue;
         if (centers.some((c) => Math.hypot(c.x - x, c.z - z) < minSeparation)) continue;
         // Porco prefere mata baixa/média, não o topo do platô.
-        if ((species === 'porco' || species === 'cabra') && heightAt(x, z) > 11.5 && rng() < 0.65) continue;
+        if ((species === 'porco' || species === 'cabra') && heightAt(x, z) > 14 && rng() < 0.65) continue;
         const score = Math.abs(angle - sectorCenter)
-          + (nearSpawnSchool ? Math.abs(distSpawn(x, z) - 26) * 0.06 : 0)
+          + (nearSpawnSchool ? Math.abs(distSpawn(x, z) - 29) * 0.06 : 0)
           + centers.reduce(
             (sum, c) => sum + 18 / Math.max(8, Math.hypot(c.x - x, c.z - z)),
             0,
@@ -699,7 +699,7 @@ export function initialAnimalSpots(
         }
       }
     }
-    center ??= { x: 0, z: -60 };
+    center ??= { x: 0, z: -180 };
     centers.push(center);
 
     for (let member = 0; member < groupSize; member++) {
@@ -1364,19 +1364,19 @@ export function buriedSpots(
   seed: number,
   heightAt: (x: number, z: number) => number,
   slopeAt: (x: number, z: number) => number,
-  count = 8,
+  count = 24,
 ): BuriedSpot[] {
   const rng = makeRng(seed ^ 0x50e77a);
   const spots: BuriedSpot[] = [];
   let guard = 0;
-  while (spots.length < count && guard++ < 4000) {
+  while (spots.length < count && guard++ < 20000) {
     const angle = rng() * Math.PI * 2;
-    const radius = 18 + rng() * 70;
+    const radius = 54 + rng() * 210;
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const h = heightAt(x, z);
     if (!diggableSoil(h, slopeAt(x, z)) || h < 0.25) continue;
-    if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 14)) continue;
+    if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 28)) continue;
     spots.push({
       id: spots.length,
       x,

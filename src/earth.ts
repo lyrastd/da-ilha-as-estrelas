@@ -83,12 +83,17 @@ function gridKey(ix: number, iz: number): number {
  * Golpes (buraco) e montes são colunas paralelas; a grade
  * espacial guarda índices inteiros por célula de 2 m.
  */
-/** Posição ±256 m em int16: passo de 7,8 mm, erro máx. 3,9 mm. */
+/**
+ * Posição ±512 m em int16 (v25, ilha triplicada): passo de
+ * 15,6 mm, erro máx. 7,8 mm — imperceptível ao recarregar e
+ * cobre a costa nova (até ~270 m) com folga. Saves v2/v3
+ * guardavam ±256 m e são lidos na escala antiga.
+ */
 export function quantizePos(v: number): number {
-  return Math.round(clamp(v, -256, 255.992) / 256 * 32767);
+  return Math.round(clamp(v, -512, 511.984) / 512 * 32767);
 }
-export function dequantizePos(q: number): number {
-  return q / 32767 * 256;
+export function dequantizePos(q: number, range = 512): number {
+  return q / 32767 * range;
 }
 /** Raio/profundidade 0–4 m em uint16: passo de 0,06 mm. */
 export function quantizeSize(v: number): number {
@@ -635,6 +640,25 @@ export class EarthField {
     this.rebuildGrids();
   }
 
+  /**
+   * Migração de layout (v25): terra mexida acompanha a ilha
+   * triplicada — posição ×3 preserva o lugar relativo; raio,
+   * profundidade e volume ficam os mesmos (buraco não vira
+   * cratera, só muda de endereço junto com a ilha).
+   */
+  scalePositions(factor: number): void {
+    if (factor === 1) return;
+    for (let i = 0; i < this.digCount; i++) {
+      this.digX[i] *= factor;
+      this.digZ[i] *= factor;
+    }
+    for (let i = 0; i < this.moundCount; i++) {
+      this.moundX[i] *= factor;
+      this.moundZ[i] *= factor;
+    }
+    this.rebuildGrids();
+  }
+
   clear(): void {
     this.digCount = 0;
     this.moundCount = 0;
@@ -675,7 +699,7 @@ export class EarthField {
     );
     const view = new DataView(bytes.buffer);
     view.setUint32(0, 0x45525448); // 'ERTH'
-    view.setUint32(4, 3); // v3: monte em cúpula assentada (v18)
+    view.setUint32(4, 4); // v4: posição ±512 m (ilha triplicada, v25)
     view.setUint32(8, this.digCount);
     view.setUint32(12, this.moundCount);
     let offset = 16;
@@ -712,7 +736,7 @@ export class EarthField {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (view.getUint32(0) !== 0x45525448) return null;
     const version = view.getUint32(4);
-    if (version !== 1 && version !== 2 && version !== 3) return null;
+    if (version !== 1 && version !== 2 && version !== 3 && version !== 4) return null;
     const digCount = view.getUint32(8);
     const moundCount = view.getUint32(12);
     if (digCount > MAX_ENTRIES || moundCount > MAX_ENTRIES) return null;
@@ -729,8 +753,9 @@ export class EarthField {
         hs: Float32Array, borns: Float32Array,
         flagsA: Uint8Array, flagsB: Uint8Array, i: number,
       ) => {
-        xs[i] = dequantizePos(view.getInt16(offset)); offset += 2;
-        zs[i] = dequantizePos(view.getInt16(offset)); offset += 2;
+        const range = version >= 4 ? 512 : 256;
+        xs[i] = dequantizePos(view.getInt16(offset), range); offset += 2;
+        zs[i] = dequantizePos(view.getInt16(offset), range); offset += 2;
         rs[i] = dequantizeSize(view.getUint16(offset)); offset += 2;
         hs[i] = dequantizeSize(view.getUint16(offset)); offset += 2;
         borns[i] = view.getUint32(offset) / 60; offset += 4;

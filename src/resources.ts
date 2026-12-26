@@ -16,6 +16,7 @@ import {
   type CabinComponentId, type Interactable, type WreckComponentId, type WreckResource,
 } from './exploration';
 import { ChunkedInstances } from './culling';
+import { cachedGrid, PointGrid } from './spatial';
 import {
   defaultGraphicsSettings, normalizeGraphicsSettings,
   type GraphicsSettings,
@@ -42,6 +43,7 @@ import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
 import { sounds } from './audio';
+import { footstepStride } from './sound-events';
 import {
   collapseDirection, evaluateStructureSupport, footprintSamples,
   looseBodyAt, pointSupported, rotatedPoint, stepLooseBody,
@@ -123,7 +125,7 @@ const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
  * que o jogador colheu. Inventário, itens construídos, livro,
  * naufrágio, cabana e estruturas colocadas são preservados.
  */
-const WORLD_LAYOUT_VERSION = 4;
+const WORLD_LAYOUT_VERSION = 5;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -656,7 +658,8 @@ export class ResourceSystem {
   private handModels = new Map<ToolKind, THREE.Group>();
   private swingT = 1;
   /** Balanço de andar do viewmodel (mão + ferramenta). */
-  private bobPhase = 0;
+  // Fase alinhada ao passo: pé toca quando sin(2φ) está no vale.
+  private bobPhase = -Math.PI / 4;
   private bobAmount = 0;
   private prevPlayerPos = new THREE.Vector3();
   private hasPrevPos = false;
@@ -680,14 +683,31 @@ export class ResourceSystem {
   private bookPage = 0;
   /** Zonas de resistência dos arbustos/tufos (atravessar desacelera). */
   private brushZones: Array<SlowZone & { y: number; id: string }> = [];
+  /** Grades espaciais (v25): mira/apoio só leem a vizinhança. */
+  private itemGrid: PointGrid<ResourceItem> | null = null;
+  private brushGrid: PointGrid<SlowZone & { y: number; id: string }> | null = null;
+  private respawnCheckT = 0;
+  private rootCache: Array<{
+    x: number; z: number; trunkRadius: number; live: boolean;
+  }> | null = null;
+  private rockGrid: PointGrid<{ x: number; z: number; index: number }> | null = null;
+  private treeGrid: PointGrid<{ x: number; z: number; index: number }> | null = null;
   /** Arbustos/tufos balançando porque o jogador está dentro. */
   private activeBrush = new Set<string>();
   private lastSpeed = 0;
-  /** Passo por distância percorrida (v24): acumulador e estado. */
+  /**
+   * Passo por distância percorrida (v25): passada fixa em metros,
+   * cadência = velocidade real ÷ passada. Aterrissagem tem
+   * prioridade: zera o acumulador e segura o passo por um fio,
+   * mesmo com andar/correr pressionado no ar.
+   */
   private stepAcc = 0;
+  private stepFoot = 0;
   private wasAirborne = false;
   private wasInWater = false;
   private prevFeetY = 0;
+  private airApexY = 0;
+  private landingSuppressT = 0;
 
   private promptEl: HTMLElement | null;
   private inventoryEl: HTMLElement | null;
@@ -722,6 +742,12 @@ export class ResourceSystem {
     this.panelListEl = document.getElementById('backpack-list');
     this.resetBtn = document.getElementById('btn-reset') as HTMLButtonElement | null;
 
+    this.rockGrid = new PointGrid(
+      vegetation.rockSpots.map((rock, index) => ({ x: rock.x, z: rock.z, index })), 8,
+    );
+    this.treeGrid = new PointGrid(
+      vegetation.treeSpots.map((tree, index) => ({ x: tree.x, z: tree.z, index })), 8,
+    );
     this.exploration = new Exploration();
     this.colliders = this.exploration.colliders;
     this.group.add(this.exploration.group);
@@ -752,6 +778,7 @@ export class ResourceSystem {
         radius: brushSpec[i.type]!.radius * i.scale,
         factor: brushSpec[i.type]!.factor,
       }));
+    this.brushGrid = new PointGrid(this.brushZones, 6);
     this.buildMeshes();
     // Camada 4: animais, carcaças, buracos e soterrados. Os
     // callbacks ligam o sistema ao inventário/HUD/save daqui.
@@ -776,13 +803,22 @@ export class ResourceSystem {
       () => this.dynamicColliders(),
       // Bases de raiz: árvore viva resiste no entorno; toco
       // morto mantém só o cone da base.
-      () => vegetation.treeSpots.map((tree, index) => ({
-        x: tree.x,
-        z: tree.z,
-        trunkRadius: 0.28 * tree.scale,
-        live: !(this.treeState.get(index)?.felledUntil ?? 0)
-          || (this.treeState.get(index)?.felledUntil ?? 0) <= Date.now(),
-      })),
+      () => {
+        // Cache (v25): mesmo array sempre, só `live` atualiza no
+        // lugar — refresh não realoca 1.548 objetos de raiz.
+        if (!this.rootCache) {
+          this.rootCache = vegetation.treeSpots.map((tree) => ({
+            x: tree.x, z: tree.z,
+            trunkRadius: 0.28 * tree.scale, live: true,
+          }));
+        }
+        const now = Date.now();
+        for (let index = 0; index < this.rootCache.length; index++) {
+          const felledUntil = this.treeState.get(index)?.felledUntil ?? 0;
+          this.rootCache[index].live = !felledUntil || felledUntil <= now;
+        }
+        return this.rootCache;
+      },
     );
     this.exploration.attachGroundProvider((x, z) => this.groundHeightAt(x, z));
     this.group.add(this.wildlife.group);
@@ -800,6 +836,7 @@ export class ResourceSystem {
     this.settleItemsOnLoad();
     this.evaluateAllSupports(true);
     for (const item of this.items) this.refreshInstance(item);
+    this.itemGrid = new PointGrid(this.items, 8);
     this.exploration.refresh();
     this.rebuildPlaced();
     for (const [index, state] of this.treeState) {
@@ -955,7 +992,8 @@ export class ResourceSystem {
     // altura atual (encolhe com a coleta). Só apoia quem já está
     // perto do topo (pousando ou subindo degrau baixo) — andar
     // contra a lateral não teleporta para cima.
-    this.vegetation.rockSpots.forEach((rock, index) => {
+    this.rockGrid?.forEachNear(x, z, 3.5, ({ index }) => {
+      const rock = this.vegetation.rockSpots[index];
       const remaining = this.rockRemaining(index);
       if (remaining <= 0) return;
       const fraction = remaining / rockYield(rock.scale);
@@ -1019,8 +1057,12 @@ export class ResourceSystem {
    * pés perto do chão do arbusto (em cima de plataforma não segura).
    */
   brushSlowFactorAt(x: number, z: number, feetY: number): number {
-    const near = this.brushZones.filter((zone) => Math.abs(feetY - zone.y) < 1.6);
-    return brushSlowFactorAt(near, x, z);
+    let result = 1;
+    this.brushGrid?.forEachNear(x, z, 2, (zone) => {
+      if (Math.abs(feetY - zone.y) >= 1.6) return;
+      result = Math.min(result, brushSlowFactorAt([zone], x, z));
+    });
+    return result;
   }
 
   /** Perto de uma mesa de trabalho colocada (libera o complexo). */
@@ -1562,29 +1604,31 @@ export class ResourceSystem {
     const { spawn } = CONFIG.player;
     const counts = CONFIG.resources.counts;
 
+    // Grade incremental (v25): espaçamento só olha a vizinhança,
+    // não os 1.310 itens a cada candidato.
+    const placedGrid = new PointGrid<ResourceItem>([], 9);
     const farEnough = (type: ResourceType, x: number, z: number): boolean => {
       const floraNova = type === 'fruta_dourada' || type === 'erva' || type === 'bambu' || type === 'flor';
-      for (const other of this.items) {
+      return !placedGrid.someNear(x, z, 9, (other) => {
         const min = other.type === type
           ? (type === 'concha' ? 5 : type === 'bambu' ? 9 : floraNova ? 5 : 7)
           : floraNova ? 2.2 : 3.5;
-        if (Math.hypot(other.x - x, other.z - z) < min) return false;
-      }
-      return true;
+        return Math.hypot(other.x - x, other.z - z) < min;
+      });
     };
 
-    const accept = (type: ResourceType, x: number, z: number): boolean => {
-      const h = terrainHeight(x, z);
-      const s = terrainSlope(x, z);
+    const accept = (
+      type: ResourceType, x: number, z: number, h: number, s: number,
+    ): boolean => {
       switch (type) {
         case 'galho':
-          return h > 1.0 && h < 14 && s < 0.62;
+          return h > 1.0 && h < 17 && s < 0.62;
         case 'pedra':
           return (h > 0.2 && s > 0.3 && s < 0.85) || (h > -0.1 && h < 1.3 && s < 0.5);
         case 'fibra':
-          return h > 0.8 && h < 13.5 && s < 0.55;
+          return h > 0.8 && h < 16 && s < 0.55;
         case 'fruta':
-          return h > 1.2 && h < 13.5 && s < 0.55;
+          return h > 1.2 && h < 16 && s < 0.55;
         case 'concha': {
           // Concha só em praia de areia de verdade, assentada na
           // inclinação do solo (nunca em costa rochosa).
@@ -1594,23 +1638,23 @@ export class ResourceSystem {
             && h > 0.03 && h < 0.95 && s < 0.38;
         }
         case 'fruta_dourada':
-          return h > 1.5 && h < 12.5 && s < 0.52;
+          return h > 1.5 && h < 15 && s < 0.52;
         case 'erva':
-          return h > 0.8 && h < 13.5 && s < 0.55;
+          return h > 0.8 && h < 16 && s < 0.55;
         case 'bambu': {
           // Moita em terreno baixo e úmido atrás da praia arenosa,
           // não na escarpa rochosa.
           const coast = coastMetrics(x, z);
-          return coast.sandiness > 0.35 && coast.inland > 2 && coast.inland < 20
+          return coast.sandiness > 0.35 && coast.inland > 2 && coast.inland < 34
             && h > 0.7 && h < 4.2 && s < 0.4;
         }
         case 'flor':
-          return h > 0.9 && h < 13.5 && s < 0.55;
+          return h > 0.9 && h < 16 && s < 0.55;
         case 'galho_seco':
           // Seco nasce longe das árvores (clareira, orla, encosta):
           // perto de árvore o galho caído ainda está fresco.
-          return h > 0.35 && h < 14 && s < 0.62
-            && treeSpots.every((t) => Math.hypot(t.x - x, t.z - z) > 6.5);
+          return h > 0.35 && h < 17 && s < 0.62
+            && !cachedGrid(treeSpots as {x:number;z:number}[]).someNear(x, z, 6.5, (t) => Math.hypot(t.x - x, t.z - z) <= 6.5);
       }
     };
 
@@ -1618,7 +1662,7 @@ export class ResourceSystem {
       if (type === 'galho' && treeSpots.length > 0) {
         // Galho nasce perto de uma árvore de verdade (chão da mata).
         const pool = nearSpawn
-          ? treeSpots.filter((t) => Math.hypot(t.x - spawn.x, t.z - spawn.z) < 30)
+          ? treeSpots.filter((t) => Math.hypot(t.x - spawn.x, t.z - spawn.z) < 45)
           : treeSpots;
         const tree = pool[Math.floor(rng() * pool.length)] ?? treeSpots[0];
         const angle = rng() * Math.PI * 2;
@@ -1630,7 +1674,7 @@ export class ResourceSystem {
         // da linha d'água dentro da faixa de areia daquele trecho.
         const baseAngle = Math.atan2(spawn.z, spawn.x);
         const angle = nearSpawn ? baseAngle + (rng() - 0.5) * 1.1 : rng() * Math.PI * 2;
-        const inland = lerp(0.4, 6.5, Math.pow(rng(), 1.4));
+        const inland = lerp(0.4, 9, Math.pow(rng(), 1.4));
         const dist = coastRadiusAtAngle(angle) - inland;
         return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
       }
@@ -1639,7 +1683,7 @@ export class ResourceSystem {
         // costa assimétrica, em trecho arenoso/úmido.
         const baseAngle = Math.atan2(spawn.z, spawn.x);
         const angle = nearSpawn ? baseAngle + (rng() - 0.5) * 1.4 : rng() * Math.PI * 2;
-        const inland = lerp(5, 17, rng());
+        const inland = lerp(8, 30, rng());
         const dist = coastRadiusAtAngle(angle) - inland;
         return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
       }
@@ -1649,7 +1693,7 @@ export class ResourceSystem {
         return { x: spawn.x + Math.cos(angle) * dist, z: spawn.z + Math.sin(angle) * dist };
       }
       const angle = rng() * Math.PI * 2;
-      const dist = Math.sqrt(rng()) * 96;
+      const dist = Math.sqrt(rng()) * 288;
       return { x: Math.cos(angle) * dist, z: Math.sin(angle) * dist };
     };
 
@@ -1669,7 +1713,9 @@ export class ResourceSystem {
           x = out.x;
           z = out.z;
         }
-        if (!accept(type, x, z) || !farEnough(type, x, z)) continue;
+        const h = terrainHeight(x, z);
+        if (!accept(type, x, z, h, terrainSlope(x, z))
+          || !farEnough(type, x, z)) continue;
         // Arbusto/fonte não sobrepõe tronco (observação do Thiago).
         // Galho caído pode ficar perto da árvore, só não dentro dela.
         const treeClearance = type === 'fruta' || type === 'fruta_dourada' ? 1.25
@@ -1690,14 +1736,14 @@ export class ResourceSystem {
             { x: spots.cabana.x, z: spots.cabana.z, radius: 6.5, feather: 7 },
             { x: spots.caverna.x, z: spots.caverna.z, radius: 6, feather: 6 },
           ];
-          if (rng() >= sourceDensity(x, z, terrainHeight(x, z), clearings)) continue;
+          if (rng() >= sourceDensity(x, z, h, clearings)) continue;
         }
         const item: ResourceItem = {
           id: `${type}-${placed}`,
           type,
           index: placed,
           x,
-          y: terrainHeight(x, z),
+          y: h,
           z,
           scale: lerp(0.85, 1.3, rng()),
           rotation: rng() * Math.PI * 2,
@@ -1705,9 +1751,9 @@ export class ResourceSystem {
           available: true,
           respawnAt: 0,
           originX: x,
-          originY: terrainHeight(x, z),
+          originY: h,
           originZ: z,
-          body: looseBodyAt(x, terrainHeight(x, z), z),
+          body: looseBodyAt(x, h, z),
           falling: false,
         };
         if (type === 'fruta') {
@@ -1788,6 +1834,7 @@ export class ResourceSystem {
           item.portionRespawnAt = new Array<number>(n).fill(0);
         }
         this.items.push(item);
+        placedGrid.insert(item);
         placed++;
       }
     }
@@ -1795,8 +1842,9 @@ export class ResourceSystem {
 
   /** Alcance de desenho do recurso (m) — corte por blocos, v16. */
   private drawDistance(type: ResourceType): number {
-    if (type === 'bambu') return 130;
+    if (type === 'bambu') return 105;
     if (type === 'fruta' || type === 'fruta_dourada') return 105;
+    if (type === 'concha') return 68;
     return 92;
   }
 
@@ -2032,6 +2080,14 @@ export class ResourceSystem {
       // esgotamento por índice/id não corresponde mais às posições
       // novas — descarta só isso, preservando o resto do save.
       const sameLayout = data.layoutVersion === WORLD_LAYOUT_VERSION;
+      // Ilha triplicada (v25): save de layout anterior tem
+      // posições na ilha pequena. Construções, terra mexida e
+      // carcaças acompanham ×3 (mesmo lugar relativo, reassentadas
+      // na altura nova); inventário, ferramentas, livro, páginas e
+      // componentes de naufrágio/cabana preservados. Estado por
+      // índice (fonte/árvore/pedra/soterrado) e objetos deslocados
+      // resetam, porque os índices/origens são do layout novo.
+      const positionScale = sameLayout ? 1 : 3;
       if (data.inventory) {
         for (const id of ITEM_IDS) {
           const v = data.inventory[id];
@@ -2112,7 +2168,7 @@ export class ResourceSystem {
           (spot): spot is BookSpot => spot === 'naufragio' || spot === 'cabana' || spot === 'caverna',
         );
       }
-      if (data.cabinCollapse && typeof data.cabinCollapse === 'object') {
+      if (sameLayout && data.cabinCollapse && typeof data.cabinCollapse === 'object') {
         this.exploration.state.cabinCollapse = data.cabinCollapse;
         this.exploration.setCabinPose(
           data.cabinCollapse.drop ?? 0,
@@ -2144,8 +2200,8 @@ export class ResourceSystem {
             // na altura nova; se o ponto antigo caiu na água ou em
             // encosta inadequada, reloca para o ponto válido mais
             // próximo em espiral determinística.
-            let x = pl.x;
-            let z = pl.z;
+            let x = pl.x * positionScale;
+            let z = pl.z * positionScale;
             if (!sameLayout) {
               const valid = (vx: number, vz: number): boolean => {
                 const coast = coastMetrics(vx, vz);
@@ -2157,8 +2213,8 @@ export class ResourceSystem {
                 for (let ring = 2; ring <= 20 && !found; ring += 2) {
                   for (let step = 0; step < 16; step++) {
                     const angle = (step / 16) * Math.PI * 2 + index * 0.7;
-                    const vx = pl.x + Math.cos(angle) * ring;
-                    const vz = pl.z + Math.sin(angle) * ring;
+                    const vx = x + Math.cos(angle) * ring;
+                    const vz = z + Math.sin(angle) * ring;
                     if (valid(vx, vz)) {
                       x = vx;
                       z = vz;
@@ -2237,13 +2293,22 @@ export class ResourceSystem {
         this.gameHours = data.gameHours;
       }
       if (data.graphics) {
+        // Padrões antigos de névoa/distância acompanham a ilha
+        // maior; ajuste personalizado do jogador fica como está.
+        if (!sameLayout) {
+          if (data.graphics.fogNear === 90) data.graphics.fogNear = 120;
+          if (data.graphics.fogFar === 340) data.graphics.fogFar = 520;
+          if (data.graphics.animalDrawDistance === 125) {
+            data.graphics.animalDrawDistance = 160;
+          }
+        }
         this.graphicsSettings = normalizeGraphicsSettings(
           data.graphics,
           Math.min(window.innerWidth, window.innerHeight) < 700,
         );
       }
       this.wildlife.gameHours = this.gameHours;
-      this.wildlife.loadSave(data.layer4, !sameLayout);
+      this.wildlife.loadSave(data.layer4, !sameLayout, positionScale);
       if (sameLayout && data.trees) {
         for (const [key, value] of Object.entries(data.trees)) {
           const index = Number(key);
@@ -4387,12 +4452,17 @@ export class ResourceSystem {
       brush = Math.min(brush, this.brushSlowFactorAt(sx, sz, h));
     }
     let blocked = false;
-    for (const tree of this.vegetation.treeSpots) {
-      if (Math.hypot(tree.x - x, tree.z - z) < radius + 0.34 * tree.scale) { blocked = true; break; }
-    }
+    blocked = this.treeGrid?.someNear(
+      x, z, radius + 1, ({ index }) => {
+        const tree = this.vegetation.treeSpots[index];
+        return Math.hypot(tree.x - x, tree.z - z) < radius + 0.34 * tree.scale;
+      },
+    ) ?? false;
     if (!blocked) {
-      this.vegetation.rockSpots.forEach((rock, index) => {
-        if (blocked || this.rockRemaining(index) <= 0) return;
+      this.rockGrid?.forEachNear(x, z, radius + 2, ({ index }) => {
+        if (blocked) return;
+        const rock = this.vegetation.rockSpots[index];
+        if (this.rockRemaining(index) <= 0) return;
         const frac = this.rockRemaining(index) / rockYield(rock.scale);
         if (Math.hypot(rock.x - x, rock.z - z)
           < radius + rockVisualScale(rock.scale, frac) * 0.72) blocked = true;
@@ -5064,17 +5134,19 @@ export class ResourceSystem {
       if (!best || score < best.score) best = make(score);
     };
 
-    for (const item of this.items) {
-      if (!item.available || item.body.airborne) continue;
-      consider(tmpVec.set(item.x, item.y + 0.45, item.z).clone(), (score) => ({ kind: 'resource', item, score }));
-    }
+    this.itemGrid?.forEachNear(playerPos.x, playerPos.z, reach + 4, (item) => {
+      if (!item.available || item.body.airborne) return;
+      consider(tmpVec.set(item.x, item.y + 0.45, item.z), (score) => ({ kind: 'resource', item, score }));
+    });
     for (const extra of this.interactables) {
       if (!extra.available()) continue;
       consider(extra.position, (score) => ({ kind: 'extra', extra, score }), extra.aimRadius ?? 0);
     }
     // Pedras do cenário: todas miráveis (o prompt diz o requisito).
     // Alcance medido até a borda da pedra, não até o centro.
-    this.vegetation.rockSpots.forEach((rock, index) => {
+    this.rockGrid?.forEachNear(
+      playerPos.x, playerPos.z, reach + 4, ({ index }) => {
+      const rock = this.vegetation.rockSpots[index];
       if (this.rockRemaining(index) <= 0) return;
       tmpVec.set(rock.x, rock.y + rockVisualScale(rock.scale) * 0.45, rock.z).sub(playerPos);
       const dist = Math.max(0, tmpVec.length() - rockVisualScale(rock.scale) * 0.7);
@@ -5085,16 +5157,19 @@ export class ResourceSystem {
       if (!aimedOk && !nearOk) return;
       const score = dist - dot * 1.2 + 0.15;
       if (!best || score < best.score) best = { kind: 'rock', index, score };
-    });
-    if (this.equipped() && CUT_KINDS.includes(this.equipped()!.kind)) {
-      this.vegetation.treeSpots.forEach((tree, index) => {
-        const state = this.treeState.get(index);
-        if (state && state.felledUntil > Date.now()) return;
-        consider(
-          new THREE.Vector3(tree.x, tree.y + 1.3 * tree.scale, tree.z),
-          (score) => ({ kind: 'tree', index, score: score + 0.25 }),
-        );
       });
+    if (this.equipped() && CUT_KINDS.includes(this.equipped()!.kind)) {
+      this.treeGrid?.forEachNear(
+        playerPos.x, playerPos.z, reach + 4, ({ index }) => {
+          const tree = this.vegetation.treeSpots[index];
+          const state = this.treeState.get(index);
+          if (state && state.felledUntil > Date.now()) return;
+          consider(
+            tmpVec.set(tree.x, tree.y + 1.3 * tree.scale, tree.z),
+            (score) => ({ kind: 'tree', index, score: score + 0.25 }),
+          );
+        },
+      );
     }
 
     const chosen = best as Candidate | null;
@@ -5178,7 +5253,8 @@ export class ResourceSystem {
       this.lastSpeed = speed;
       const target = Math.min(1, speed / 4.6);
       this.bobAmount += (target - this.bobAmount) * Math.min(1, dt * 6);
-      this.bobPhase += dt * (4 + speed * 1.1) * (speed > 0.3 ? 1 : 0);
+      // A fase do balanço avança pela distância do passo, no
+      // bloco de som abaixo — mão e som no mesmo ciclo.
     }
     // --- Som pelo lugar e pelo gesto (v24) ---
     sounds.setListener(
@@ -5187,15 +5263,20 @@ export class ResourceSystem {
     {
       const ground = this.groundHeightAt(playerPos.x, playerPos.z);
       const feetY = playerPos.y - CONFIG.player.eyeHeight;
-      const radius = Math.hypot(playerPos.x, playerPos.z);
+      // Ambiente pela distância real da costa (v25): mar forte na
+      // praia e some no interior da ilha grande; mata pelo campo
+      // de densidade; vento por altura e exposição da costa.
+      const coast = coastMetrics(playerPos.x, playerPos.z);
       const sea = Math.min(1, Math.max(0,
-        (radius - 38) / 45 + (ground < 1.2 ? 0.45 : 0)
-        - Math.max(0, ground - 2) * 0.08));
+        1 - Math.max(0, coast.inland) / 85
+        + (ground < 1.2 ? 0.25 : 0)
+        - Math.max(0, ground - 2) * 0.05));
       const forest = Math.min(1, Math.max(0,
         sourceDensity(playerPos.x, playerPos.z, ground) * 1.15
         * (ground > 0.7 ? 1 : 0.25)));
       const wind = Math.min(1, Math.max(0,
-        (Math.max(0, ground) - 3) / 14 + (radius > 80 ? 0.25 : 0)));
+        (Math.max(0, ground) - 3) / 14
+        + (coast.inland < 12 ? 0.25 : 0)));
       sounds.ambient(sea, forest, wind);
       let nearestFire: PlacedStructure | null = null;
       let nearestDist = Infinity;
@@ -5215,7 +5296,7 @@ export class ResourceSystem {
         : nearestFire?.tripe?.meat && !nearestFire.tripe.meat.burned
           ? nearestFire : null;
       sounds.sizzle(!!sizzlePos && roastingActive, sizzlePos ?? undefined);
-      // Passo por distância, superfície pelo chão real.
+      // Passo por distância real, superfície pelo chão real.
       const moved = this.hasPrevPos
         ? Math.hypot(
           playerPos.x - this.prevPlayerPos.x,
@@ -5223,34 +5304,62 @@ export class ResourceSystem {
         ) : 0;
       const inWater = ground < -0.35;
       const airborne = !inWater && feetY - ground > 0.32;
+      const surface = ground < 0.12 ? 'agua' as const
+        : this.wildlife.depressionAt(playerPos.x, playerPos.z) > 0.12
+          ? 'terra' as const
+          : terrainSlope(playerPos.x, playerPos.z) > 0.55 ? 'pedra' as const
+          : ground < 0.85 ? 'areia' as const : 'grama' as const;
       if (inWater && !this.wasInWater && this.lastSpeed > 1.2) {
         sounds.splash(true);
       } else if (!inWater && this.wasInWater) {
         sounds.splash(false);
       }
-      if (airborne && !this.wasAirborne && feetY > this.prevFeetY + 0.02) {
-        sounds.jump();
-      } else if (!airborne && this.wasAirborne && !inWater) {
-        sounds.land(feetY < this.prevFeetY - 0.5);
+      this.landingSuppressT = Math.max(0, this.landingSuppressT - dt);
+      if (airborne) {
+        if (!this.wasAirborne) {
+          this.airApexY = Math.max(feetY, this.prevFeetY);
+          if (feetY > this.prevFeetY + 0.02) sounds.jump();
+        }
+        this.airApexY = Math.max(this.airApexY, feetY);
+        // No ar não acumula passo: andar/correr pressionado não
+        // vira passo fantasma ao tocar o chão.
+        this.bobAmount += (0 - this.bobAmount) * Math.min(1, dt * 8);
+      } else if (this.wasAirborne && !inWater) {
+        // Aterrissagem primeiro, sem passo por cima: força pela
+        // altura real da queda (ápice → toque) e pelo solo.
+        const fallHeight = Math.max(0, this.airApexY - feetY);
+        if (fallHeight > 0.28) {
+          sounds.land(surface, fallHeight, this.lastSpeed);
+        }
+        this.stepAcc = 0;
+        this.landingSuppressT = 0.16;
+        this.bobPhase = -Math.PI / 4;
       }
       this.wasInWater = inWater;
       this.wasAirborne = airborne;
       this.prevFeetY = feetY;
-      if (moved > 0 && this.lastSpeed > 0.4) {
+      if (!airborne && moved > 0 && this.lastSpeed > 0.4) {
+        const stride = footstepStride(inWater);
         this.stepAcc += moved;
-        const stride = inWater ? 2.4 : this.lastSpeed > 6 ? 2.7 : 2.1;
-        if (this.stepAcc >= stride) {
-          this.stepAcc = 0;
-          if (inWater) sounds.swimStroke();
-          else if (!airborne) {
-            const surface = ground < 0.12 ? 'agua'
-              : this.wildlife.depressionAt(playerPos.x, playerPos.z) > 0.12
-                ? 'terra'
-                : terrainSlope(playerPos.x, playerPos.z) > 0.55 ? 'pedra'
-                : ground < 0.85 ? 'areia' : 'grama';
-            sounds.step(surface, this.lastSpeed > 6);
+        // Balanço da mão no mesmo ciclo do passo: π de fase por
+        // passada, vale do balanço no toque do pé.
+        this.bobPhase += (moved / stride) * Math.PI;
+        if (this.landingSuppressT > 0) {
+          // Segura sem perder o ritmo: o próximo passo nasce da
+          // distância depois do toque, nunca sobre a aterrissagem.
+          this.stepAcc = Math.min(this.stepAcc, stride * 0.92);
+        } else {
+          let guard = 0;
+          while (this.stepAcc >= stride && guard++ < 2) {
+            this.stepAcc -= stride;
+            if (inWater) sounds.swimStroke(this.lastSpeed);
+            else sounds.step(surface, this.lastSpeed, this.stepFoot++);
           }
+          if (this.stepAcc >= stride) this.stepAcc = stride * 0.5;
         }
+      } else if (!airborne && this.lastSpeed <= 0.4) {
+        // Parou: próximo arranque começa o ciclo, sem passo herdado.
+        this.stepAcc = Math.min(this.stepAcc, footstepStride(inWater) * 0.35);
       }
     }
     this.prevPlayerPos.copy(playerPos);
@@ -5420,7 +5529,13 @@ export class ResourceSystem {
 
     // Arbusto/tufo balança quando o jogador atravessa (resistência
     // visual); ao sair, a instância volta ao repouso uma vez.
-    for (const item of this.items) {
+    const brushCandidates = new Set<ResourceItem>();
+    this.itemGrid?.forEachNear(playerPos.x, playerPos.z, 2, (item) => brushCandidates.add(item));
+    for (const id of this.activeBrush) {
+      const item = this.items.find((i) => i.id === id);
+      if (item) brushCandidates.add(item);
+    }
+    for (const item of brushCandidates) {
       if (!isSource(item.type)) continue;
       const radius = (item.type === 'fruta' ? 0.85 : item.type === 'bambu' ? 0.65 : 0.55) * item.scale;
       const inside = Math.hypot(item.x - playerPos.x, item.z - playerPos.z) < radius
@@ -5479,7 +5594,14 @@ export class ResourceSystem {
 
     // Respawn lento, e só com o jogador longe do ponto (nada surge na
     // frente dele). Porções de fonte renascem uma a uma pelos seus
-    // horários individuais.
+    // horários individuais. Conferência a 4×/s (v25): respawn é de
+    // minutos, varrer as fontes a cada quadro não muda nada.
+    this.respawnCheckT -= dt;
+    if (this.respawnCheckT > 0) {
+      if (changed) this.save();
+      return;
+    }
+    this.respawnCheckT = 0.25;
     for (const item of this.items) {
       const far = Math.hypot(item.x - playerPos.x, item.z - playerPos.z) >= RESPAWN_MIN_PLAYER_DIST;
       if (!far) continue;

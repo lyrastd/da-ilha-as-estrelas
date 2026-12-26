@@ -265,94 +265,388 @@ function buildCarcassOverlays(
 ): { meat: THREE.Group; skeleton: THREE.Group } {
   const d = CARCASS_DIMS[species];
   const bird = species === 'gaivota' || species === 'garca';
-  // Carne exposta: corpo vermelho escuro com manchas claras de
-  // gordura e cabeça menor na mesma carne.
+  // Carne exposta POR ESPÉCIE (v25, pedido do Thiago): o corpo
+  // sem couro/depenado continua sendo aquele bicho — peito com
+  // quilha na ave, presunto/ombro no porco, pescoço em S na
+  // garça, cauda longa no lagarto, filé e cabeça no peixe,
+  // chifres e barba na cabra, nadadeiras na tartaruga.
+  const meatDark = 0x8e2f26;
+  const meatMid = 0xa83c2c;
+  const meatLight = 0xc96a52;
+  const fat = 0xd8a08a;
+  const meatSpecs: PartSpec[] = [];
+  const legMeat = (
+    x: number, y: number, z: number, len: number, r: number,
+    color = meatMid, tiltZ = 0,
+  ) => {
+    meatSpecs.push(
+      [sph(r * 1.7), color, x, y, z, 0, 0, tiltZ, 0.82, 1.25, 0.95],
+      [cyl(r * 0.72, r * 0.5, len), meatLight, x, y - len * 0.62, z,
+        0, 0, tiltZ * 0.6],
+    );
+  };
+  switch (species) {
+    case 'caranguejo': {
+      // Carapaça aberta: carne clara no centro, pinças e patas.
+      meatSpecs.push(
+        [sph(0.34), 0xe8c9a8, 0, 0.2, 0, 0, 0, 0, 1.25, 0.42, 0.9],
+        [sph(0.26), 0xf2ddba, 0, 0.27, 0.03, 0, 0, 0, 1.15, 0.4, 0.82],
+        [box(0.42, 0.045, 0.3), 0xc9502f, 0, 0.35, -0.02, 0.1],
+      );
+      for (const side of [-1, 1]) {
+        meatSpecs.push(
+          [sph(0.17), 0xf2a06e, side * 0.42, 0.16, 0.34, 0, side * -0.3, 0, 0.82, 0.9, 1.3],
+          [cone(0.08, 0.3), 0xf7b98a, side * 0.46, 0.18, 0.58, 1.35, 0, side * 0.2, 0.72, 1, 1],
+        );
+        for (let i = 0; i < 3; i++) {
+          meatSpecs.push([
+            cyl(0.028, 0.014, 0.52), 0xe87a4e,
+            side * 0.52, 0.1, 0.14 - i * 0.17, 0.1, 0, side * 1.15,
+          ]);
+        }
+      }
+      break;
+    }
+    case 'gaivota': {
+      // Depenada: peito rosado com quilha, pescoço, bico, cotos
+      // de asa e pernas amarelas finas.
+      meatSpecs.push(
+        [sph(0.26), 0xc96a5e, 0, 0.36, 0.02, -0.18, 0, 0, 0.78, 0.82, 1.5],
+        [box(0.045, 0.24, 0.52), fat, 0, 0.28, 0.08, -0.25],
+        [sph(0.19), meatLight, -0.13, 0.44, -0.14, 0, 0, 0.25, 0.72, 0.62, 1.15],
+        [sph(0.19), meatLight, 0.13, 0.44, -0.14, 0, 0, -0.25, 0.72, 0.62, 1.15],
+        [cyl(0.055, 0.075, 0.3), 0xc96a5e, 0, 0.56, 0.34, 0.65],
+        [sph(0.13), 0xd88a72, 0, 0.62, 0.46, 0, 0, 0, 0.82, 0.88, 1.05],
+        [cone(0.042, 0.34), 0xe8a33d, 0, 0.58, 0.72, Math.PI / 2 + 0.12, 0, 0, 0.72, 1, 1],
+        [box(0.2, 0.03, 0.3), 0xb85a4c, 0, 0.42, -0.52, -0.25],
+      );
+      for (const side of [-1, 1]) {
+        meatSpecs.push(
+          [cyl(0.035, 0.022, 0.52), meatLight, side * 0.34, 0.48, -0.08, 0.2, 0, side * 1.15],
+          [cyl(0.016, 0.016, 0.3), 0xe8a33d, side * 0.09, 0.16, 0.03],
+          [box(0.13, 0.025, 0.2), 0xe8a33d, side * 0.09, 0.02, 0.08],
+        );
+      }
+      break;
+    }
+    case 'tartaruga': {
+      // Sem o couro/casco por cima: massa oval sob a borda,
+      // pescoço/cabeça e nadadeiras de carne.
+      meatSpecs.push(
+        [sph(0.5), meatDark, 0, 0.3, 0, 0, 0, 0, 0.96, 0.58, 1.18],
+        [sph(0.42), meatMid, 0, 0.4, 0.05, 0, 0, 0, 0.9, 0.52, 1.08],
+        [cyl(0.52, 0.56, 0.1), fat, 0, 0.18, 0, 0, 0, 0, 1, 1, 1.18],
+        [cyl(0.07, 0.09, 0.3), meatLight, 0, 0.3, 0.62, Math.PI / 2.4],
+        [sph(0.14), meatLight, 0, 0.36, 0.82, 0, 0, 0, 0.88, 0.82, 1.05],
+        [cone(0.06, 0.2), meatDark, 0, 0.22, -0.68, -1.2],
+      );
+      for (const side of [-1, 1]) {
+        for (const front of [true, false]) {
+          meatSpecs.push([
+            sph(0.2), meatLight, side * 0.56, 0.16, front ? 0.38 : -0.44,
+            0, side * (front ? 0.45 : -0.45), side * -0.12, 1.3, 0.3, 0.82,
+          ]);
+        }
+      }
+      break;
+    }
+    case 'porco': {
+      // Esfolado: barril de carne, ombro e presunto marcados,
+      // cabeça com focinho/orelhas, pernas com casco e rabo.
+      meatSpecs.push(
+        [sph(0.54), meatDark, 0, 0.66, -0.04, 0, 0, 0, 0.94, 0.92, 1.34],
+        [sph(0.45), meatMid, 0, 0.84, 0.2, 0, 0, 0, 0.94, 0.8, 1.05],
+        [sph(0.43), meatMid, 0, 0.72, -0.5, 0, 0, 0, 0.92, 0.86, 0.95],
+        [sph(0.3), fat, -0.34, 0.78, -0.42, 0, 0, 0.3, 0.55, 0.72, 1],
+        [sph(0.3), fat, 0.34, 0.78, -0.42, 0, 0, -0.3, 0.55, 0.72, 1],
+        [box(0.08, 0.1, 0.9), fat, 0, 1.08, -0.05, -0.06],
+        [sph(0.34), meatMid, 0, 0.72, 0.7, 0.12, 0, 0, 0.9, 0.92, 1.05],
+        [cone(0.24, 0.42), meatLight, 0, 0.64, 1.0, Math.PI / 2 + 0.18, 0, 0, 0.88, 1, 1],
+        [cyl(0.13, 0.16, 0.16), 0xc49a8a, 0, 0.58, 1.2, Math.PI / 2 + 0.18],
+        [cone(0.12, 0.3), meatLight, -0.22, 1.04, 0.6, -0.25, 0, 0.42, 0.72, 1, 1],
+        [cone(0.12, 0.3), meatLight, 0.22, 1.04, 0.6, -0.25, 0, -0.42, 0.72, 1, 1],
+        [cone(0.035, 0.24), 0xf2e4c8, -0.17, 0.56, 1.12, 0.55, 0, 0.55],
+        [cone(0.035, 0.24), 0xf2e4c8, 0.17, 0.56, 1.12, 0.55, 0, -0.55],
+        [cyl(0.026, 0.016, 0.36), meatLight, 0, 0.78, -0.92, 0.8],
+      );
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          legMeat(side * 0.3, 0.5, front ? 0.42 : -0.52, 0.34, 0.15);
+          meatSpecs.push([
+            box(0.14, 0.09, 0.2), 0x3e2a1c,
+            side * 0.3, 0.05, (front ? 0.42 : -0.52) + 0.05,
+          ]);
+        }
+      }
+      break;
+    }
+    case 'peixe': {
+      // Filé exposto: corpo afunilado, faixa de gordura, cabeça
+      // com guelra e cauda bifurcada de carne.
+      meatSpecs.push(
+        [sph(0.3), 0xc95a4a, 0, 0, 0, 0, 0, 0, 0.48, 0.8, 1.65],
+        [sph(0.24), 0xe8a08a, 0, -0.08, 0.1, 0, 0, 0, 0.44, 0.64, 1.35],
+        [box(0.025, 0.06, 0.7), fat, -0.14, 0.02, -0.02],
+        [box(0.025, 0.06, 0.7), fat, 0.14, 0.02, -0.02],
+        [box(0.02, 0.3, 0.05), meatDark, -0.15, 0, 0.3, 0, 0, 0.25],
+        [box(0.02, 0.3, 0.05), meatDark, 0.15, 0, 0.3, 0, 0, -0.25],
+        [sph(0.042), 0x17384a, -0.12, 0.08, 0.38],
+        [sph(0.042), 0x17384a, 0.12, 0.08, 0.38],
+        [cone(0.09, 0.18), meatLight, 0, -0.03, 0.52, Math.PI / 2, 0, 0, 0.72, 0.72, 1],
+        [cone(0.18, 0.4), 0xc95a4a, 0, 0.14, -0.72, -Math.PI / 2 - 0.38, 0, 0, 0.16, 1, 1],
+        [cone(0.18, 0.4), 0xc95a4a, 0, -0.14, -0.72, -Math.PI / 2 + 0.38, 0, 0, 0.16, 1, 1],
+      );
+      for (const side of [-1, 1]) {
+        meatSpecs.push([
+          cone(0.11, 0.28), meatLight, side * 0.22, -0.1, 0.12,
+          0.25, 0, side * 1.15, 0.22, 1, 1,
+        ]);
+      }
+      break;
+    }
+    case 'lagarto': {
+      // Corpo comprido e baixo, crista, cabeça triangular,
+      // patas abertas e cauda longa afunilando.
+      meatSpecs.push(
+        [sph(0.3), meatDark, 0, 0.18, 0, 0, 0, 0, 0.72, 0.48, 1.68],
+        [sph(0.24), meatMid, 0, 0.25, 0.16, 0, 0, 0, 0.66, 0.42, 1.28],
+        [box(0.045, 0.08, 0.74), fat, 0, 0.35, -0.05, -0.08],
+        [cone(0.17, 0.44), meatLight, 0, 0.2, 0.62, Math.PI / 2 + 0.08, 0, 0, 0.82, 0.62, 1],
+        [box(0.16, 0.035, 0.3), meatDark, 0, 0.13, 0.66],
+        [cone(0.13, 0.92), meatMid, 0, 0.18, -0.9, -Math.PI / 2 - 0.06, 0, 0, 0.72, 0.55, 1],
+        [box(0.04, 0.06, 0.62), fat, 0, 0.27, -0.88, -0.06],
+      );
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          meatSpecs.push(
+            [cyl(0.045, 0.03, 0.36), meatLight, side * 0.32, 0.14,
+              front ? 0.32 : -0.34, 0, 0, side * 1.05],
+            [box(0.17, 0.035, 0.2), meatDark, side * 0.52, 0.03,
+              front ? 0.42 : -0.44],
+          );
+        }
+      }
+      break;
+    }
+    case 'cabra': {
+      // Esfolada mas cabra: tronco enxuto, pescoço erguido,
+      // cabeça com chifres/barba/orelhas e pernas finas.
+      meatSpecs.push(
+        [sph(0.48), meatDark, 0, 0.78, -0.03, 0, 0, 0, 0.86, 0.9, 1.34],
+        [sph(0.38), meatMid, 0, 0.92, 0.22, 0, 0, 0, 0.84, 0.78, 1],
+        [sph(0.3), fat, -0.26, 0.84, -0.36, 0, 0, 0.2, 0.6, 0.7, 1],
+        [sph(0.24), fat, 0.28, 0.74, 0.08, 0, 0, -0.15, 0.55, 0.68, 1],
+        [cyl(0.13, 0.17, 0.52), meatMid, 0, 1.02, 0.5, 0.55],
+        [sph(0.27), meatLight, 0, 1.24, 0.66, 0.18, 0, 0, 0.78, 0.92, 1.05],
+        [cone(0.17, 0.4), meatLight, 0, 1.12, 0.94, Math.PI / 2 + 0.28, 0, 0, 0.72, 0.82, 1],
+        [cone(0.055, 0.26), 0x8a6a4c, 0, 0.86, 0.98, 0.25],
+        [cone(0.055, 0.5), 0x8a7a68, -0.16, 1.58, 0.48, -0.95, 0, 0.38],
+        [cone(0.055, 0.5), 0x8a7a68, 0.16, 1.58, 0.48, -0.95, 0, -0.38],
+        [cone(0.09, 0.3), meatLight, -0.3, 1.32, 0.58, -0.2, 0, 1.05, 0.55, 1, 1],
+        [cone(0.09, 0.3), meatLight, 0.3, 1.32, 0.58, -0.2, 0, -1.05, 0.55, 1, 1],
+        [cone(0.07, 0.34), meatLight, 0, 1.1, -0.74, -0.7],
+      );
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          legMeat(side * 0.25, 0.62, front ? 0.38 : -0.44, 0.48, 0.11);
+          meatSpecs.push([
+            box(0.11, 0.08, 0.17), 0x5d4a38,
+            side * 0.25, 0.04, (front ? 0.38 : -0.44) + 0.04,
+          ]);
+        }
+      }
+      break;
+    }
+    case 'garca': {
+      // Depenada: peito com quilha, pescoço em S de carne,
+      // bico-lança, cotos de asa e pernas longas.
+      meatSpecs.push(
+        [sph(0.3), 0xc96a5e, 0, 0.78, -0.02, -0.12, 0, 0, 0.76, 0.82, 1.5],
+        [box(0.045, 0.3, 0.58), fat, 0, 0.66, 0.04, -0.2],
+        [sph(0.22), meatLight, -0.14, 0.9, -0.16, 0, 0, 0.22, 0.68, 0.58, 1.2],
+        [sph(0.22), meatLight, 0.14, 0.9, -0.16, 0, 0, -0.22, 0.68, 0.58, 1.2],
+        [cyl(0.055, 0.07, 0.52), 0xc96a5e, 0, 1.02, 0.22, 0.48],
+        [cyl(0.05, 0.058, 0.46), meatLight, 0, 1.34, 0.34, -0.42],
+        [sph(0.13), 0xd88a72, 0, 1.54, 0.46, 0, 0, 0, 0.78, 0.82, 1.25],
+        [cone(0.045, 0.58), 0xe8b83d, 0, 1.51, 0.82, Math.PI / 2 + 0.06, 0, 0, 0.62, 1, 1],
+        [box(0.24, 0.035, 0.4), 0xb85a4c, 0, 0.86, -0.54, -0.2],
+      );
+      for (const side of [-1, 1]) {
+        meatSpecs.push(
+          [cyl(0.04, 0.024, 0.62), meatLight, side * 0.42, 0.94, -0.1, 0.2, 0, side * 1.18],
+          [cyl(0.022, 0.018, 0.72), 0x5d6a72, side * 0.11, 0.38, 0.02],
+          [box(0.2, 0.025, 0.26), 0x5d6a72, side * 0.11, 0.02, 0.08],
+        );
+      }
+      break;
+    }
+    default: {
+      meatSpecs.push(
+        [sph(0.5), meatDark, 0, d.cy, 0, 0, 0, 0, d.wid, d.hgt, d.len],
+        [sph(0.5), meatMid, 0, d.cy + d.hgt * 0.1, d.headZ, 0.15, 0, 0,
+          d.wid * 0.55, d.hgt * 0.55, d.len * 0.42],
+      );
+    }
+  }
   const meat = new THREE.Group();
-  meat.add(mergedMesh([
-    [sph(0.5), 0x8e2f26, 0, d.cy, 0, 0, 0, 0, d.wid, d.hgt, d.len],
-    [sph(0.5), 0xa83c2c, 0, d.cy + d.hgt * 0.18, d.len * 0.12, 0, 0, 0,
-      d.wid * 0.82, d.hgt * 0.72, d.len * 0.8],
-    [sph(0.5), 0xd8a08a, -d.wid * 0.3, d.cy + d.hgt * 0.3, -d.len * 0.18,
-      0, 0, 0.3, d.wid * 0.42, d.hgt * 0.3, d.len * 0.4],
-    [sph(0.5), 0xc98a72, d.wid * 0.28, d.cy + d.hgt * 0.26, d.len * 0.2,
-      0, 0, -0.25, d.wid * 0.38, d.hgt * 0.28, d.len * 0.36],
-    [sph(0.5), 0x9c362a, 0, d.cy + d.hgt * 0.08, d.headZ, 0.15, 0, 0,
-      d.wid * 0.55, d.hgt * 0.55, d.len * 0.42],
-  ], mat));
+  meat.add(mergedMesh(meatSpecs, mat));
   meat.visible = false;
 
-  // Esqueleto: coluna, crânio com focinho/bico, costelas em
-  // pares e ossos das pernas/asas — silhueta da espécie em osso.
+  // Esqueleto por espécie: coluna/costelas/crânio de base mais
+  // a assinatura óssea de cada bicho (casco da tartaruga,
+  // chifres da cabra, presas do porco, quilha da ave, espinha
+  // e rabo do peixe/lagarto, pinças do caranguejo).
   const bone = 0xe8dcc0;
   const boneDark = 0xd3c096;
   const specs: PartSpec[] = [
-    // Coluna ao longo do corpo.
-    [cyl(0.05, 0.06, d.len), bone, 0, d.cy + d.hgt * 0.22, 0,
+    [cyl(0.045, 0.055, d.len), bone, 0, d.cy + d.hgt * 0.22, 0,
       Math.PI / 2, 0, 0],
-    // Crânio e focinho/bico.
     [sph(0.5), bone, 0, d.cy + d.hgt * 0.28, d.headZ, 0, 0, 0,
       d.wid * 0.5, d.hgt * 0.52, d.len * 0.4],
-    [cone(0.5, d.len * 0.42), boneDark, 0, d.cy + d.hgt * 0.18,
-      d.headZ + d.len * 0.3, Math.PI / 2 + 0.1, 0, 0,
-      d.wid * 0.34, 1, d.hgt * 0.4],
-    // Órbitas escuras.
     [sph(0.045), 0x4a3d2c, -d.wid * 0.2, d.cy + d.hgt * 0.38, d.headZ + d.len * 0.1],
     [sph(0.045), 0x4a3d2c, d.wid * 0.2, d.cy + d.hgt * 0.38, d.headZ + d.len * 0.1],
-    // Cauda em ossinhos decrescentes.
-    [cyl(0.03, 0.012, d.len * 0.55), boneDark, 0, d.cy + d.hgt * 0.16,
-      -d.len * 0.72, Math.PI / 2 + 0.25, 0, 0],
   ];
-  // Costelas: pares descendo da coluna ao redor do tronco.
-  const ribs = species === 'peixe' ? 6 : 5;
+  const ribs = species === 'peixe' ? 7 : species === 'lagarto' ? 6 : 5;
   for (let i = 0; i < ribs; i++) {
     const t = i / (ribs - 1);
     const z = d.len * (0.32 - t * 0.68);
     const reach = d.wid * (0.34 + Math.sin(t * Math.PI) * 0.2);
     for (const side of [-1, 1]) {
       specs.push([
-        cyl(0.026, 0.02, d.hgt * 0.72), i % 2 ? boneDark : bone,
+        cyl(0.024, 0.018, d.hgt * 0.72), i % 2 ? boneDark : bone,
         side * reach * 0.6, d.cy - d.hgt * 0.02, z,
         0.12, 0, side * 0.72,
       ]);
     }
   }
+  // Pelve/ombro: blocos ósseos onde as pernas prendem.
+  if (!bird && species !== 'peixe' && species !== 'caranguejo') {
+    specs.push(
+      [box(d.wid * 0.62, 0.09, 0.22), boneDark, 0, d.cy + d.hgt * 0.18, d.len * 0.34],
+      [box(d.wid * 0.66, 0.1, 0.24), bone, 0, d.cy + d.hgt * 0.2, -d.len * 0.36],
+    );
+  }
   if (bird) {
-    // Ossos das asas abertos e pernas finas com pés.
+    // Quilha do peito, bico, ossos das asas e pernas.
+    specs.push(
+      [box(0.035, d.hgt * 0.52, d.len * 0.55), bone, 0, d.cy - d.hgt * 0.08, d.len * 0.05, -0.18],
+      [cone(0.5, d.len * (species === 'garca' ? 0.62 : 0.4)), boneDark,
+        0, d.cy + d.hgt * 0.2, d.headZ + d.len * 0.32,
+        Math.PI / 2 + 0.08, 0, 0, d.wid * 0.3, 1, d.hgt * 0.36],
+    );
+    if (species === 'garca') {
+      // Vértebras do pescoço em S.
+      specs.push(
+        [cyl(0.03, 0.04, 0.52), bone, 0, 1.02, 0.22, 0.48],
+        [cyl(0.028, 0.034, 0.46), boneDark, 0, 1.34, 0.34, -0.42],
+      );
+    }
     for (const side of [-1, 1]) {
       specs.push(
-        [cyl(0.028, 0.02, d.len * 0.7), bone, side * d.wid * 0.68,
+        [cyl(0.028, 0.02, d.len * 0.72), bone, side * d.wid * 0.7,
           d.cy + d.hgt * 0.3, -d.len * 0.05, 0.15, 0, side * 1.25],
-        [cyl(0.02, 0.015, d.len * 0.48), boneDark, side * d.wid * 1.12,
-          d.cy + d.hgt * 0.05, -d.len * 0.22, 0.5, 0, side * 1.5],
+        [cyl(0.02, 0.014, d.len * 0.5), boneDark, side * d.wid * 1.16,
+          d.cy + d.hgt * 0.04, -d.len * 0.24, 0.5, 0, side * 1.5],
         [cyl(0.016, 0.013, d.cy + 0.05), boneDark, side * d.wid * 0.22,
           (d.cy + 0.05) / 2, d.len * 0.05, 0.08, 0, side * 0.08],
         [box(0.16, 0.025, 0.24), boneDark, side * d.wid * 0.22, 0.02, d.len * 0.12],
       );
     }
-  } else if (species !== 'peixe' && species !== 'caranguejo') {
-    // Ossos das quatro pernas com junta no meio.
+  } else if (species === 'tartaruga') {
+    // Casco ósseo fica: cúpula de placas + borda + nadadeiras.
+    specs.push(
+      [sph(0.54), boneDark, 0, 0.3, 0, 0, 0, 0, 1, 0.55, 1.2],
+      [cyl(0.52, 0.57, 0.1), bone, 0, 0.16, 0, 0, 0, 0, 1, 1, 1.18],
+      [sph(0.2), bone, 0, 0.56, 0.18, 0, 0, 0, 1, 0.36, 1],
+      [sph(0.18), bone, 0, 0.54, -0.26, 0, 0, 0, 1, 0.36, 1],
+      [cyl(0.045, 0.06, 0.3), bone, 0, 0.32, 0.66, Math.PI / 2.4],
+    );
+    for (const side of [-1, 1]) {
+      for (const front of [true, false]) {
+        specs.push([
+          sph(0.19), bone, side * 0.58, 0.14, front ? 0.38 : -0.44,
+          0, side * (front ? 0.45 : -0.45), 0, 1.3, 0.24, 0.82,
+        ]);
+      }
+    }
+  } else if (species === 'caranguejo') {
+    // Carapaça vazia com placas, pinças e patas articuladas.
+    specs.push(
+      [sph(0.34), 0xd88a62, 0, 0.22, 0, 0, 0, 0, 1.3, 0.42, 0.94],
+      [box(0.36, 0.04, 0.3), 0xe8a878, 0, 0.34, 0.02, 0.08],
+    );
+    for (const side of [-1, 1]) {
+      specs.push(
+        [sph(0.16), 0xe8a878, side * 0.44, 0.16, 0.36, 0, side * -0.3, 0, 0.82, 0.9, 1.3],
+        [cone(0.075, 0.3), bone, side * 0.48, 0.18, 0.62, 1.35, 0, side * 0.2, 0.72, 1, 1],
+      );
+      for (let i = 0; i < 3; i++) {
+        specs.push([
+          cyl(0.026, 0.012, 0.56), boneDark,
+          side * 0.56, 0.1, 0.14 - i * 0.17, 0.1, 0, side * 1.18,
+        ]);
+      }
+    }
+  } else if (species !== 'peixe') {
+    // Quatro pernas com junta; focinho/presas/chifres/cauda.
     for (const front of [true, false]) {
       for (const side of [-1, 1]) {
         const x = side * d.wid * 0.42;
         const z = (front ? 1 : -1) * d.len * 0.34;
         specs.push(
-          [cyl(0.032, 0.026, d.cy * 0.62), bone, x, d.cy * 0.72, z,
+          [cyl(0.034, 0.027, d.cy * 0.62), bone, x, d.cy * 0.72, z,
             front ? 0.1 : -0.1, 0, side * 0.12],
-          [sph(0.045), boneDark, x + side * 0.03, d.cy * 0.42, z],
-          [cyl(0.024, 0.018, d.cy * 0.5), boneDark, x + side * 0.04,
+          [sph(0.048), boneDark, x + side * 0.03, d.cy * 0.42, z],
+          [cyl(0.025, 0.018, d.cy * 0.5), boneDark, x + side * 0.04,
             d.cy * 0.2, z + (front ? 0.03 : -0.03), front ? -0.08 : 0.08, 0, side * 0.06],
           [box(0.1, 0.04, 0.18), boneDark, x + side * 0.05, 0.025, z + 0.05],
         );
       }
     }
+    if (species === 'porco') {
+      specs.push(
+        [cone(0.2, 0.44), bone, 0, 0.62, 1.02, Math.PI / 2 + 0.18, 0, 0, 0.88, 1, 1],
+        [cone(0.035, 0.26), bone, -0.18, 0.54, 1.14, 0.55, 0, 0.55],
+        [cone(0.035, 0.26), bone, 0.18, 0.54, 1.14, 0.55, 0, -0.55],
+        [cyl(0.02, 0.01, 0.38), boneDark, 0, 0.8, -0.94, 0.8],
+      );
+    } else if (species === 'cabra') {
+      specs.push(
+        [cone(0.15, 0.42), bone, 0, 1.12, 0.96, Math.PI / 2 + 0.28, 0, 0, 0.72, 0.82, 1],
+        [cone(0.055, 0.52), boneDark, -0.16, 1.6, 0.46, -0.95, 0, 0.38],
+        [cone(0.055, 0.52), boneDark, 0.16, 1.6, 0.46, -0.95, 0, -0.38],
+        [cyl(0.09, 0.13, 0.5), bone, 0, 1.04, 0.52, 0.55],
+      );
+    } else if (species === 'lagarto') {
+      // Mandíbula e cauda de vértebras decrescentes.
+      specs.push(
+        [box(0.18, 0.035, 0.42), bone, 0, 0.13, 0.68],
+        [cone(0.15, 0.44), bone, 0, 0.22, 0.64, Math.PI / 2 + 0.08, 0, 0, 0.82, 0.6, 1],
+      );
+      for (let i = 0; i < 6; i++) {
+        specs.push([
+          sph(0.055 - i * 0.006), i % 2 ? boneDark : bone,
+          0, 0.18 - i * 0.012, -0.52 - i * 0.15,
+        ]);
+      }
+    }
   }
   if (species === 'peixe') {
-    // Nadadeira caudal em leque de ossinhos.
-    for (const tilt of [-0.5, 0, 0.5]) {
+    // Espinha com costelas finas, crânio e leque da cauda.
+    specs.push(
+      [cone(0.14, 0.34), bone, 0, 0, 0.52, Math.PI / 2, 0, 0, 0.72, 0.8, 1],
+    );
+    for (const tilt of [-0.55, -0.25, 0, 0.25, 0.55]) {
       specs.push([
-        cyl(0.012, 0.008, d.len * 0.42), boneDark, 0,
-        Math.sin(tilt) * d.hgt * 0.5, -d.len * 0.78,
+        cyl(0.012, 0.007, d.len * 0.46), boneDark, 0,
+        Math.sin(tilt) * d.hgt * 0.62, -d.len * 0.8,
         Math.PI / 2 + tilt, 0, 0,
+      ]);
+    }
+    for (const side of [-1, 1]) {
+      specs.push([
+        cyl(0.014, 0.009, 0.3), boneDark, side * 0.2, -0.08, 0.12,
+        0.25, 0, side * 1.15,
       ]);
     }
   }
@@ -394,6 +688,12 @@ function buildAnimalModel(
         [sph(0.052), 0x241209, 0.13, 0.52, 0.3],
         [sph(0.018), 0xfff2dd, -0.15, 0.56, 0.34],
         [sph(0.018), 0xfff2dd, 0.11, 0.56, 0.34],
+        [box(0.5, 0.025, 0.045), 0xa63e24, 0, 0.335, 0.14, 0.1],
+        [box(0.56, 0.025, 0.045), 0xa63e24, 0, 0.325, -0.04, 0.05],
+        [box(0.46, 0.025, 0.04), 0xa63e24, 0, 0.3, -0.2, 0],
+        [cyl(0.008, 0.012, 0.3), 0x8a341f, -0.16, 0.3, 0.36, 1.15, 0, 0.5],
+        [cyl(0.008, 0.012, 0.3), 0x8a341f, 0.16, 0.3, 0.36, 1.15, 0, -0.5],
+        [box(0.16, 0.035, 0.05), 0x7a2c18, 0, 0.16, 0.34],
       ], mat));
       // Pinças separadas: palma + dedo fixo + dedo móvel curvado.
       for (const side of [-1, 1]) {
@@ -426,6 +726,9 @@ function buildAnimalModel(
         [sph(0.23), 0x8fa8b8, 0, 0.45, -0.1, -0.12, 0, 0, 0.78, 0.55, 1.4],
         [box(0.3, 0.035, 0.34), 0x74909f, 0, 0.42, -0.48, -0.18],
         [box(0.2, 0.03, 0.18), 0xdfe8ec, 0, 0.4, -0.58, -0.3],
+        [cyl(0.09, 0.12, 0.3), 0xf2f6f8, 0, 0.44, 0.3, 0.55],
+        [cone(0.09, 0.3), 0xdfe8ec, -0.07, 0.4, -0.62, -1.35, 0, 0.18, 0.7, 0.35, 1],
+        [cone(0.09, 0.3), 0xdfe8ec, 0.07, 0.4, -0.62, -1.35, 0, -0.18, 0.7, 0.35, 1],
       ], mat));
       const head = mergedMesh([
         [sph(0.15), 0xf7fafc, 0, 0.06, 0.05, 0, 0, 0, 0.9, 0.95, 1.05],
@@ -451,6 +754,8 @@ function buildAnimalModel(
         const inner = mergedMesh([
           [box(0.62, 0.035, 0.36), 0xa9bfcc, side * 0.31, 0, -0.03, 0, side * -0.08, 0],
           [box(0.5, 0.03, 0.24), 0x8fa8b8, side * 0.34, -0.012, -0.14, 0, side * -0.18, 0],
+          [box(0.56, 0.04, 0.07), 0xf2f6f8, side * 0.32, 0.012, -0.16, 0, side * -0.1, 0],
+          [box(0.5, 0.038, 0.06), 0x5d7684, side * 0.34, 0.014, 0.08, 0, side * -0.06, 0],
         ], mat);
         wingGroup.add(inner);
         const tip = mergedMesh([
@@ -475,6 +780,13 @@ function buildAnimalModel(
         [sph(0.16), 0x86b464, -0.27, 0.5, 0.02, 0, 0, 0.25, 1, 0.42, 1],
         [sph(0.16), 0x86b464, 0.27, 0.5, 0.02, 0, 0, -0.25, 1, 0.42, 1],
         [cone(0.07, 0.2), 0x6a9a52, 0, 0.2, -0.68, -1.2],
+        [box(0.2, 0.07, 0.12), 0x6a9a52, -0.42, 0.24, 0.42, 0, 0.65, 0.2],
+        [box(0.2, 0.07, 0.12), 0x6a9a52, 0.42, 0.24, 0.42, 0, -0.65, -0.2],
+        [box(0.12, 0.07, 0.22), 0x7fae5e, -0.54, 0.22, 0, 0, 0, 0.25],
+        [box(0.12, 0.07, 0.22), 0x7fae5e, 0.54, 0.22, 0, 0, 0, -0.25],
+        [box(0.2, 0.07, 0.12), 0x6a9a52, -0.42, 0.24, -0.44, 0, -0.65, 0.2],
+        [box(0.2, 0.07, 0.12), 0x6a9a52, 0.42, 0.24, -0.44, 0, 0.65, -0.2],
+        [box(0.24, 0.05, 0.1), 0x8a9a5e, 0, 0.3, 0.58, 0.25],
       ], mat));
       const head = mergedMesh([
         [cyl(0.075, 0.095, 0.28), 0x7fae5e, 0, 0, 0.08, Math.PI / 2.4],
@@ -511,6 +823,11 @@ function buildAnimalModel(
         [cone(0.09, 0.34), 0x4c3423, 0, 1.18, 0.08, -0.55, 0, 0, 0.45, 1, 1],
         [cone(0.08, 0.3), 0x543a28, 0, 1.14, -0.2, -0.65, 0, 0, 0.45, 1, 1],
         [cone(0.07, 0.24), 0x543a28, 0, 1.06, -0.46, -0.75, 0, 0, 0.45, 1, 1],
+        [sph(0.42), 0x9a7a62, 0, 0.42, -0.05, 0, 0, 0, 0.88, 0.62, 1.2],
+        [sph(0.26), 0x86644c, -0.36, 0.78, 0.3, 0, 0, 0.25, 0.55, 0.85, 1],
+        [sph(0.26), 0x86644c, 0.36, 0.78, 0.3, 0, 0, -0.25, 0.55, 0.85, 1],
+        [sph(0.3), 0x5d4030, -0.3, 0.92, -0.42, 0, 0, 0.2, 0.6, 0.7, 1],
+        [sph(0.3), 0x5d4030, 0.3, 0.92, -0.42, 0, 0, -0.2, 0.6, 0.7, 1],
       ], mat));
       const head = mergedMesh([
         [sph(0.34), 0x86644c, 0, 0, 0.08, 0.12, 0, 0, 0.9, 0.92, 1.05],
@@ -526,6 +843,10 @@ function buildAnimalModel(
         [cone(0.035, 0.24), 0xf2e4c8, 0.17, -0.16, 0.5, 0.55, 0, -0.55],
         [sph(0.042), 0x2e2018, -0.21, 0.12, 0.3],
         [sph(0.042), 0x2e2018, 0.21, 0.12, 0.3],
+        [sph(0.13), 0x9a7a62, -0.24, -0.08, 0.22, 0, 0, 0.2, 0.7, 0.85, 1],
+        [sph(0.13), 0x9a7a62, 0.24, -0.08, 0.22, 0, 0, -0.2, 0.7, 0.85, 1],
+        [box(0.2, 0.045, 0.08), 0x4c3423, -0.18, 0.2, 0.3, 0, 0, 0.25],
+        [box(0.2, 0.045, 0.08), 0x4c3423, 0.18, 0.2, 0.3, 0, 0, -0.25],
       ], mat);
       add('head', head, 0, 0.72, 0.62);
       const tail = noShadow(mergedMesh([
@@ -563,6 +884,15 @@ function buildAnimalModel(
         [sph(0.042), 0x17384a, -0.12, 0.08, 0.36],
         [sph(0.042), 0x17384a, 0.12, 0.08, 0.36],
         [cone(0.09, 0.18), 0x2786ab, 0, -0.03, 0.5, Math.PI / 2, 0, 0, 0.72, 0.72, 1],
+        [box(0.02, 0.34, 0.055), 0x1f6e8c, -0.15, 0, 0.28, 0, 0, 0.28],
+        [box(0.02, 0.34, 0.055), 0x1f6e8c, 0.15, 0, 0.28, 0, 0, -0.28],
+        [sph(0.045), 0x8fc6de, -0.145, 0.12, 0.02, 0, 0, 0, 0.35, 1, 1],
+        [sph(0.045), 0x8fc6de, 0.145, 0.12, 0.02, 0, 0, 0, 0.35, 1, 1],
+        [sph(0.04), 0xe8a33d, -0.14, -0.1, -0.2, 0, 0, 0, 0.35, 1, 1],
+        [sph(0.04), 0xe8a33d, 0.14, -0.1, -0.2, 0, 0, 0, 0.35, 1, 1],
+        [box(0.03, 0.05, 0.16), 0x1f6e8c, 0, 0.26, 0.16, -0.3],
+        [box(0.03, 0.05, 0.16), 0x1f6e8c, 0, 0.27, -0.02, -0.3],
+        [box(0.03, 0.05, 0.16), 0x1f6e8c, 0, 0.25, -0.2, -0.3],
       ], mat));
       for (const side of [-1, 1]) {
         const fin = noShadow(mergedMesh([
@@ -588,12 +918,21 @@ function buildAnimalModel(
         [sph(0.07), 0x4c6e2e, -0.13, 0.3, 0.22, 0, 0, 0, 1, 0.45, 1],
         [sph(0.06), 0x4c6e2e, 0.14, 0.29, -0.08, 0, 0, 0, 1, 0.45, 1],
         [sph(0.055), 0xd8c95e, -0.1, 0.28, -0.34, 0, 0, 0, 1, 0.45, 1],
+        [cone(0.045, 0.16), 0xd8c95e, 0, 0.42, 0.3, -0.25, 0, 0, 0.4, 1, 1],
+        [cone(0.05, 0.19), 0xd8c95e, 0, 0.44, 0.1, -0.3, 0, 0, 0.4, 1, 1],
+        [cone(0.05, 0.19), 0xd8c95e, 0, 0.43, -0.12, -0.35, 0, 0, 0.4, 1, 1],
+        [cone(0.045, 0.16), 0xd8c95e, 0, 0.4, -0.34, -0.4, 0, 0, 0.4, 1, 1],
+        [sph(0.16), 0xd8c95e, 0, 0.08, 0.34, 0, 0, 0, 0.75, 0.55, 1],
       ], mat));
       const head = mergedMesh([
         [cone(0.17, 0.42), 0x7fa34a, 0, 0, 0.14, Math.PI / 2 + 0.08, 0, 0, 0.82, 0.62, 1],
         [sph(0.045), 0x2e3d1a, -0.11, 0.07, 0.13],
         [sph(0.045), 0x2e3d1a, 0.11, 0.07, 0.13],
         [box(0.035, 0.018, 0.2), 0xc94f68, 0, -0.035, 0.4],
+        [box(0.035, 0.018, 0.2), 0xc94f68, 0, -0.035, 0.4],
+        [cone(0.035, 0.12), 0xc94f68, -0.035, -0.04, 0.55, Math.PI / 2, 0.35, 0, 0.5, 0.5, 1],
+        [cone(0.035, 0.12), 0xc94f68, 0.035, -0.04, 0.55, Math.PI / 2, -0.35, 0, 0.5, 0.5, 1],
+        [box(0.2, 0.04, 0.3), 0x557534, 0, -0.07, 0.16],
       ], mat);
       add('head', head, 0, 0.2, 0.48);
       const tail = mergedMesh([
@@ -621,6 +960,9 @@ function buildAnimalModel(
         [sph(0.38), 0xe6dccb, 0, 0.9, 0.22, 0, 0, 0, 0.84, 0.78, 1],
         [sph(0.3), 0xb89a78, -0.24, 0.82, -0.34, 0, 0, 0.2, 0.7, 0.72, 1],
         [sph(0.24), 0x9a7a5c, 0.28, 0.72, 0.08, 0, 0, -0.15, 0.65, 0.7, 1],
+        [cyl(0.14, 0.18, 0.52), 0xd8cbb8, 0, 1.0, 0.48, 0.55],
+        [box(0.42, 0.07, 0.62), 0x9a7a5c, 0, 1.16, -0.08, -0.06],
+        [sph(0.3), 0xe6dccb, 0, 0.52, -0.05, 0, 0, 0, 0.85, 0.6, 1.15],
       ], mat));
       const head = mergedMesh([
         [sph(0.27), 0xe6dccb, 0, 0, 0.05, 0.18, 0, 0, 0.78, 0.92, 1.05],
@@ -634,6 +976,13 @@ function buildAnimalModel(
         [cone(0.09, 0.3), 0xcbb99e, 0.3, 0.08, -0.02, -0.2, 0, -1.05, 0.55, 1, 1],
         [sph(0.04), 0x33261a, -0.17, 0.1, 0.24],
         [sph(0.04), 0x33261a, 0.17, 0.1, 0.24],
+        [sph(0.04), 0x33261a, 0.17, 0.1, 0.24],
+        [cyl(0.062, 0.062, 0.045), 0x6e5c4a, -0.2, 0.42, -0.2, -0.95, 0, 0.38],
+        [cyl(0.062, 0.062, 0.045), 0x6e5c4a, 0.2, 0.42, -0.2, -0.95, 0, -0.38],
+        [cyl(0.05, 0.05, 0.04), 0x6e5c4a, -0.25, 0.52, -0.3, -0.95, 0, 0.38],
+        [cyl(0.05, 0.05, 0.04), 0x6e5c4a, 0.25, 0.52, -0.3, -0.95, 0, -0.38],
+        [box(0.07, 0.025, 0.12), 0x33261a, -0.17, 0.12, 0.27, 0, 0, 0.5],
+        [box(0.07, 0.025, 0.12), 0x33261a, 0.17, 0.12, 0.27, 0, 0, -0.5],
       ], mat);
       add('head', head, 0, 1.02, 0.58);
       const tail = noShadow(mergedMesh([
@@ -658,6 +1007,9 @@ function buildAnimalModel(
         [sph(0.3), 0xe8edf0, 0, 0.78, -0.02, -0.12, 0, 0, 0.78, 0.82, 1.5],
         [sph(0.26), 0xb9c8d2, 0, 0.9, -0.14, -0.1, 0, 0, 0.74, 0.58, 1.35],
         [box(0.26, 0.035, 0.42), 0x8fa8b8, 0, 0.86, -0.52, -0.2],
+        [sph(0.2), 0xd7e2e8, -0.2, 0.94, 0.08, 0, 0, 0.2, 0.65, 0.6, 1.15],
+        [sph(0.2), 0xd7e2e8, 0.2, 0.94, 0.08, 0, 0, -0.2, 0.65, 0.6, 1.15],
+        [box(0.2, 0.04, 0.3), 0x46545e, 0, 0.98, -0.3, -0.15],
       ], mat));
       const head = mergedMesh([
         // Pescoço em S, cabeça fina e bico-lança amarelo.
@@ -668,6 +1020,10 @@ function buildAnimalModel(
         [cone(0.035, 0.3), 0x33424e, 0, 0.76, -0.02, -1.15],
         [sph(0.03), 0x22303a, -0.085, 0.72, 0.24],
         [sph(0.03), 0x22303a, 0.085, 0.72, 0.24],
+        [sph(0.03), 0x22303a, 0.085, 0.72, 0.24],
+        [box(0.025, 0.035, 0.24), 0x33424e, -0.095, 0.73, 0.14, 0, 0.15, 0],
+        [box(0.025, 0.035, 0.24), 0x33424e, 0.095, 0.73, 0.14, 0, -0.15, 0],
+        [cone(0.03, 0.34), 0x46545e, 0, 0.82, -0.08, -1.3],
       ], mat);
       add('head', head, 0, 0.86, 0.3);
       for (const side of [-1, 1]) {
@@ -712,6 +1068,11 @@ function buildAnimalModel(
           [sph(0.22), 0x9a6ad8, side * 0.24, 0, -0.2, 0, side * 0.3, 0, 1, 0.08, 0.85],
           [sph(0.07), 0xf4e6f8, side * 0.4, 0.045, 0.18, 0, 0, 0, 1, 0.18, 1],
           [sph(0.055), 0xf4c46a, side * 0.32, 0.04, -0.24, 0, 0, 0, 1, 0.18, 1],
+          [sph(0.055), 0xf4c46a, side * 0.32, 0.04, -0.24, 0, 0, 0, 1, 0.18, 1],
+          [sph(0.3), 0x3d2c4a, side * 0.3, 0.008, 0.12, 0, side * -0.25, 0, 1.18, 0.055, 0.85],
+          [box(0.42, 0.018, 0.035), 0x3d2c4a, side * 0.28, 0.05, 0.14, 0, side * -0.2, 0],
+          [box(0.36, 0.018, 0.03), 0x3d2c4a, side * 0.26, 0.05, -0.02, 0, side * 0.35, 0],
+          [sph(0.05), 0xf4e6f8, side * 0.18, 0.045, -0.3, 0, 0, 0, 1, 0.18, 1],
         ], mat));
         add(side < 0 ? 'wingL' : 'wingR', wing, side * 0.035, 0.03, 0.02);
       }
@@ -766,7 +1127,9 @@ export class Wildlife {
   private rng = makeRng(CONFIG.seed ^ 0xb1c40);
   /** Colisores reais do mundo e arbustos, ligados pelos recursos. */
   private obstacleGrid = new Map<string, AnimalObstacle[]>();
+  private dynamicObstacleGrid = new Map<string, AnimalObstacle[]>();
   private brushGrid = new Map<string, AnimalBrushZone[]>();
+  private staticGridBuilt = false;
   private dynamicObstacles: (() => CircleCollider[]) | null = null;
   private staticObstacles: CircleCollider[] = [];
   private brushZones: AnimalBrushZone[] = [];
@@ -823,6 +1186,7 @@ export class Wildlife {
     this.brushZones = [...brushZones];
     this.dynamicObstacles = dynamicColliders ?? null;
     this.rootProvider = roots ?? null;
+    this.staticGridBuilt = false;
     this.refreshRoots();
     this.rebuildEnvironmentGrid();
     // Quem nasceu dentro de tronco/pedra sai para a borda já.
@@ -840,7 +1204,11 @@ export class Wildlife {
   }
 
   private refreshRoots(): void {
-    this.roots = this.rootProvider ? this.rootProvider() : [];
+    const provided = this.rootProvider ? this.rootProvider() : [];
+    // Mesmo array (cache de quem fornece, só o `live` muda no
+    // lugar): grade continua válida, não reinsere 1.548 raízes.
+    if (provided === this.roots && this.rootGrid.size > 0) return;
+    this.roots = provided;
     this.rootGrid.clear();
     const cell = 4;
     for (const root of this.roots) {
@@ -885,17 +1253,24 @@ export class Wildlife {
         }
       }
     };
-    this.obstacleGrid.clear();
-    for (const collider of this.staticObstacles) {
-      addToGrid(this.obstacleGrid, collider);
-    }
-    if (this.dynamicObstacles) {
-      for (const collider of this.dynamicObstacles()) {
+    // Estático + arbustos: grade uma vez (v25, ilha ×9). Só os
+    // dinâmicos (cabana/naufrágio/mesas/fogueiras) são refeitos
+    // a cada refresh — dezenas, não milhares.
+    if (!this.staticGridBuilt) {
+      this.obstacleGrid.clear();
+      for (const collider of this.staticObstacles) {
         addToGrid(this.obstacleGrid, collider);
       }
+      this.brushGrid.clear();
+      for (const zone of this.brushZones) addToGrid(this.brushGrid, zone);
+      this.staticGridBuilt = true;
     }
-    this.brushGrid.clear();
-    for (const zone of this.brushZones) addToGrid(this.brushGrid, zone);
+    this.dynamicObstacleGrid.clear();
+    if (this.dynamicObstacles) {
+      for (const collider of this.dynamicObstacles()) {
+        addToGrid(this.dynamicObstacleGrid, collider);
+      }
+    }
   }
 
   private nearbyObstacles(
@@ -910,7 +1285,10 @@ export class Wildlife {
     const maxZ = Math.floor((z + reach) / cell);
     for (let ix = minX; ix <= maxX; ix++) {
       for (let iz = minZ; iz <= maxZ; iz++) {
-        for (const obstacle of this.obstacleGrid.get(`${ix},${iz}`) ?? []) {
+        for (const obstacle of [
+          ...(this.obstacleGrid.get(`${ix},${iz}`) ?? []),
+          ...(this.dynamicObstacleGrid.get(`${ix},${iz}`) ?? []),
+        ]) {
           if (seen.has(obstacle)) continue;
           seen.add(obstacle);
           // Borboleta passa entre as folhas: copa não é sólida
@@ -1793,7 +2171,7 @@ export class Wildlife {
         return true;
       case 'lagarto':
         // Pedra quente e borda seca: costa rochosa ou interior.
-        return coast.inland > -3 && coast.inland < 62;
+        return coast.inland > -3 && coast.inland < 120;
       case 'cabra':
         return coast.inland > 9;
       case 'garca':
@@ -1838,7 +2216,7 @@ export class Wildlife {
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
       const radius = species === 'porco' || species === 'cabra' || species === 'borboleta'
-        ? rng() * 68 : species === 'lagarto' ? 24 + rng() * 72 : 42 + rng() * 64;
+        ? rng() * 204 : species === 'lagarto' ? 72 + rng() * 216 : 126 + rng() * 192;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;
@@ -3942,7 +4320,10 @@ export class Wildlife {
       else if (name === 'carcassSkeleton') part.visible = stage === 'esqueleto';
       else if (stage === 'esqueleto' || stage === 'esgotada') part.visible = false;
       else if (stage === 'sem_couro'
-        && (name.startsWith('wing') || name === 'tail')) part.visible = false;
+        && (name === 'body' || name.startsWith('wing') || name === 'head'
+          || name.startsWith('leg') || name.startsWith('claw')
+          || name.startsWith('fin')
+          || name === 'tail')) part.visible = false;
       else part.visible = true;
     }
     animal.material.color.setHex(stage === 'sem_couro' ? 0xd9a08e : 0xffffff);
@@ -4007,7 +4388,7 @@ export class Wildlife {
     };
   }
 
-  loadSave(data: Layer4Save | undefined, layoutMigrated = false): void {
+  loadSave(data: Layer4Save | undefined, layoutMigrated = false, positionScale = 1): void {
     // Save de antes da redistribuição (Camada 3 sem layer4, ou
     // Camada 4 v1/v2 sem populationVersion): a população viva
     // nunca foi salva, então redistribuir pelos habitats uma
@@ -4027,6 +4408,7 @@ export class Wildlife {
       // Bloco binário nativo: buracos e montes voltam como foram.
       const restored = EarthField.fromBase64(data.earth);
       if (restored) {
+        restored.scalePositions(positionScale);
         Object.assign(this.earth, restored);
       }
     } else {
@@ -4042,7 +4424,10 @@ export class Wildlife {
           : migrateCellsToStrokes(data.holes, 1.4, 0.5);
       }
       let migratedIndex = 0;
-      for (const stroke of incoming) {
+      for (const rawStroke of incoming) {
+        const stroke = positionScale === 1 ? rawStroke : {
+          ...rawStroke, x: rawStroke.x * positionScale, z: rawStroke.z * positionScale,
+        };
         if (layoutMigrated
           && !(terrainHeight(stroke.x, stroke.z) > 0.1
             && diggableSoil(
@@ -4085,7 +4470,12 @@ export class Wildlife {
       }
     }
     if (Array.isArray(data.carcasses)) {
-      for (const saved of data.carcasses) {
+      for (const rawSaved of data.carcasses) {
+        const saved = positionScale === 1 ? rawSaved : {
+          ...rawSaved,
+          x: rawSaved.x * positionScale,
+          z: rawSaved.z * positionScale,
+        };
         if (!saved || !SPECIES[saved.species] || !Array.isArray(saved.parts)
           || saved.parts.length === 0) continue;
         const migratedParts = migrateCarcassParts(

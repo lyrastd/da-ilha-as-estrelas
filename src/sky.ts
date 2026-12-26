@@ -83,10 +83,10 @@ const OCEAN_FRAG = /* glsl */ `
     float dist = length(vWorld.xz);
     vec3 shallow = vec3(0.2, 0.68, 0.72);
     vec3 deep = vec3(0.05, 0.32, 0.55);
-    vec3 col = mix(shallow, deep, smoothstep(70.0, 230.0, dist));
+    vec3 col = mix(shallow, deep, smoothstep(180.0, 620.0, dist));
     float sparkle = smoothstep(0.24, 0.38, vWave) * 0.22 * uShine;
     col += sparkle;
-    float foam = smoothstep(0.3, 0.38, vWave) * smoothstep(150.0, 95.0, dist) * 0.35 * uShine;
+    float foam = smoothstep(0.3, 0.38, vWave) * smoothstep(420.0, 260.0, dist) * 0.35 * uShine;
     col = mix(col, vec3(0.95, 0.99, 1.0), foam);
     col *= mix(0.12, 1.0, uDaylight);
     gl_FragColor = vec4(col, 0.88);
@@ -115,7 +115,7 @@ export function buildSky(): SkyRig {
     depthWrite: false,
     fog: false,
   });
-  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(620, 24, 14), skyMat);
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(1100, 24, 14), skyMat);
   skyDome.name = 'ceu';
   group.add(skyDome);
 
@@ -125,9 +125,9 @@ export function buildSky(): SkyRig {
   for (let i = 0; i < 700; i++) {
     const theta = starRng() * Math.PI * 2;
     const y = 0.06 + starRng() * 0.94;
-    const ring = Math.sqrt(1 - y * y) * 590;
+    const ring = Math.sqrt(1 - y * y) * 1050;
     starPositions[i * 3] = Math.cos(theta) * ring;
-    starPositions[i * 3 + 1] = y * 590;
+    starPositions[i * 3 + 1] = y * 1050;
     starPositions[i * 3 + 2] = Math.sin(theta) * ring;
   }
   const starGeo = new THREE.BufferGeometry();
@@ -150,7 +150,7 @@ export function buildSky(): SkyRig {
     side: THREE.DoubleSide,
     fog: false,
   });
-  const ocean = new THREE.Mesh(new THREE.CircleGeometry(600, 48), oceanMat);
+  const ocean = new THREE.Mesh(new THREE.CircleGeometry(950, 64), oceanMat);
   ocean.rotation.x = -Math.PI / 2;
   ocean.position.y = 0;
   ocean.name = 'oceano';
@@ -171,7 +171,7 @@ export function buildSky(): SkyRig {
   // os lóbulos se separam em dois subaglomerados (separação visual).
   //
   // Nascimento/reciclagem SOMENTE além da névoa: coordenada ao longo do
-  // vento de -FIELD_RADIUS (520 m, fogFar é 340) do lado de onde o vento
+  // vento de -FIELD_RADIUS (700 m, fogFar é 520) do lado de onde o vento
   // vem; atravessam o céu e só reciclam após sair pelo outro lado.
   const rng = makeRng(CONFIG.seed ^ 0xc10d);
   const cloudMat = new THREE.MeshStandardMaterial({
@@ -182,8 +182,8 @@ export function buildSky(): SkyRig {
     opacity: 0.9,
     depthWrite: false,
   });
-  const FIELD_RADIUS = CONFIG.render.fogFar + 180; // 520
-  const RECYCLE_ALONG = CONFIG.render.fogFar + 160; // 500
+  const FIELD_RADIUS = CONFIG.render.fogFar + 180; // 700
+  const RECYCLE_ALONG = CONFIG.render.fogFar + 160; // 680
   const FIELD_HALF_WIDTH = 430;
   const CLOUD_COUNT = 26;
   const LOBES_PER_CLOUD = 6;

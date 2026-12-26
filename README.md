@@ -233,6 +233,44 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v25, a ilha foi triplicada nas dimensões lineares (raio
+95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
+biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,
+1.310 fontes de recurso, 24 soterrados e fauna de 31 → 93 bichos
+espalhados por habitat/grupo, sem reciclagem que esvazie o outro
+lado da ilha. Naufrágio, cabana e caverna foram reposicionados na
+escala nova (livro continua sorteado pela seed, páginas nos outros
+dois), spawn/vista inicial mantêm sinal de vida e a névoa padrão
+passou a 120/520 m. Grades espaciais e culling por blocos/tiles
+seguram as varreduras quentes; na bancada SwiftShader (relativa,
+não aparelho real), construir céu+terreno+vegetação+recursos levou
+14,6 s e as vistas medidas ficaram em 118.826 triângulos/317
+chamadas no spawn olhando a mata, 39.588/90 olhando o mar e
+134.646/255 no interior. Save antigo migra: inventário,
+ferramentas/partes, descobertas, livro/páginas e componentes de
+naufrágio/cabana preservados; construções, terra mexida e carcaças
+acompanham ×3 para o mesmo lugar relativo e reassentam na altura
+nova (terra sem escalar raio/profundidade/volume). Estado por
+índice de fonte/árvore/pedra/soterrado, objetos deslocados e
+colapso salvo da cabana resetam no layout novo. Modelagem da
+fauna viva ganhou marcas de silhueta/proporção por espécie e a
+carcaça sem couro/depenada e o esqueleto passaram a ser
+específicos do bicho (quilha e cotos nas aves, presunto/ombro no
+porco, chifres/barba na cabra, pescoço em S na garça, cauda longa
+no lagarto, casco ósseo na tartaruga, espinha/leque no peixe,
+carapaça vazia no caranguejo), sem mudar ordem/rendimentos.
+Sons novos na mesma mistura: passo por distância real com passada
+fixa — cadência ~2,24 passos/s andando e ~3,90 correndo, mesma
+razão da velocidade, intensidade e timbre pelo ritmo e pés
+alternando panorama; aterrissagem com prioridade sobre
+andar/correr (sem passo por cima ao tocar o chão), força pela
+altura da queda e timbre pelo solo; fundo sem loop percebido, com
+base derivando devagar e acontecimentos irregulares de onda,
+folhas, rajada e bicho distante escolhidos pelo lugar, sem repetir
+o anterior quando há alternativa. Closes em
+`preview-mao/v51-fauna.png` e `preview-mao/v52-spawn.png`;
+bancadas `preview-mao/v50.mjs`, `v51.mjs` e `v52.mjs`.
+
 Na v24, efeitos sonoros na mistura escolhida pelo Thiago
 (ambiente e bichos reais livres; impactos, passos, escavação e
 interface gerados por código), cada som amarrado ao evento real —

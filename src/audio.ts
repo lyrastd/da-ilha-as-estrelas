@@ -1,5 +1,7 @@
 import {
-  distanceGain, panFor, type SoundEvent,
+  ambientInterval, chooseAmbientKind, distanceGain,
+  footstepIntensity, landingIntensity, panFor,
+  type AmbientKind, type SoundEvent,
 } from './sound-events';
 import marUrl from './assets/sons/mar.ogg?url';
 import mataUrl from './assets/sons/mata.ogg?url';
@@ -12,7 +14,7 @@ import cabra1Url from './assets/sons/cabra1.ogg?url';
 import cabra2Url from './assets/sons/cabra2.ogg?url';
 
 /**
- * Motor de áudio (Camada 4 · v24) — mistura escolhida pelo Thiago:
+ * Motor de áudio (Camada 4 · v25) — mistura escolhida pelo Thiago:
  * ambiente e bichos são gravações reais CC0 (mar, mata brasileira,
  * fogo, gaivota, garça, porco, cabra — créditos no README);
  * impactos, passos, escavação e interface são gerados por código
@@ -56,6 +58,14 @@ class SoundEngine {
   private listener = { x: 0, y: 0, z: 0, fx: 0, fz: -1 };
   private voices = 0;
   private lastVariant = new Map<string, number>();
+  // Fundo sem loop percebido (v25): base baixa com deriva lenta
+  // irregular + acontecimentos sorteados pelo lugar.
+  private ambientDrift = { sea: 0.9, forest: 0.9, wind: 0.9 };
+  private ambientDriftTarget = { sea: 0.9, forest: 0.9, wind: 0.9 };
+  private nextAmbientDriftAt = 0;
+  private nextAmbientEventAt = 0;
+  private lastAmbientAt = 0;
+  private lastAmbientKind: AmbientKind | '' = '';
   /** Registro de disparos para a bancada conferir evento × órfão. */
   readonly log: Array<{ event: SoundEvent; at: number }> = [];
 
@@ -196,18 +206,18 @@ class SoundEngine {
     opts: {
       dur: number; freq: number; q?: number; type?: BiquadFilterType;
       gain: number; sweepTo?: number; pos?: SoundPos; range?: number;
-      delay?: number;
+      delay?: number; pan?: number; rate?: number;
     },
   ): void {
     this.record(event);
     if (!this.ready() || !this.noiseBuffer) return;
     const sp = this.spatial(opts.pos, opts.range);
-    const dest = this.out(opts.gain * sp.gain, sp.pan);
+    const dest = this.out(opts.gain * sp.gain, opts.pan ?? sp.pan);
     if (!dest || !this.ctx) return;
     const t0 = this.ctx.currentTime + (opts.delay ?? 0);
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
-    src.playbackRate.value = 0.9 + Math.random() * 0.25;
+    src.playbackRate.value = (opts.rate ?? 1) * (0.9 + Math.random() * 0.25);
     const filter = this.ctx.createBiquadFilter();
     filter.type = opts.type ?? 'bandpass';
     filter.frequency.setValueAtTime(opts.freq, t0);
@@ -261,22 +271,44 @@ class SoundEngine {
   /** Gravação real (bicho): posição e distância mandam no volume. */
   private sample(
     event: SoundEvent, name: string,
-    opts: { gain: number; pos?: SoundPos; range?: number; rate?: number },
+    opts: {
+      gain: number; pos?: SoundPos; range?: number; rate?: number;
+      pan?: number; offset?: number; dur?: number; fade?: number;
+    },
   ): void {
     this.record(event);
     if (!this.ready() || !this.ctx) return;
     const buffer = this.samples.get(name);
     if (!buffer) return;
     const sp = this.spatial(opts.pos, opts.range ?? 55);
-    const dest = this.out(opts.gain * sp.gain, sp.pan);
+    const dest = this.out(opts.gain * sp.gain, opts.pan ?? sp.pan);
     if (!dest) return;
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.playbackRate.value = (opts.rate ?? 1) * (0.94 + Math.random() * 0.12);
+    const offset = Math.min(
+      Math.max(0, opts.offset ?? 0),
+      Math.max(0, buffer.duration - 0.1),
+    );
+    if (opts.dur && opts.fade) {
+      // Trecho com entrada/saída suaves: o fundo não repete o
+      // loop inteiro nem corta seco nas bordas do recorte.
+      const t0 = this.ctx.currentTime;
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0, t0);
+      env.gain.linearRampToValueAtTime(1, t0 + opts.fade);
+      env.gain.setValueAtTime(1, t0 + Math.max(opts.fade, opts.dur - opts.fade));
+      env.gain.linearRampToValueAtTime(0, t0 + opts.dur);
+      src.connect(env).connect(dest);
+      this.voices++;
+      src.onended = () => { this.voices--; };
+      src.start(t0, offset, opts.dur + 0.05);
+      return;
+    }
     src.connect(dest);
     this.voices++;
     src.onended = () => { this.voices--; };
-    src.start();
+    src.start(0, offset);
   }
 
   // --- Camadas contínuas: ambiente e fogo -------------------------------
@@ -354,9 +386,108 @@ class SoundEngine {
    */
   ambient(sea: number, forest: number, wind: number): void {
     if (!this.ctx) return;
-    this.setLayer('mar', 'ambiente-mar', sea * 0.5);
-    this.setLayer('mata', 'ambiente-mata', forest * 0.42);
-    this.setLayer('vento', 'ambiente-vento', wind * 0.16);
+    const now = this.ctx.currentTime;
+    const dt = Math.min(0.25, Math.max(0, now - this.lastAmbientAt));
+    this.lastAmbientAt = now;
+    // Deriva lenta e irregular da base: mar/mata/vento respiram
+    // em ritmos diferentes, sem período que o ouvido reconheça.
+    if (now >= this.nextAmbientDriftAt) {
+      this.ambientDriftTarget = {
+        sea: 0.58 + Math.random() * 0.62,
+        forest: 0.55 + Math.random() * 0.65,
+        wind: 0.45 + Math.random() * 0.85,
+      };
+      this.nextAmbientDriftAt = now + 2.5 + Math.random() * 6.5;
+      // A velocidade do loop também deriva um fio, quebrando a
+      // assinatura periódica da gravação.
+      for (const name of ['mar', 'mata', 'vento']) {
+        const source = this.layers.get(name)?.source;
+        if (source) {
+          source.playbackRate.setTargetAtTime(
+            0.96 + Math.random() * 0.08, now, 2.5,
+          );
+        }
+      }
+    }
+    const ease = 1 - Math.exp(-dt / 2.8);
+    for (const key of ['sea', 'forest', 'wind'] as const) {
+      this.ambientDrift[key] +=
+        (this.ambientDriftTarget[key] - this.ambientDrift[key]) * ease;
+    }
+    // Base mais baixa que na v24: quem conta a história são os
+    // acontecimentos abaixo, não o loop em volume constante.
+    this.setLayer('mar', 'ambiente-mar', sea * 0.34 * this.ambientDrift.sea);
+    this.setLayer('mata', 'ambiente-mata', forest * 0.27 * this.ambientDrift.forest);
+    this.setLayer('vento', 'ambiente-vento', wind * 0.13 * this.ambientDrift.wind);
+    // Acontecimentos variados em intervalos irregulares, pesos
+    // pelo lugar real: onda na praia, folhas na mata, rajada no
+    // alto/exposto, bicho distante onde há habitat.
+    const intensity = Math.max(sea, forest, wind * 0.8);
+    if (!this.ready() || intensity < 0.08 || now < this.nextAmbientEventAt) return;
+    const kind = chooseAmbientKind({
+      onda: sea * 1.25,
+      folhas: forest * 1.15,
+      rajada: wind * 0.95 + 0.06,
+      bicho: Math.max(sea, forest) * 0.34,
+    }, Math.random(), this.lastAmbientKind);
+    this.lastAmbientKind = kind;
+    this.nextAmbientEventAt = now
+      + ambientInterval(Math.random(), Math.random(), intensity);
+    const pan = (Math.random() * 2 - 1) * 0.75;
+    if (kind === 'onda') {
+      const dur = 3.5 + Math.random() * 3.5;
+      const buffer = this.samples.get('mar');
+      if (buffer) {
+        this.sample('ambiente-onda', 'mar', {
+          gain: 0.1 + sea * 0.24, pan, rate: 0.92 + Math.random() * 0.14,
+          offset: Math.random() * Math.max(0, buffer.duration - dur),
+          dur, fade: 1.1,
+        });
+      } else {
+        this.noise('ambiente-onda', {
+          dur, freq: 520, sweepTo: 240, type: 'lowpass',
+          gain: 0.05 + sea * 0.1, pan,
+        });
+      }
+    } else if (kind === 'folhas') {
+      const dur = 2.5 + Math.random() * 3.5;
+      const buffer = this.samples.get('mata');
+      if (buffer) {
+        this.sample('ambiente-folhas', 'mata', {
+          gain: 0.06 + forest * 0.17, pan,
+          rate: 0.93 + Math.random() * 0.14,
+          offset: Math.random() * Math.max(0, buffer.duration - dur),
+          dur, fade: 0.9,
+        });
+      }
+      this.noise('ambiente-folhas', {
+        dur: 0.7 + Math.random() * 1.1, freq: 2600, sweepTo: 1700,
+        type: 'highpass', gain: 0.018 + forest * 0.035, pan,
+      });
+    } else if (kind === 'rajada') {
+      this.noise('ambiente-rajada', {
+        dur: 2 + Math.random() * 2.5, freq: 340 + wind * 260,
+        sweepTo: 820 + wind * 420, type: 'lowpass',
+        gain: 0.035 + wind * 0.13, pan,
+      });
+    } else {
+      // Bicho distante: gravação real, baixa e fora de centro.
+      const coastal = sea >= forest;
+      const name = coastal
+        ? (Math.random() < 0.65 ? 'gaivota' : 'garca')
+        : (Math.random() < 0.5
+          ? (Math.random() < 0.5 ? 'porco1' : 'porco2')
+          : (Math.random() < 0.5 ? 'cabra1' : 'cabra2'));
+      const buffer = this.samples.get(name);
+      const dur = buffer ? Math.min(buffer.duration, 1.6 + Math.random() * 2.2) : 0;
+      this.sample('ambiente-bicho-distante', name, {
+        gain: 0.05 + intensity * 0.1, pan,
+        rate: 0.9 + Math.random() * 0.16,
+        offset: buffer && buffer.duration > dur
+          ? Math.random() * (buffer.duration - dur) : 0,
+        dur: dur || undefined, fade: dur ? 0.35 : undefined,
+      });
+    }
   }
 
   /** Fogo aceso mais próximo: crepitar real pela distância. */
@@ -382,28 +513,75 @@ class SoundEngine {
 
   // --- Movimento ----------------------------------------------------------
 
-  step(surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua', running: boolean): void {
+  /**
+   * Passo pelo ritmo real (v25): cadência vem da distância no
+   * jogo; aqui velocidade vira intensidade, duração e brilho —
+   * correndo o passo é mais forte, curto e agudo, andando é
+   * macio. Pés alternam um fio de panorama.
+   */
+  step(
+    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua',
+    speed: number, foot = 0,
+  ): void {
     const v = this.variant(`passo-${surface}`, 4);
     const base = { areia: 900, grama: 1500, terra: 700, pedra: 2400, agua: 1100 }[surface];
+    const intensity = footstepIntensity(speed);
     this.noise(`passo-${surface}` as SoundEvent, {
-      dur: surface === 'agua' ? 0.22 : 0.11,
-      freq: base * (0.85 + v * 0.12),
+      dur: (surface === 'agua' ? 0.24 : 0.13) * (1 - intensity * 0.34),
+      freq: base * (0.85 + v * 0.12) * (0.92 + intensity * 0.38),
       q: surface === 'pedra' ? 2.2 : 0.8,
       type: surface === 'terra' || surface === 'areia' ? 'lowpass' : 'bandpass',
-      gain: (running ? 0.16 : 0.1),
+      gain: 0.065 + intensity * 0.125,
+      rate: 0.92 + intensity * 0.5,
+      pan: foot % 2 === 0 ? -0.09 : 0.09,
       sweepTo: surface === 'agua' ? 500 : undefined,
     });
+    if (intensity > 0.55 && surface !== 'agua') {
+      // Impacto do calcanhar correndo: corpo grave sob o ruído.
+      this.noise(`passo-${surface}` as SoundEvent, {
+        dur: 0.09, freq: 240, type: 'lowpass',
+        gain: 0.05 + intensity * 0.06,
+        pan: foot % 2 === 0 ? -0.09 : 0.09,
+      });
+    }
   }
 
   jump(): void {
     this.noise('pulo', { dur: 0.14, freq: 700, sweepTo: 1400, gain: 0.05 });
   }
 
-  land(hard = false): void {
+  /**
+   * Aterrissagem com prioridade (v25): quem chama suprime o
+   * passo do toque; aqui altura da queda + solo mandam na força.
+   */
+  land(
+    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua',
+    fallHeight: number, speed: number,
+  ): void {
+    const intensity = landingIntensity(fallHeight, speed);
+    const spec = {
+      areia: { freq: 620, type: 'lowpass' as const, gain: 0.8 },
+      grama: { freq: 980, type: 'bandpass' as const, gain: 0.72 },
+      terra: { freq: 420, type: 'lowpass' as const, gain: 1 },
+      pedra: { freq: 2100, type: 'bandpass' as const, gain: 0.9 },
+      agua: { freq: 1300, type: 'bandpass' as const, gain: 1.05 },
+    }[surface];
     this.noise('aterrissagem', {
-      dur: hard ? 0.24 : 0.15, freq: 320, type: 'lowpass',
-      gain: hard ? 0.22 : 0.12,
+      dur: 0.14 + intensity * 0.2,
+      freq: spec.freq * (0.9 + intensity * 0.25),
+      type: spec.type,
+      gain: (0.07 + intensity * 0.24) * spec.gain,
+      sweepTo: surface === 'agua' ? 480 : spec.freq * 0.55,
+      rate: 0.9 + intensity * 0.3,
     });
+    if (intensity > 0.42) {
+      // Peso do corpo chegando: baque grave sob o solo.
+      this.noise('aterrissagem', {
+        dur: 0.18 + intensity * 0.14, freq: 190, type: 'lowpass',
+        gain: 0.05 + intensity * 0.13,
+      });
+    }
+    if (surface === 'agua' && fallHeight > 0.8) this.splash(true);
   }
 
   splash(big = false): void {
@@ -413,9 +591,12 @@ class SoundEngine {
     });
   }
 
-  swimStroke(): void {
+  swimStroke(speed = 2.6): void {
+    const intensity = footstepIntensity(speed * 1.55);
     this.noise('bracada', {
-      dur: 0.3, freq: 1000, sweepTo: 550, gain: 0.09,
+      dur: 0.34 - intensity * 0.12, freq: 1000 + intensity * 350,
+      sweepTo: 550, gain: 0.06 + intensity * 0.07,
+      rate: 0.92 + intensity * 0.4,
     });
   }
 

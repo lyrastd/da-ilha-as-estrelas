@@ -137,7 +137,7 @@ const CONTROLS: ControlDef[] = [
     key: 'animalDrawDistance', group: 'Distâncias de desenho',
     label: 'Bichos terrestres longe',
     note: 'Além daqui o bicho terrestre sai do desenho; a simulação continua.',
-    min: 35, max: 340, step: 5,
+    min: 35, max: 420, step: 5,
     toSlider: (s) => s.animalDrawDistance,
     fromSlider: (s, v) => { s.animalDrawDistance = v; },
     format: (s) => meters(s.animalDrawDistance),
@@ -146,7 +146,7 @@ const CONTROLS: ControlDef[] = [
     key: 'fogNear', group: 'Névoa e vista',
     label: 'Névoa começa',
     note: 'Distância em que a névoa começa a lavar a paisagem.',
-    min: 15, max: 220, step: 5,
+    min: 15, max: 300, step: 5,
     toSlider: (s) => s.fogNear,
     fromSlider: (s, v) => {
       s.fogNear = v;
@@ -158,7 +158,7 @@ const CONTROLS: ControlDef[] = [
     key: 'fogFar', group: 'Névoa e vista',
     label: 'Vista fecha na névoa',
     note: 'Distância em que a névoa fecha a vista por completo.',
-    min: 80, max: 760, step: 10,
+    min: 80, max: 1000, step: 10,
     toSlider: (s) => s.fogFar,
     fromSlider: (s, v) => {
       s.fogFar = v;
