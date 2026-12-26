@@ -669,6 +669,9 @@ const HUNT_DAMAGE: Record<ToolKind, number> = {
   martelo: 0.7,
   pa: 0.65,
   espeto: 0.4,
+  tocha: 0.5,
+  lampiao: 0.3,
+  vara_pesca: 0.35,
 };
 
 export function huntDamage(kind: ToolKind, integrity = 1): number {

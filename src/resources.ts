@@ -43,7 +43,7 @@ import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
 import { sounds } from './audio';
-import type { ClimateState } from './climate';
+import { SEASON_DAYS, seasonAt, type ClimateState } from './climate';
 import {
   LOG_SPECS, STACK_CAPACITY, YARD_RADIUS, cutLog, distanceToLogAxis,
   heldSpeedFactor, insideYard, logRestPose, normalizeLayer5,
@@ -68,7 +68,7 @@ import {
   addFuel, advanceCampfire, campfirePlacement, campfireRadius, collectAsh,
   collectableAsh, dismantleReturns, fireIntensity, formatBurnTime, fuelSpec,
   igniteCampfire, igniteSeconds, initialCampfire, isFuel, makeFuelLoad,
-  normalizeCampfire, smotherCampfire, totalFuelSeconds,
+  normalizeCampfire, portableFuelSeconds, smotherCampfire, totalFuelSeconds,
   type Campfire, type CampfireKind,
 } from './campfire';
 
@@ -196,7 +196,9 @@ interface ResourceItem {
 }
 
 /** Estrutura colocável no chão (fogueira/abrigo/mesa e variações). */
-export type PlacedKind = 'fogueira' | 'fogueira_grande' | 'abrigo' | 'abrigo_reforcado' | 'mesa';
+export type PlacedKind =
+  | 'fogueira' | 'fogueira_grande' | 'abrigo' | 'abrigo_reforcado' | 'mesa'
+  | 'lampiao' | 'barco';
 export interface PlacedStructure {
   kind: PlacedKind;
   x: number; y: number; z: number; rot: number;
@@ -218,8 +220,19 @@ export interface PlacedStructure {
   drop?: number;
   tiltX?: number;
   tiltZ?: number;
+  /** Lampião colocado/pendurado: a ferramenta inteira guardada. */
+  lamp?: { tool: CraftedItem; hung: boolean };
+  /** Barco: velocidade com inércia, encalhe e tronco de carga. */
+  boat?: {
+    speed: number;
+    grounded: boolean;
+    cargoLogId: string | null;
+  };
 }
-const PLACED_KINDS: PlacedKind[] = ['fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa'];
+const PLACED_KINDS: PlacedKind[] = [
+  'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa',
+  'lampiao', 'barco',
+];
 function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
   return kind === 'fogueira' || kind === 'fogueira_grande';
 }
@@ -262,6 +275,10 @@ interface SaveData {
   layer4?: Layer4Save;
   /** Horas totais do jogo (dia/noite e rebrota; v15). */
   gameHours?: number;
+  /** Dia/estação derivados das horas (v12), gravados legíveis. */
+  day?: number;
+  season?: string;
+  dayInSeason?: number;
   /** Opções gráficas do menu (v18); save antigo = padrão atual. */
   graphics?: GraphicsSettings;
   /** Camada 5: troncos físicos, pátio do aparato e tronco segurado. */
@@ -621,6 +638,31 @@ export class ResourceSystem {
   private aimedAnimalLabel: string | null = null;
   /** Fogueira mirada em qualquer estado (assar/acender/painel). */
   private aimedCampfire: PlacedStructure | null = null;
+  /** Lampião/barco mirados (recolher/embarcar). */
+  private aimedLamp: PlacedStructure | null = null;
+  private aimedBoat: PlacedStructure | null = null;
+  /** Luz da tocha/lampião na mão (uma só, econômica). */
+  private handLight = new THREE.PointLight(0xffa54d, 0, 17, 1.7);
+  private igniteGesture: { toolId: string; t: number; duration: number } | null = null;
+  private crackleT = 0;
+  private portableSaveT = 0;
+  private placedFlames = new Map<PlacedStructure, {
+    flame: THREE.Mesh; light: THREE.PointLight;
+  }>();
+  /** Pesca: boia lançada esperando beliscada. */
+  private fishing: {
+    x: number; z: number; t: number; biteAt: number;
+    state: 'esperando' | 'beliscando'; biteLeft: number;
+  } | null = null;
+  private fishingGroup = new THREE.Group();
+  private bobber: THREE.Mesh | null = null;
+  private fishingLine: THREE.Line | null = null;
+  /** Barco embarcado agora + pontes com o jogador (main liga). */
+  private boatAboard: PlacedStructure | null = null;
+  private rowSoundT = 0;
+  private hullSoundT = 0;
+  onBoatMode: ((aboard: boolean) => void) | null = null;
+  boatInput: (() => { x: number; z: number; run: boolean }) | null = null;
   /** Carne espetada no espeto (assa segurando o clique/botão). */
   private skewerMeat: { toolId: string; roast: RoastState } | null = null;
   /** Clique/botão pressionado mantendo o espeto sobre o fogo. */
@@ -813,6 +855,11 @@ export class ResourceSystem {
     this.group.add(this.exploration.group);
     this.group.add(this.placedGroup);
     this.group.add(this.placementGroup);
+    this.handLight.name = 'luz-portatil';
+    this.group.add(this.handLight);
+    this.fishingGroup.name = 'pesca';
+    this.fishingGroup.visible = false;
+    this.group.add(this.fishingGroup);
     this.buildPlacementPreview();
     this.wireExploration();
     this.interactables = this.exploration.interactables();
@@ -1039,6 +1086,7 @@ export class ResourceSystem {
     this.weatherRain = climate.rain;
     if (rainAt) this.rainAt = rainAt;
     this.weatherWind = climate.wind;
+    this.wildlife.setSeasonActivity(climate.season.faunaActivity);
     if (Math.abs(climate.streamScale - this.weatherStreamScale) > 0.02) {
       this.weatherStreamScale = climate.streamScale;
       const scale = this.effectiveVegetationDistance
@@ -1086,6 +1134,11 @@ export class ResourceSystem {
     }
     this.yardBillboard?.setQuality(applied.billboardQuality);
     if (persist) this.save();
+  }
+
+  /** Raio caiu (v12): bichos reagem ao clarão/estrondo. */
+  startleAnimals(x: number, z: number): number {
+    return this.wildlife.startleAt(x, z);
   }
 
   /** Chão com buracos: apoio do jogador lê a mesma depressão. */
@@ -1539,6 +1592,8 @@ export class ResourceSystem {
   }
 
   private evaluatePlacedSupport(pl: PlacedStructure, instant: boolean): void {
+    // Lampião é pequeno/pendurado e barco flutua: sem apoio de estrutura.
+    if (pl.kind === 'lampiao' || pl.kind === 'barco') return;
     if (pl.collapsed) {
       this.placedPoseTarget.set(pl, {
         drop: pl.drop ?? 0.8, tiltX: pl.tiltX ?? 0, tiltZ: pl.tiltZ ?? 0,
@@ -2362,6 +2417,13 @@ export class ResourceSystem {
           .filter((c) => c.parts.length > 0);
         this.craftSeq = this.crafted.length;
       }
+      for (const tool of this.crafted) {
+        if ((tool.kind === 'tocha' || tool.kind === 'lampiao')
+          && typeof tool.fuel !== 'number') {
+          tool.fuel = portableFuelSeconds(tool.kind, tool.parts);
+          tool.lit = false;
+        }
+      }
       this.looseParts = migrateLoose(data.looseParts);
       if (Array.isArray(data.discoveries)) {
         this.discoveries = new Set(data.discoveries.filter((d) => typeof d === 'string'));
@@ -2422,7 +2484,7 @@ export class ResourceSystem {
                 return coast.inland > 1 && terrainHeight(vx, vz) > 0.25
                   && terrainSlope(vx, vz) < 0.45;
               };
-              if (!valid(x, z)) {
+              if (pl.kind !== 'barco' && pl.kind !== 'lampiao' && !valid(x, z)) {
                 let found = false;
                 for (let ring = 2; ring <= 20 && !found; ring += 2) {
                   for (let step = 0; step < 16; step++) {
@@ -2459,6 +2521,24 @@ export class ResourceSystem {
               tiltX: sameLayout && Number.isFinite(pl.tiltX) ? pl.tiltX : 0,
               tiltZ: sameLayout && Number.isFinite(pl.tiltZ) ? pl.tiltZ : 0,
             };
+            if (pl.kind === 'lampiao' && pl.lamp?.tool) {
+              placed.lamp = {
+                tool: migrateCrafted(pl.lamp.tool),
+                hung: pl.lamp.hung === true,
+              };
+              if (typeof placed.lamp.tool.fuel !== 'number') {
+                placed.lamp.tool.fuel = portableFuelSeconds('lampiao', placed.lamp.tool.parts);
+              }
+            }
+            if (pl.kind === 'barco') {
+              placed.boat = {
+                speed: 0,
+                grounded: pl.boat?.grounded === true,
+                cargoLogId: typeof pl.boat?.cargoLogId === 'string'
+                  ? pl.boat.cargoLogId : null,
+              };
+              placed.y = Math.max(placed.y, -0.12);
+            }
             if (isCampfireKind(pl.kind)) {
               // Save antigo (acesa com prazo / apagada) migra para
               // combustível equivalente ou cinzas; save novo já
@@ -2647,6 +2727,9 @@ export class ResourceSystem {
         rocks,
         layer4: this.wildlife.saveData(),
         gameHours: this.gameHours,
+        day: seasonAt(this.gameHours).day,
+        season: seasonAt(this.gameHours).season,
+        dayInSeason: seasonAt(this.gameHours).dayInSeason,
         graphics: { ...this.graphicsSettings },
         layer5: {
           seeded: this.logsSeeded,
@@ -2792,7 +2875,8 @@ export class ResourceSystem {
           placeBtn.type = 'button';
           const isFire = id === 'fogueira' || id === 'fogueira_grande';
           placeBtn.textContent = isFire ? 'Armar no chão…'
-            : id === 'tripe' ? 'Montar na fogueira mirada' : 'Colocar aqui';
+            : id === 'tripe' ? 'Montar na fogueira mirada'
+              : id === 'barco' ? 'Colocar na água…' : 'Colocar aqui';
           placeBtn.addEventListener('click', () => {
             if (isFire) this.startCampfirePlacement(id as CampfireKind);
             else this.placeStructure(id as PlacedKind | 'tripe');
@@ -2923,6 +3007,9 @@ export class ResourceSystem {
       tools: this.crafted.map((c) => c.kind),
       equipped: this.equipped()?.kind ?? null,
       nearWorkbench: this.nearWorkbench(),
+      nearYard: this.yard !== null
+        && Math.hypot(this.yard.x - this.lastPlayerPos.x, this.yard.z - this.lastPlayerPos.z)
+          <= YARD_RADIUS + 1.5,
     });
     this.fusionMsg = result.message;
     if (!result.ok || !result.product) {
@@ -2958,6 +3045,10 @@ export class ResourceSystem {
         quality: result.product.quality,
         reinforcements: result.product.reinforcements,
       };
+      if (tool.kind === 'tocha' || tool.kind === 'lampiao') {
+        tool.fuel = portableFuelSeconds(tool.kind, tool.parts);
+        tool.lit = false;
+      }
       this.crafted.push(tool);
       if (!this.equippedId) this.equippedId = tool.id;
       this.showTextPopup(`${toolDisplayName(tool)}!`, tool.kind);
@@ -3030,6 +3121,20 @@ export class ResourceSystem {
       dismantleBtn.title = 'Devolve todas as partes, com o desgaste atual';
       dismantleBtn.addEventListener('click', () => this.dismantle(tool.id));
       actions.append(equipBtn, dismantleBtn);
+      if (tool.kind === 'lampiao') {
+        const placeBtn = document.createElement('button');
+        placeBtn.type = 'button';
+        placeBtn.textContent = 'Colocar / pendurar';
+        placeBtn.addEventListener('click', () => this.placeLamp(tool));
+        actions.appendChild(placeBtn);
+      }
+      if (tool.kind === 'tocha' || tool.kind === 'lampiao') {
+        const feedBtn = document.createElement('button');
+        feedBtn.type = 'button';
+        feedBtn.textContent = `Alimentar mecha (${formatBurnTime(tool.fuel ?? 0)})`;
+        feedBtn.addEventListener('click', () => this.feedPortableFire(tool));
+        actions.appendChild(feedBtn);
+      }
       cell.append(icon, name, bar, note, actions);
       list.appendChild(cell);
     }
@@ -3298,6 +3403,10 @@ export class ResourceSystem {
     this.fusionSelection = {};
     this.fusionMsg = '';
     this.placed = [];
+    this.boatAboard = null;
+    this.onBoatMode?.(false);
+    this.fishing = null;
+    this.fishingGroup.visible = false;
     this.skewerMeat = null;
     this.roastHold = false;
     this.roastAmount = 0;
@@ -3932,6 +4041,18 @@ export class ResourceSystem {
         ? `Armar a fogueira aqui (${this.placement.reason.toLowerCase()})`
         : this.placement.reason;
     }
+    else if (this.boatAboard) {
+      label = this.boatAboard.boat?.grounded
+        ? 'Barco encalhado — S rema para trás, E desembarca'
+        : 'Remando — W rema, A/D vira, S freia, E desembarca';
+    }
+    else if (this.fishing?.state === 'beliscando') label = 'Beliscou! Clique para fisgar';
+    else if (this.fishing) label = 'Esperando beliscar… clique recolhe a linha';
+    else if (this.aimedBoat) label = 'Embarcar no barco';
+    else if (this.aimedLamp) {
+      label = this.aimedLamp.lamp?.hung
+        ? 'Recolher o lampião pendurado' : 'Recolher o lampião';
+    }
     else if (this.heldLog()) label = this.heldPrompt().label;
     else if (this.aimedLog) label = this.logPrompt(this.aimedLog).label;
     else if (this.aimedLayer4) label = this.aimedLayer4.label;
@@ -4001,7 +4122,15 @@ export class ResourceSystem {
       const rockCls = this.aimedRock !== null
         ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
         : null;
-      const btnText = this.yardPlacementMode
+      const btnText = this.boatAboard
+        ? 'DESEMBARCAR'
+        : this.fishing?.state === 'beliscando'
+          ? 'FISGAR'
+          : this.aimedBoat
+            ? 'EMBARCAR'
+            : this.aimedLamp
+              ? 'RECOLHER'
+              : this.yardPlacementMode
         ? 'COLOCAR'
         : this.heldLog()
           ? this.heldPrompt().button
@@ -4159,7 +4288,14 @@ export class ResourceSystem {
 
   /** E / botão COLETAR: recurso, exploração, pedra, árvore ou água. */
   private interact(): void {
-    if (this.yardPlacementMode) this.confirmYardPlacement();
+    if (this.boatAboard) this.disembarkBoat(this.currentPlayerPos ?? this.lastPlayerPos);
+    else if (this.fishing?.state === 'beliscando'
+      && this.equipped()?.kind === 'vara_pesca') {
+      this.reelFishing(this.equipped()!);
+    }
+    else if (this.aimedBoat) this.boardBoat(this.aimedBoat);
+    else if (this.aimedLamp) this.pickUpLamp(this.aimedLamp);
+    else if (this.yardPlacementMode) this.confirmYardPlacement();
     else if (this.heldLog()) this.dropHeldLog();
     else if (this.aimedLog) this.pickUpLog(this.aimedLog);
     else if (this.aimedLayer4) {
@@ -4522,6 +4658,15 @@ export class ResourceSystem {
       else this.skewerHint();
       return;
     }
+    if (tool.kind === 'tocha' || tool.kind === 'lampiao') {
+      this.swingT = 0;
+      this.togglePortableFire(tool);
+      return;
+    }
+    if (tool.kind === 'vara_pesca') {
+      this.castFishing(tool);
+      return;
+    }
     const nowMs = performance.now();
     if (nowMs < this.nextSwingAt) return;
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
@@ -4615,9 +4760,658 @@ export class ResourceSystem {
     this.save();
   }
 
+  /** Bancada v12: equipa tocha acesa, lampião, vara e barco perto. */
+  benchLote(): Record<string, unknown> {
+    const mk = (kind: ToolKind, parts: CraftedItem['parts']): CraftedItem => {
+      const tool: CraftedItem = {
+        id: `bench-${kind}`, kind, parts, quality: 1, reinforcements: {},
+      };
+      if (kind === 'tocha' || kind === 'lampiao') {
+        tool.fuel = portableFuelSeconds(kind, parts);
+        tool.lit = kind === 'tocha';
+      }
+      return tool;
+    };
+    const part = (role: CraftedItem['parts'][number]['role'], item: ItemId, qty = 1) => ({
+      role, item, qty, origin: 'bancada', condition: 1,
+    });
+    this.crafted = this.crafted.filter((c) => !c.id.startsWith('bench-'));
+    const torch = mk('tocha', [part('cabo', 'galho_seco'), part('amarra', 'fibra', 2)]);
+    const lamp = mk('lampiao', [
+      part('cabeca', 'pedra'), part('lamina', 'concha', 2),
+      part('cabo', 'galho'), part('amarra', 'fibra'),
+    ]);
+    const rod = mk('vara_pesca', [
+      part('cabo', 'galho', 2), part('amarra', 'corda'), part('lamina', 'pedra'),
+    ]);
+    this.crafted.push(torch, lamp, rod);
+    this.equippedId = torch.id;
+    this.shellEquipped = false;
+    const p = this.lastPlayerPos;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
+    const lampPl: PlacedStructure = {
+      kind: 'lampiao',
+      x: p.x + dir.x * 2.6 - dir.z * 0.7,
+      y: this.groundHeightAt(p.x + dir.x * 2.6, p.z + dir.z * 2.6),
+      z: p.z + dir.z * 2.6 + dir.x * 0.7,
+      rot: 0,
+      lamp: { tool: { ...lamp, id: 'bench-lamp-placed', lit: true }, hung: false },
+    };
+    this.placed = this.placed.filter((pl) => pl.kind !== 'lampiao' && pl.kind !== 'barco');
+    this.placed.push(lampPl);
+    // Barco na água mais perto: procura em volta.
+    let boatSpot: { x: number; z: number } | null = null;
+    for (let r = 4; r < 90 && !boatSpot; r += 3) {
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const x = p.x + Math.cos(a) * r;
+        const z = p.z + Math.sin(a) * r;
+        if (this.groundHeightAt(x, z) < -0.8) { boatSpot = { x, z }; break; }
+      }
+    }
+    if (boatSpot) {
+      this.placed.push({
+        kind: 'barco', x: boatSpot.x, y: -0.12, z: boatSpot.z,
+        rot: Math.atan2(-boatSpot.x, -boatSpot.z),
+        boat: { speed: 0, grounded: false, cargoLogId: null },
+      });
+    }
+    this.rebuildPlaced();
+    this.refreshHotbar();
+    this.refreshHand();
+    return {
+      torchFuel: torch.fuel, lampFuel: lamp.fuel,
+      boat: boatSpot, equipped: this.equipped()?.kind,
+    };
+  }
+
+  // --- v12: tocha, lampião, pesca e barco ------------------------------
+
+  private portableTool(): CraftedItem | null {
+    const tool = this.equipped();
+    return tool && (tool.kind === 'tocha' || tool.kind === 'lampiao')
+      ? tool : null;
+  }
+
+  /** Clique com tocha/lampião: acende (fogueira/fricção) ou apaga. */
+  private togglePortableFire(tool: CraftedItem): void {
+    const kind = tool.kind as 'tocha' | 'lampiao';
+    if (tool.lit) {
+      tool.lit = false;
+      sounds.portableFire(kind, 'apagar', this.lastPlayerPos);
+      this.showTextPopup(
+        kind === 'tocha' ? 'Tocha apagada' : 'Lampião apagado', kind,
+      );
+      this.refreshHand();
+      this.save();
+      return;
+    }
+    if ((tool.fuel ?? 0) <= 0) {
+      this.showTextPopup(
+        kind === 'tocha'
+          ? 'A mecha acabou — alimente com fibra pela mochila ou refaça a tocha'
+          : 'O pavio acabou — alimente com fibra pela mochila',
+        kind,
+      );
+      return;
+    }
+    const ground = this.groundHeightAt(this.lastPlayerPos.x, this.lastPlayerPos.z);
+    if (ground < -0.45) {
+      this.showTextPopup('Na água não acende', kind);
+      return;
+    }
+    // Encostar numa fogueira acesa (ou lampião aceso) pega na hora.
+    const nearFire = this.placed.some((pl) => {
+      const d = Math.hypot(pl.x - this.lastPlayerPos.x, pl.z - this.lastPlayerPos.z);
+      if (d > 2.8) return false;
+      return (isCampfireKind(pl.kind) && pl.fire?.state === 'acesa')
+        || (pl.kind === 'lampiao' && pl.lamp?.tool.lit === true);
+    });
+    if (nearFire) {
+      tool.lit = true;
+      sounds.portableFire(kind, 'acender', this.lastPlayerPos);
+      this.showTextPopup(
+        kind === 'tocha' ? 'Tocha acesa na fogueira' : 'Lampião aceso na fogueira',
+        kind,
+      );
+      this.refreshHand();
+      this.save();
+      return;
+    }
+    if (kind === 'tocha'
+      && this.rainHere(this.lastPlayerPos.x, this.lastPlayerPos.z) > 0.55) {
+      this.showTextPopup('A chuva não deixa a tocha pegar', kind);
+      return;
+    }
+    // Sem fogo: fricção, demorando — gesto com tempo próprio.
+    this.igniteGesture = {
+      toolId: tool.id, t: 0, duration: kind === 'tocha' ? 2.2 : 3.0,
+    };
+    this.showTextPopup(
+      kind === 'tocha'
+        ? 'Esfregando a mecha por fricção…'
+        : 'Esfregando o pavio por fricção…',
+      kind,
+    );
+  }
+
+  /** Queima, luz, chama e sons da luz portátil (mão e colocada). */
+  private updatePortableFire(dt: number, playerPos: THREE.Vector3): void {
+    const now = performance.now() * 0.001;
+    if (this.igniteGesture) {
+      const gesture = this.igniteGesture;
+      gesture.t += dt;
+      if (gesture.t >= gesture.duration) {
+        this.igniteGesture = null;
+        const tool = this.crafted.find((c) => c.id === gesture.toolId);
+        if (tool && (tool.fuel ?? 0) > 0) {
+          tool.lit = true;
+          sounds.portableFire(
+            tool.kind as 'tocha' | 'lampiao', 'acender', playerPos,
+          );
+          this.showTextPopup(
+            tool.kind === 'tocha' ? 'A tocha pegou fogo' : 'O lampião acendeu',
+            tool.kind,
+          );
+          this.refreshHand();
+          this.save();
+        }
+      }
+    }
+    let changed = false;
+    const burn = (tool: CraftedItem, x: number, z: number): void => {
+      if (!tool.lit) return;
+      tool.fuel = Math.max(0, (tool.fuel ?? 0) - dt);
+      if (tool.fuel <= 0) {
+        tool.lit = false;
+        sounds.portableFire(
+          tool.kind as 'tocha' | 'lampiao', 'apagar', { x, z },
+        );
+        this.showTextPopup(
+          tool.kind === 'tocha'
+            ? 'A tocha queimou até o fim'
+            : 'O lampião apagou — pavio no fim',
+          tool.kind,
+        );
+        changed = true;
+      }
+    };
+    for (const tool of this.crafted) {
+      if (tool.kind === 'tocha' || tool.kind === 'lampiao') {
+        burn(tool, playerPos.x, playerPos.z);
+      }
+    }
+    for (const pl of this.placed) {
+      if (pl.kind === 'lampiao' && pl.lamp) {
+        burn(pl.lamp.tool, pl.x, pl.z);
+        const visual = this.placedFlames.get(pl);
+        if (visual) {
+          const lit = pl.lamp.tool.lit === true;
+          visual.flame.visible = lit;
+          visual.flame.scale.set(
+            1, 1 + Math.sin(now * 7 + pl.x) * 0.06, 1,
+          );
+          visual.light.intensity = lit
+            ? 13 + Math.sin(now * 5.3 + pl.z) * 0.8 : 0;
+        }
+      }
+    }
+    // Chuva/água apagam a tocha na mão; lampião protegido resiste
+    // à chuva e só apaga mergulhando.
+    const tool = this.portableTool();
+    if (tool?.lit) {
+      const ground = this.groundHeightAt(playerPos.x, playerPos.z);
+      const rain = this.rainHere(playerPos.x, playerPos.z);
+      if (ground < -0.45 || (tool.kind === 'tocha' && rain > 0.68)) {
+        tool.lit = false;
+        sounds.portableFire(
+          tool.kind as 'tocha' | 'lampiao', 'apagar', playerPos,
+        );
+        this.showTextPopup(
+          ground < -0.45
+            ? (tool.kind === 'tocha' ? 'A água apagou a tocha' : 'A água apagou o lampião')
+            : 'A chuva apagou a tocha',
+          tool.kind,
+        );
+        changed = true;
+      }
+    }
+    // Luz e chama na mão: tocha treme, lampião é estável.
+    const litTool = tool?.lit ? tool : null;
+    if (litTool) {
+      const flicker = litTool.kind === 'tocha'
+        ? 1 + Math.sin(now * 11) * 0.14 + Math.sin(now * 23.7) * 0.09
+        : 1 + Math.sin(now * 5.3) * 0.035;
+      this.handLight.position.set(playerPos.x, playerPos.y + 0.15, playerPos.z);
+      this.handLight.intensity = (litTool.kind === 'tocha' ? 16 : 13) * flicker;
+      this.handLight.distance = litTool.kind === 'tocha' ? 17 : 15;
+      this.crackleT -= dt;
+      if (this.crackleT <= 0) {
+        this.crackleT = 0.25 + Math.random() * 0.7;
+        sounds.portableFire('tocha', 'crepitar', playerPos);
+      }
+    } else {
+      this.handLight.intensity = 0;
+    }
+    this.syncHandFlames((litTool?.kind as 'tocha' | 'lampiao' | undefined) ?? null, now);
+    this.portableSaveT += dt;
+    if (changed || this.portableSaveT > 10) {
+      this.portableSaveT = 0;
+      if (changed) this.refreshHand();
+      this.save();
+    }
+  }
+
+  /** Chama do viewmodel acompanha o estado real (braço ou fallback). */
+  private syncHandFlames(kind: 'tocha' | 'lampiao' | null, now: number): void {
+    const wanted = kind === 'tocha' ? 'chama-tocha'
+      : kind === 'lampiao' ? 'chama-lampiao' : null;
+    this.handGroup.traverse((obj) => {
+      if (obj.name === 'chama-tocha' || obj.name === 'chama-lampiao') {
+        obj.visible = obj.name === wanted;
+        if (obj.visible) {
+          const s = 1 + Math.sin(now * 13 + obj.position.y * 9) * 0.16;
+          obj.scale.set(1, s, 1);
+          obj.rotation.z = Math.sin(now * 9.1) * 0.09;
+        }
+      }
+    });
+  }
+
+  /** Alimenta mecha/pavio com 1 fibra ou tecido da mochila. */
+  private feedPortableFire(tool: CraftedItem): void {
+    const food: ItemId | null = this.inventory.tecido > 0 ? 'tecido'
+      : this.inventory.fibra > 0 ? 'fibra' : null;
+    if (!food) {
+      this.showTextPopup('Sem fibra ou tecido para alimentar', tool.kind);
+      return;
+    }
+    this.inventory[food]--;
+    const spec = fuelSpec(food)!;
+    const factor = tool.kind === 'lampiao' ? 1.9 : 0.55;
+    tool.fuel = (tool.fuel ?? 0) + spec.seconds * factor;
+    sounds.fuel(this.lastPlayerPos);
+    this.showTextPopup(
+      `Mecha alimentada — fogo para ${formatBurnTime(tool.fuel)}`,
+      tool.kind,
+    );
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
+  }
+
+  /** Lampião pela mochila: no chão, ou pendurado perto do abrigo. */
+  private placeLamp(tool: CraftedItem): void {
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    const x = this.lastPlayerPos.x + dir.x * 1.5;
+    const z = this.lastPlayerPos.z + dir.z * 1.5;
+    const shelter = this.placed.find((pl) =>
+      (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado')
+      && !pl.collapsed
+      && Math.hypot(pl.x - x, pl.z - z) < 2.6);
+    const y = shelter
+      ? shelter.y + (shelter.kind === 'abrigo_reforcado' ? 1.85 : 1.5)
+      : this.groundHeightAt(x, z);
+    this.crafted = this.crafted.filter((c) => c.id !== tool.id);
+    if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
+    this.placed.push({
+      kind: 'lampiao', x, y, z,
+      rot: Math.atan2(dir.x, dir.z),
+      lamp: { tool, hung: shelter !== undefined },
+    });
+    sounds.place({ x, z });
+    this.rebuildPlaced();
+    this.togglePanel(false);
+    this.showTextPopup(
+      shelter ? 'Lampião pendurado no abrigo' : 'Lampião colocado no chão',
+      'lampiao',
+    );
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshPanel();
+    this.save();
+  }
+
+  private pickUpLamp(pl: PlacedStructure): void {
+    if (!pl.lamp) return;
+    this.placed = this.placed.filter((other) => other !== pl);
+    this.crafted.push(pl.lamp.tool);
+    this.equippedId = pl.lamp.tool.id;
+    this.shellEquipped = false;
+    this.aimedLamp = null;
+    sounds.equip();
+    this.rebuildPlaced();
+    this.showTextPopup('Lampião recolhido', 'lampiao');
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  // --- Pesca ---------------------------------------------------------
+
+  private castFishing(tool: CraftedItem): void {
+    if (this.fishing) {
+      this.reelFishing(tool);
+      return;
+    }
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    // Lança até a boia cair em água de verdade (5–11 m).
+    let spot: { x: number; z: number } | null = null;
+    for (const dist of [7.5, 9, 6, 10.5, 5]) {
+      const x = this.lastPlayerPos.x + dir.x * dist;
+      const z = this.lastPlayerPos.z + dir.z * dist;
+      if (this.groundHeightAt(x, z) < -0.55) {
+        spot = { x, z };
+        break;
+      }
+    }
+    if (!spot) {
+      this.showTextPopup('Mire em água funda para lançar a linha', 'vara_pesca');
+      return;
+    }
+    // Beliscada conforme lugar/hora/clima: amanhecer/entardecer e
+    // chuva leve ajudam; tempestade e meio-dia espantam; água
+    // mais funda e longe da margem rende peixe mais rápido.
+    const depth = -this.groundHeightAt(spot.x, spot.z);
+    const hour = this.hour;
+    const dawnDusk = Math.min(
+      Math.abs(hour - 6.5), Math.abs(hour - 17.5),
+    );
+    let rate = 0.55 + Math.min(depth, 4) * 0.12;
+    rate *= dawnDusk < 2 ? 1.7 : dawnDusk < 4 ? 1.15 : 0.75;
+    if (this.weatherRain > 0.05 && this.weatherRain < 0.45) rate *= 1.35;
+    if (this.weatherRain >= 0.65) rate *= 0.35;
+    if (hour > 19.5 || hour < 5) rate *= 0.8;
+    const biteAt = Math.max(2.5, (7 + Math.random() * 9) / rate);
+    this.fishing = {
+      x: spot.x, z: spot.z, t: 0, biteAt,
+      state: 'esperando', biteLeft: 0,
+    };
+    sounds.fishing('lancar', spot);
+    this.swingT = 0;
+    this.wearTool(tool, 0.006);
+    this.buildFishingVisual();
+    this.showTextPopup('Linha lançada — espere a boia afundar', 'vara_pesca');
+    this.refreshPrompt();
+  }
+
+  private buildFishingVisual(): void {
+    this.fishingGroup.clear();
+    const bobber = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 10, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xc93b2e, flatShading: true, roughness: 0.55,
+      }),
+    );
+    bobber.name = 'boia';
+    this.bobber = bobber;
+    this.fishingGroup.add(bobber);
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(), new THREE.Vector3(),
+    ]);
+    this.fishingLine = new THREE.Line(
+      lineGeo,
+      new THREE.LineBasicMaterial({ color: 0xd8e2ea, transparent: true, opacity: 0.75 }),
+    );
+    this.fishingGroup.add(this.fishingLine);
+    this.fishingGroup.visible = true;
+  }
+
+  private endFishing(): void {
+    this.fishing = null;
+    this.fishingGroup.visible = false;
+    this.refreshPrompt();
+  }
+
+  private reelFishing(tool: CraftedItem): void {
+    const fishing = this.fishing;
+    if (!fishing) return;
+    if (fishing.state === 'beliscando') {
+      sounds.fishing('fisgar', fishing);
+      sounds.fishing('recolher', fishing);
+      this.swingT = 0;
+      this.wearTool(tool, 0.012);
+      this.discoveries.add('peixe');
+      this.endFishing();
+      this.gainItem('peixe', 1);
+      this.showTextPopup('Peixe fisgado!', 'peixe');
+      this.save();
+    } else {
+      sounds.fishing('recolher', fishing);
+      this.endFishing();
+      this.showTextPopup('Recolheu a linha — ainda não tinha beliscado', 'vara_pesca');
+    }
+  }
+
+  private updateFishing(dt: number, playerPos: THREE.Vector3): void {
+    const fishing = this.fishing;
+    if (!fishing) return;
+    if (this.equipped()?.kind !== 'vara_pesca'
+      || Math.hypot(fishing.x - playerPos.x, fishing.z - playerPos.z) > 16) {
+      this.endFishing();
+      return;
+    }
+    fishing.t += dt;
+    const now = performance.now() * 0.001;
+    if (fishing.state === 'esperando' && fishing.t >= fishing.biteAt) {
+      fishing.state = 'beliscando';
+      fishing.biteLeft = 1.15;
+      sounds.fishing('belisca', fishing);
+      this.showTextPopup('Beliscou! Clique para fisgar!', 'peixe');
+      this.refreshPrompt();
+    } else if (fishing.state === 'beliscando') {
+      fishing.biteLeft -= dt;
+      if (fishing.biteLeft <= 0) {
+        sounds.fishing('recolher', fishing);
+        this.showTextPopup('O peixe escapou… lance de novo', 'vara_pesca');
+        this.endFishing();
+        return;
+      }
+    }
+    if (this.bobber) {
+      const dip = fishing.state === 'beliscando'
+        ? -0.16 + Math.sin(now * 22) * 0.03
+        : Math.sin(now * 2.2 + fishing.x) * 0.035;
+      this.bobber.position.set(fishing.x, 0.05 + dip, fishing.z);
+    }
+    if (this.fishingLine) {
+      const pos = this.fishingLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const dir = this.lastCamDir;
+      pos.setXYZ(0,
+        playerPos.x + dir.x * 1.3, playerPos.y + 0.05, playerPos.z + dir.z * 1.3);
+      pos.setXYZ(1, fishing.x, 0.12, fishing.z);
+      pos.needsUpdate = true;
+    }
+  }
+
+  // --- Barco ---------------------------------------------------------
+
+  private placeBoat(): void {
+    if (this.inventory.barco <= 0) return;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    let spot: { x: number; z: number } | null = null;
+    for (const dist of [4.2, 5.5, 3.2, 7]) {
+      const x = this.lastPlayerPos.x + dir.x * dist;
+      const z = this.lastPlayerPos.z + dir.z * dist;
+      if (this.groundHeightAt(x, z) < -0.4) {
+        spot = { x, z };
+        break;
+      }
+    }
+    if (!spot) {
+      this.showTextPopup('Mire em água funda para colocar o barco', 'barco');
+      return;
+    }
+    this.inventory.barco--;
+    this.placed.push({
+      kind: 'barco', x: spot.x, y: -0.12, z: spot.z,
+      rot: Math.atan2(dir.x, dir.z),
+      boat: { speed: 0, grounded: false, cargoLogId: null },
+    });
+    sounds.boat('casco', spot, 1);
+    this.rebuildPlaced();
+    this.togglePanel(false);
+    this.showTextPopup('Barco na água — mire nele e embarque', 'barco');
+    this.refreshCounts();
+    this.refreshPanel();
+    this.save();
+  }
+
+  private boardBoat(pl: PlacedStructure): void {
+    if (!pl.boat || this.boatAboard) return;
+    const held = this.heldLog();
+    if (held) {
+      // Tronco segurado vai de carga no casco.
+      held.state = 'barco';
+      pl.boat.cargoLogId = held.id;
+      this.heldLogId = null;
+      this.showTextPopup('Tronco acomodado no casco', 'madeira');
+    }
+    this.boatAboard = pl;
+    this.aimedBoat = null;
+    this.onBoatMode?.(true);
+    sounds.boat('casco', pl, 0.7);
+    this.showTextPopup('Embarcado — W rema, A/D vira, S freia, E desembarca', 'barco');
+    this.refreshHand();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  private disembarkBoat(playerPos: THREE.Vector3): void {
+    const pl = this.boatAboard;
+    if (!pl?.boat) return;
+    // Desembarca para o lado mais raso (margem).
+    const sideX = Math.cos(pl.rot);
+    const sideZ = -Math.sin(pl.rot);
+    const left = this.groundHeightAt(pl.x + sideX * 2.2, pl.z + sideZ * 2.2);
+    const right = this.groundHeightAt(pl.x - sideX * 2.2, pl.z - sideZ * 2.2);
+    const sign = left >= right ? 1 : -1;
+    const x = pl.x + sideX * 2.2 * sign;
+    const z = pl.z + sideZ * 2.2 * sign;
+    playerPos.set(
+      x,
+      Math.max(this.groundHeightAt(x, z), -0.6) + CONFIG.player.eyeHeight,
+      z,
+    );
+    const cargo = pl.boat.cargoLogId
+      ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
+    if (cargo) {
+      cargo.state = LOG_SPECS[cargo.size].carry === 'arrastar'
+        ? 'arrastando' : 'carregando';
+      this.heldLogId = cargo.id;
+      pl.boat.cargoLogId = null;
+    }
+    pl.boat.speed = 0;
+    this.boatAboard = null;
+    this.onBoatMode?.(false);
+    sounds.boat('casco', pl, 0.5);
+    this.showTextPopup('Desembarcou', 'barco');
+    this.refreshHand();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  private updateBoat(dt: number, playerPos: THREE.Vector3): void {
+    // Barcos soltos boiam parados; só o embarcado se move.
+    for (const pl of this.placed) {
+      if (pl.kind !== 'barco' || !pl.boat) continue;
+      const group = this.placedGroups.get(pl);
+      const now = performance.now() * 0.001;
+      const ground = this.groundHeightAt(pl.x, pl.z);
+      pl.y = Math.max(ground + 0.08, -0.04)
+        + (ground < -0.4 ? Math.sin(now * 1.4 + pl.x) * 0.035 : 0);
+      if (group) {
+        group.position.set(pl.x, pl.y, pl.z);
+        group.rotation.order = 'YXZ';
+        group.rotation.y = pl.rot;
+        group.rotation.x = ground < -0.4
+          ? Math.sin(now * 1.1 + pl.z) * 0.02
+            - (pl.boat.speed ?? 0) * 0.012 : 0;
+        group.rotation.z = ground < -0.4
+          ? Math.sin(now * 0.9 + pl.x * 0.7) * 0.025 : 0;
+      }
+      const cargo = pl.boat.cargoLogId
+        ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
+      if (cargo) {
+        cargo.x = pl.x + Math.sin(pl.rot) * 0.9;
+        cargo.z = pl.z + Math.cos(pl.rot) * 0.9;
+        cargo.y = pl.y + 0.42;
+        cargo.rot = pl.rot;
+        this.syncLogVisual(cargo);
+      }
+    }
+    const pl = this.boatAboard;
+    if (!pl?.boat) return;
+    const input = this.boatInput?.() ?? { x: 0, z: 0, run: false };
+    const boat = pl.boat;
+    const forward = -input.z; // W = -1
+    const maxSpeed = input.run ? 5.0 : 4.2;
+    if (forward > 0.05) {
+      boat.speed += (boat.grounded ? 0.25 : 1.55) * forward * dt;
+    } else if (forward < -0.05) {
+      boat.speed += 1.1 * forward * dt; // freio e ré devagar
+    }
+    // Inércia: o casco desliza e perde velocidade devagar.
+    boat.speed *= Math.exp(-dt * (boat.grounded ? 1.6 : 0.32));
+    boat.speed = Math.max(-1.3, Math.min(maxSpeed, boat.speed));
+    // Virar remando: mais velocidade, mais resposta; parado, gira devagar.
+    const turnRate = 0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16;
+    pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
+    const fx = Math.sin(pl.rot);
+    const fz = Math.cos(pl.rot);
+    const bowGround = this.groundHeightAt(
+      pl.x + fx * 2.5 * Math.sign(boat.speed || 1),
+      pl.z + fz * 2.5 * Math.sign(boat.speed || 1),
+    );
+    if (bowGround > -0.28 && Math.abs(boat.speed) > 0.45) {
+      if (!boat.grounded) {
+        sounds.boat('encalhar', pl, 1);
+        this.showTextPopup(
+          'Encalhou na areia — reme para trás (S) ou desembarque (E)',
+          'barco',
+        );
+      }
+      boat.grounded = true;
+      boat.speed *= 0.25;
+    } else if (boat.grounded && bowGround < -0.45) {
+      boat.grounded = false;
+    }
+    pl.x += fx * boat.speed * dt;
+    pl.z += fz * boat.speed * dt;
+    // Sons do gesto: remada ritmada e casco deslizando.
+    this.rowSoundT -= dt;
+    if (forward > 0.05 && this.rowSoundT <= 0) {
+      this.rowSoundT = input.run ? 0.85 : 1.15;
+      sounds.boat('remar', pl, Math.min(1, Math.abs(boat.speed) / 3 + 0.3));
+    }
+    this.hullSoundT -= dt;
+    if (Math.abs(boat.speed) > 0.7 && this.hullSoundT <= 0) {
+      this.hullSoundT = 1.6;
+      sounds.boat('casco', pl, Math.min(1, Math.abs(boat.speed) / 4));
+    }
+    // Corpo sentado no banco, acompanhando o casco.
+    playerPos.set(
+      pl.x - fx * 0.55,
+      pl.y + 1.28,
+      pl.z - fz * 0.55,
+    );
+    this.lastPlayerPos.copy(playerPos);
+  }
+
   // --- Fogueira / abrigo colocáveis ----------------------------------------
 
   private placeStructure(kind: PlacedKind | 'tripe'): void {
+    if (kind === 'barco') {
+      this.placeBoat();
+      return;
+    }
     if (isCampfireKind(kind)) {
       this.startCampfirePlacement(kind);
       return;
@@ -4637,7 +5431,7 @@ export class ResourceSystem {
       this.mountTripe(pl);
       return;
     }
-    const placedKind = kind as PlacedKind;
+    const placedKind = kind as Exclude<PlacedKind, 'lampiao'>;
     if (this.inventory[placedKind] <= 0) return;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
     const x = this.lastPlayerPos.x + dir.x * 2.3;
@@ -5161,6 +5955,7 @@ export class ResourceSystem {
   private rebuildPlaced(): void {
     this.placedGroup.clear();
     this.fireVisuals.clear();
+    this.placedFlames.clear();
     this.placedGroups.clear();
     this.placedBillboards.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
@@ -5177,7 +5972,118 @@ export class ResourceSystem {
       const g = new THREE.Group();
       g.position.set(pl.x, pl.y, pl.z);
       g.rotation.y = pl.rot;
-      if (false) {
+      if (pl.kind === 'lampiao') {
+        // Lampião no chão ou pendurado: base, cuba, armação,
+        // chama protegida e luz estável própria.
+        const base = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.16, 0.2, 0.09, 9), stoneMat,
+        );
+        base.position.y = 0.05;
+        base.castShadow = true;
+        g.add(base);
+        const bowl = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.15, 0.08, 0.12, 9),
+          new THREE.MeshStandardMaterial({ color: 0xf2c9b8, flatShading: true, roughness: 0.65 }),
+        );
+        bowl.position.y = 0.15;
+        g.add(bowl);
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * Math.PI * 2 + 0.4;
+          const post = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.02, 0.02, 0.55, 5), woodMat,
+          );
+          post.position.set(Math.cos(a) * 0.15, 0.36, Math.sin(a) * 0.15);
+          post.castShadow = true;
+          g.add(post);
+        }
+        const ringTop = new THREE.Mesh(
+          new THREE.TorusGeometry(0.155, 0.02, 5, 14), woodMat,
+        );
+        ringTop.rotation.x = Math.PI / 2;
+        ringTop.position.y = 0.64;
+        g.add(ringTop);
+        const handle = new THREE.Mesh(
+          new THREE.TorusGeometry(0.12, 0.018, 5, 12, Math.PI), woodMat,
+        );
+        handle.position.y = 0.64;
+        g.add(handle);
+        const flame = new THREE.Mesh(
+          new THREE.ConeGeometry(0.055, 0.22, 8),
+          new THREE.MeshBasicMaterial({ color: 0xffc46a, transparent: true, opacity: 0.95 }),
+        );
+        flame.position.y = 0.32;
+        flame.visible = pl.lamp?.tool.lit === true;
+        g.add(flame);
+        const light = new THREE.PointLight(0xffb45e, flame.visible ? 14 : 0, 15, 1.7);
+        light.position.y = 0.45;
+        g.add(light);
+        this.placedFlames.set(pl, { flame, light });
+      } else if (pl.kind === 'barco') {
+        // Casco de troncos/tábuas amarradas: fundo de peças
+        // longitudinais, bordas levantadas, proa/popa estreitas,
+        // banco e remo. Eixo local Z, proa em +Z.
+        const hullMat = new THREE.MeshStandardMaterial({
+          color: 0xa97c4c, flatShading: true, roughness: 1,
+        });
+        const darkMat = new THREE.MeshStandardMaterial({
+          color: 0x6e4c28, flatShading: true, roughness: 1,
+        });
+        for (let i = -2; i <= 2; i++) {
+          const plank = new THREE.Mesh(
+            new THREE.BoxGeometry(0.34, 0.12, 4.4 - Math.abs(i) * 0.5), hullMat,
+          );
+          plank.position.set(i * 0.34, 0.12 + Math.abs(i) * 0.05, 0);
+          plank.castShadow = true;
+          plank.receiveShadow = true;
+          g.add(plank);
+        }
+        for (const side of [-1, 1]) {
+          const rail = new THREE.Mesh(
+            new THREE.BoxGeometry(0.14, 0.34, 3.9), darkMat,
+          );
+          rail.position.set(side * 0.82, 0.38, 0);
+          rail.rotation.z = side * -0.22;
+          rail.castShadow = true;
+          g.add(rail);
+          for (const t of [-1.5, -0.5, 0.5, 1.5]) {
+            const lash = new THREE.Mesh(
+              new THREE.TorusGeometry(0.1, 0.028, 5, 10),
+              new THREE.MeshStandardMaterial({ color: 0xc2a878, flatShading: true, roughness: 1 }),
+            );
+            lash.position.set(side * 0.84, 0.36, t);
+            lash.rotation.y = Math.PI / 2;
+            g.add(lash);
+          }
+        }
+        for (const end of [-1, 1]) {
+          const tip = new THREE.Mesh(
+            new THREE.ConeGeometry(0.62, 1.15, 4), hullMat,
+          );
+          tip.position.set(0, 0.3, end * 2.35);
+          tip.rotation.x = end * Math.PI / 2;
+          tip.rotation.y = Math.PI / 4;
+          tip.scale.set(1.25, 1, 0.55);
+          tip.castShadow = true;
+          g.add(tip);
+        }
+        const seat = new THREE.Mesh(
+          new THREE.BoxGeometry(1.35, 0.09, 0.42), darkMat,
+        );
+        seat.position.set(0, 0.42, -0.55);
+        seat.castShadow = true;
+        g.add(seat);
+        const oar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.03, 0.035, 2.1, 6), woodMat,
+        );
+        oar.position.set(0.55, 0.5, -0.2);
+        oar.rotation.set(0.5, 0.3, 1.15);
+        g.add(oar);
+        const blade = new THREE.Mesh(
+          new THREE.BoxGeometry(0.16, 0.05, 0.55), darkMat,
+        );
+        blade.position.set(1.28, 0.22, 0.28);
+        blade.rotation.set(0.4, 0.3, 0.4);
+        g.add(blade);
       } else if (pl.kind === 'mesa') {
         // Mesa de trabalho: tampo de tábuas, pernas e travessas.
         const topMat = new THREE.MeshStandardMaterial({ color: 0xa97c4c, flatShading: true, roughness: 1 });
@@ -5249,6 +6155,7 @@ export class ResourceSystem {
     // Impostor de cada estrutura colocada (v7): longe vira a
     // imagem dela; perto, modelo de verdade com pose e fogo.
     for (const pl of this.placed) {
+      if (pl.kind === 'lampiao' || pl.kind === 'barco') continue;
       const kind: BillboardKind = isCampfireKind(pl.kind)
         ? 'fogueira'
         : pl.kind === 'mesa' ? 'mesa' : 'abrigo';
@@ -6091,6 +6998,7 @@ export class ResourceSystem {
         this.syncLogVisual(log);
         continue;
       }
+      if (log.state === 'barco') continue; // carga: o casco posiciona
       // No chão: só simula perto do jogador ou caindo.
       const dist = Math.hypot(log.x - playerPos.x, log.z - playerPos.z);
       const vy = this.logVy.get(log.id) ?? 0;
@@ -6129,7 +7037,11 @@ export class ResourceSystem {
       this.save();
     }
     if (this.clockEl) {
-      const text = `${formatHour(this.hour)} · ${dayPeriod(this.hour)}`;
+      const season = seasonAt(this.gameHours);
+      // Calendário reduzido (v12): estação + dia dela, sem
+      // mês/ano/data — base para tribo/plantio/colheita depois.
+      const text = `${formatHour(this.hour)} · ${dayPeriod(this.hour)}`
+        + ` · ${season.label} · dia ${season.dayInSeason + 1} de ${SEASON_DAYS}`;
       if (text !== this.lastClockText) {
         this.lastClockText = text;
         this.clockEl.textContent = text;
@@ -6451,8 +7363,29 @@ export class ResourceSystem {
         break;
       }
     }
-    // Escombro de mesa/abrigo desabado: coletável mirando nele.
+    this.updatePortableFire(dt, playerPos);
+    this.updateFishing(dt, playerPos);
+    this.updateBoat(dt, playerPos);
+    // Lampião/barco mirados (recolher/embarcar).
+    this.aimedLamp = null;
+    this.aimedBoat = null;
+    if (!this.boatAboard) {
+      for (const pl of this.placed) {
+        if (pl.kind !== 'lampiao' && pl.kind !== 'barco') continue;
+        tmpVec.set(pl.x, pl.y + (pl.kind === 'barco' ? 0.5 : 0.4), pl.z)
+          .sub(playerPos);
+        const dist = tmpVec.length();
+        const maxDist = pl.kind === 'barco' ? reach + 1.6 : reach + 0.3;
+        if (dist > maxDist) continue;
+        if (tmpVec.normalize().dot(tmpDir) > 0.8 || dist < 1.4) {
+          if (pl.kind === 'lampiao') this.aimedLamp = pl;
+          else this.aimedBoat = pl;
+        }
+      }
+    }
     this.aimedRubble = null;
+    // Escombro de mesa/abrigo desabado: coletável mirando nele.
+
     let rubbleDist = Infinity;
     for (const pl of this.placed) {
       if (!pl.collapsed || (pl.kind !== 'mesa'

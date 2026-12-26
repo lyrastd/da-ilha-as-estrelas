@@ -2,7 +2,14 @@ import { clamp, lerp, smoothstep } from './noise';
 import { hourOfDay, sunState } from './daynight';
 
 /**
- * Clima estrategicamente leve (Camada 5 · v3/v9): lógica pura.
+ * Clima estrategicamente leve (Camada 5 · v3/v9/v12): lógica pura.
+ *
+ * v12: estações de 6 dias de jogo (ano de 24 dias = 4h48 reais),
+ * frentes sorteadas por janela de 6 h de jogo (3 min reais) com
+ * chances comparadas a clima tropical real — estação úmida chove
+ * mais, tarde convectiva aperta, inverno seco alivia — e quatro
+ * variações: chuva leve, chuva forte, tempestade com vento e
+ * tempestade elétrica (só esta tem relâmpago/raio/trovão).
  *
  * v9: taxa de nebulosidade própria — limpo, parcialmente
  * nublado e nublado se sucedem devagar — e a chuva deixa de
@@ -19,8 +26,139 @@ import { hourOfDay, sunState } from './daynight';
 export type WeatherPhase =
   | 'limpo' | 'fechando' | 'chuva' | 'aliviando' | 'secando';
 
+/** Variações de tempestade (v12); elétrica é a única com raio. */
+export type StormKind =
+  | 'nenhuma' | 'chuva-leve' | 'chuva-forte'
+  | 'tempestade-vento' | 'tempestade-eletrica';
+
+export type Season = 'primavera' | 'verao' | 'outono' | 'inverno';
+
+/** Estação dura 6 dias de jogo; ano = 24 dias (4h48 reais). */
+export const SEASON_DAYS = 6;
+export const YEAR_DAYS = SEASON_DAYS * 4;
+/** Janela de sorteio da frente: 6 h de jogo = 3 min reais. */
+export const FRONT_WINDOW_HOURS = 6;
+
+export interface SeasonState {
+  season: Season;
+  label: string;
+  /** Dia absoluto desde o início (0 = primeiro dia). */
+  day: number;
+  dayOfYear: number;
+  dayInSeason: number;
+  /** 0 no começo da estação, 1 no fim (transição suave). */
+  progress: number;
+  /** Temperatura relativa 0–1 da estação. */
+  temperature: number;
+  /** Multiplicador do calor tremulando. */
+  heatFactor: number;
+  /** Cor da vegetação na estação (multiplicador RGB). */
+  vegetationTint: [number, number, number];
+  /** Atividade leve da fauna: inverno recolhe, verão agita. */
+  faunaActivity: number;
+}
+
+const SEASONS: readonly {
+  season: Season; label: string; temperature: number;
+  heatFactor: number; vegetationTint: [number, number, number];
+  faunaActivity: number; rainChance: number;
+  shares: Record<Exclude<StormKind, 'nenhuma'>, number>;
+}[] = [
+  { season: 'primavera', label: 'primavera', temperature: 0.62,
+    heatFactor: 0.85, vegetationTint: [0.92, 1.08, 0.9],
+    faunaActivity: 1.05, rainChance: 0.40,
+    shares: { 'chuva-leve': 0.42, 'chuva-forte': 0.28,
+      'tempestade-vento': 0.16, 'tempestade-eletrica': 0.14 } },
+  { season: 'verao', label: 'verão', temperature: 0.9,
+    heatFactor: 1.2, vegetationTint: [0.85, 1.05, 0.78],
+    faunaActivity: 1.12, rainChance: 0.56,
+    shares: { 'chuva-leve': 0.34, 'chuva-forte': 0.30,
+      'tempestade-vento': 0.14, 'tempestade-eletrica': 0.22 } },
+  { season: 'outono', label: 'outono', temperature: 0.55,
+    heatFactor: 0.7, vegetationTint: [1.12, 0.92, 0.68],
+    faunaActivity: 0.95, rainChance: 0.44,
+    shares: { 'chuva-leve': 0.44, 'chuva-forte': 0.27,
+      'tempestade-vento': 0.19, 'tempestade-eletrica': 0.10 } },
+  { season: 'inverno', label: 'inverno', temperature: 0.28,
+    heatFactor: 0.35, vegetationTint: [0.88, 0.94, 0.86],
+    faunaActivity: 0.82, rainChance: 0.26,
+    shares: { 'chuva-leve': 0.56, 'chuva-forte': 0.24,
+      'tempestade-vento': 0.15, 'tempestade-eletrica': 0.05 } },
+];
+
+/** Estação/dia determinísticos pelas horas acumuladas (save). */
+export function seasonAt(totalHours: number): SeasonState {
+  const day = Math.max(0, Math.floor(totalHours / 24));
+  const dayOfYear = day % YEAR_DAYS;
+  const index = Math.floor(dayOfYear / SEASON_DAYS);
+  const spec = SEASONS[index];
+  const dayInSeason = dayOfYear % SEASON_DAYS;
+  const progress = clamp(
+    (dayInSeason + hourOfDay(totalHours) / 24) / SEASON_DAYS, 0, 1,
+  );
+  // Transição suave de cor/temperatura na virada da estação.
+  const next = SEASONS[(index + 1) % 4];
+  const blend = smoothstep(0.82, 1, progress);
+  const mix3 = (a: [number, number, number], b: [number, number, number]):
+  [number, number, number] => [
+    lerp(a[0], b[0], blend), lerp(a[1], b[1], blend),
+    lerp(a[2], b[2], blend),
+  ];
+  return {
+    season: spec.season, label: spec.label, day, dayOfYear,
+    dayInSeason, progress,
+    temperature: lerp(spec.temperature, next.temperature, blend),
+    heatFactor: lerp(spec.heatFactor, next.heatFactor, blend),
+    vegetationTint: mix3(spec.vegetationTint, next.vegetationTint),
+    faunaActivity: lerp(spec.faunaActivity, next.faunaActivity, blend),
+  };
+}
+
+/**
+ * Chances declaradas (v12), comparadas a clima tropical real e
+ * reduzidas ao ritmo do jogo: por janela de 6 h de jogo, chance
+ * base da estação × fator da hora (tarde convectiva 14–19h
+ * aperta ×1,3; madrugada/manhã aliviam). Condicional é a fatia
+ * de cada variação quando chove; absoluta = chuva × fatia.
+ */
+export function stormChances(season: Season, hour: number): {
+  rainChance: number;
+  conditional: Record<Exclude<StormKind, 'nenhuma'>, number>;
+  absolute: Record<Exclude<StormKind, 'nenhuma'>, number>;
+} {
+  const spec = SEASONS.find((s) => s.season === season) ?? SEASONS[0];
+  const h = hourOfDay(hour);
+  const hourFactor = h >= 14 && h < 19 ? 1.3
+    : h >= 11 && h < 14 ? 1.1
+      : h >= 19 && h < 23 ? 1.0
+        : h >= 6 && h < 11 ? 0.8 : 0.9;
+  const rainChance = clamp(spec.rainChance * hourFactor, 0, 0.78);
+  const conditional = { ...spec.shares };
+  const absolute = Object.fromEntries(
+    Object.entries(conditional).map(([k, v]) => [k, rainChance * v]),
+  ) as Record<Exclude<StormKind, 'nenhuma'>, number>;
+  return { rainChance, conditional, absolute };
+}
+
+export const STORM_LABELS: Record<StormKind, string> = {
+  nenhuma: 'sem chuva',
+  'chuva-leve': 'chuva leve',
+  'chuva-forte': 'chuva forte',
+  'tempestade-vento': 'tempestade com vento',
+  'tempestade-eletrica': 'tempestade elétrica',
+};
+
 export interface ClimateState {
   phase: WeatherPhase;
+  /** Estação/dia vigentes (v12). */
+  season: SeasonState;
+  /** Variação da frente atual; 'nenhuma' fora de frente. */
+  stormKind: StormKind;
+  stormLabel: string;
+  /** Chance de chuva da janela vigente (declarada, v12). */
+  rainChance: number;
+  /** Relâmpago/raio possíveis: só tempestade elétrica chovendo. */
+  lightning: boolean;
   /** 0 = sem chuva, 1 = chuva forte. */
   rain: number;
   /** Céu fechando (0 limpo, 1 encoberto) = taxa de nebulosidade. */
@@ -63,7 +201,6 @@ export interface ClimatePlace {
   humidity: number;
 }
 
-const CYCLE_HOURS = 18;
 
 function hash01(n: number): number {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -120,11 +257,17 @@ export function cloudinessAt(totalHours: number): number {
   const shifted = totalHours + 15.5; // manhã/meio-dia do 1º dia limpos
   const knot = Math.floor(shifted / knotHours);
   const t = (shifted - knot * knotHours) / knotHours;
+  // Estação empurra a taxa: verão úmido fecha mais, inverno
+  // seco abre (v12) — mesmo sorteio, limiares deslocados.
+  const season = seasonAt(totalHours).season;
+  const wet = season === 'verao' ? 0.14
+    : season === 'inverno' ? -0.16
+      : season === 'outono' ? 0.04 : 0;
   const target = (k: number): number => {
     const h = hash01(k * 3 + 771);
     const within = hash01(k * 5 + 913);
-    if (h < 0.34) return 0.06 + within * 0.2; // limpo
-    if (h < 0.72) return 0.36 + within * 0.28; // parcial
+    if (h < 0.34 - wet) return 0.06 + within * 0.2; // limpo
+    if (h < 0.72 - wet) return 0.36 + within * 0.28; // parcial
     return 0.74 + within * 0.22; // nublado
   };
   const eased = t * t * (3 - 2 * t);
@@ -132,67 +275,146 @@ export function cloudinessAt(totalHours: number): number {
 }
 
 /**
- * Chuva do ciclo: cada ciclo de 18 h de jogo tem uma frente com
- * começo/força próprios. O deslocamento faz o jogo começar limpo
- * de manhã e a primeira chuva chegar depois de algumas horas.
+ * Frente de chuva por janela (v12): a cada 6 h de jogo sorteia,
+ * deterministicamente pela seed das horas, se chove — chance da
+ * estação × hora (stormChances) — e qual variação. Nem toda
+ * janela chove, nem toda tempestade é elétrica. Primeira manhã
+ * nasce limpa. Duração/picos por variação, intervalos já na
+ * escala do dia de 12 min: frente de 1,2–2,6 h de jogo dura
+ * 36–78 s reais de chuva.
  */
-export function rainCycle(totalHours: number): {
+const STORM_PROFILE: Record<Exclude<StormKind, 'nenhuma'>, {
+  peak: [number, number]; hold: [number, number]; wind: number;
+}> = {
+  'chuva-leve': { peak: [0.3, 0.46], hold: [0.8, 1.4], wind: 0.34 },
+  'chuva-forte': { peak: [0.66, 0.9], hold: [1.0, 1.8], wind: 0.55 },
+  'tempestade-vento': { peak: [0.52, 0.76], hold: [0.9, 1.6], wind: 0.92 },
+  'tempestade-eletrica': { peak: [0.72, 1], hold: [0.8, 1.5], wind: 0.68 },
+};
+
+export interface RainFront {
   phase: WeatherPhase; rain: number; cloudCover: number;
   wetness: number; thunder: boolean; frontProgress: number;
-} {
-  const shifted = totalHours - 5.5;
-  const cycle = Math.floor(shifted / CYCLE_HOURS);
-  const t = shifted - cycle * CYCLE_HOURS;
-  const start = 7.2 + hash01(cycle) * 2.2;
-  const peak = 0.58 + hash01(cycle + 101) * 0.38;
-  const ramp = 0.75;
-  const hold = 1.5 + hash01(cycle + 202) * 1.1;
-  const ease = 1.0;
+  stormKind: StormKind; rainChance: number; wind: number;
+}
+
+export function rainCycle(totalHours: number): RainFront {
+  return rainCycleCore(totalHours, true);
+}
+
+function rainCycleCore(totalHours: number, inherit = false): RainFront {
+  const windowIndex = Math.floor(totalHours / FRONT_WINDOW_HOURS);
+  const windowStart = windowIndex * FRONT_WINDOW_HOURS;
+  const t = totalHours - windowStart;
+  const centerHour = windowStart + FRONT_WINDOW_HOURS / 2;
+  const season = seasonAt(centerHour).season;
+  const chances = stormChances(season, centerHour);
+  const dry: RainFront = {
+    phase: 'limpo', rain: 0, cloudCover: 0, wetness: 0,
+    thunder: false, frontProgress: 0, stormKind: 'nenhuma',
+    rainChance: chances.rainChance, wind: 0.28,
+  };
+  // Janela anterior pode estar secando (terra molhada atravessa
+  // a fronteira da janela sem salto).
+  const prevWet = inherit ? previousWetness(totalHours) : 0;
+  if (windowStart < 15) return { ...dry, wetness: prevWet };
+  if (hash01(windowIndex * 7) >= chances.rainChance) {
+    return {
+      ...dry, wetness: prevWet,
+      phase: prevWet > 0.03 ? 'secando' : 'limpo',
+    };
+  }
+  // Variação pela fatia condicional da estação.
+  const roll = hash01(windowIndex * 11 + 2027);
+  let stormKind: Exclude<StormKind, 'nenhuma'> = 'chuva-leve';
+  let acc = 0;
+  for (const [kind, share] of Object.entries(chances.conditional)) {
+    acc += share;
+    if (roll < acc) {
+      stormKind = kind as Exclude<StormKind, 'nenhuma'>;
+      break;
+    }
+    stormKind = kind as Exclude<StormKind, 'nenhuma'>;
+  }
+  const profile = STORM_PROFILE[stormKind];
+  const start = 0.9 + hash01(windowIndex * 13 + 3037) * 1.9;
+  const peak = lerp(profile.peak[0], profile.peak[1],
+    hash01(windowIndex * 17 + 4049));
+  const ramp = 0.55;
+  const hold = lerp(profile.hold[0], profile.hold[1],
+    hash01(windowIndex * 19 + 5051));
+  const ease = 0.8;
   const rainEnd = start + ramp + hold + ease;
   let rain = 0;
   let phase: WeatherPhase = 'limpo';
-  if (t >= start - 1.4 && t < start) {
+  if (t >= start - 1.1 && t < start) {
     phase = 'fechando';
   } else if (t >= start && t < start + ramp) {
     phase = 'chuva';
     rain = peak * smoothstep(start, start + ramp, t);
   } else if (t >= start + ramp && t < start + ramp + hold) {
     phase = 'chuva';
-    // Aperta e alivia dentro do trecho forte, sem metrônomo.
-    const wave = 0.88 + 0.12 * Math.sin((t - start) * 5.1 + cycle);
+    const wave = 0.88 + 0.12 * Math.sin((t - start) * 5.1 + windowIndex);
     rain = peak * wave;
   } else if (t >= start + ramp + hold && t < rainEnd) {
     phase = 'aliviando';
     rain = peak * (1 - smoothstep(start + ramp + hold, rainEnd, t));
-  } else if (t >= rainEnd && t < rainEnd + 3.2) {
+  } else if (t >= rainEnd && t < rainEnd + 2.6) {
     phase = 'secando';
   }
-  // Frente carregada mantém o céu nublado do começo ao fim
-  // da chuva (v9): nunca abre ao começar a chover.
   const cloudCover = phase === 'fechando'
-    ? smoothstep(start - 1.4, start, t) * 0.88
+    ? smoothstep(start - 1.1, start, t) * 0.88
     : phase === 'chuva'
       ? clamp(0.82 + rain * 0.22, 0, 1)
       : phase === 'aliviando'
         ? clamp(0.7 + rain * 0.3, 0, 1)
         : clamp(phase === 'secando'
-          ? 0.55 * (1 - smoothstep(rainEnd, rainEnd + 2.4, t)) : 0, 0, 1);
-  // Molha durante a frente e seca em ~3 h de jogo depois dela.
-  const wetness = t < start ? 0
+          ? 0.55 * (1 - smoothstep(rainEnd, rainEnd + 2, t)) : 0, 0, 1);
+  const wetness = Math.max(prevWet, t < start ? 0
     : t < rainEnd
-      ? clamp(0.25 + rain * 0.85, 0, 1)
-      : clamp(1 - smoothstep(rainEnd, rainEnd + 3.2, t), 0, 1);
+      ? clamp(0.2 + rain * 0.9, 0, 1)
+      : clamp(1 - smoothstep(rainEnd, rainEnd + 2.6, t), 0, 1));
   const frontProgress = phase === 'fechando'
-    ? smoothstep(start - 1.4, start, t) * 0.15
+    ? smoothstep(start - 1.1, start, t) * 0.15
     : phase === 'chuva'
       ? 0.15 + 0.65 * clamp((t - start) / (ramp + hold), 0, 1)
       : phase === 'aliviando'
         ? 0.8 + 0.2 * smoothstep(start + ramp + hold, rainEnd, t)
         : phase === 'secando' ? 1 : 0;
+  const active = phase !== 'limpo' && phase !== 'secando';
   return {
-    phase, rain: clamp(rain, 0, 1), cloudCover,
-    wetness, thunder: peak > 0.82 && rain > 0.55, frontProgress,
+    phase, rain: clamp(rain, 0, 1), cloudCover, wetness,
+    // Trovão/raio só na elétrica chovendo de verdade (v12).
+    thunder: stormKind === 'tempestade-eletrica' && rain > 0.35,
+    frontProgress,
+    stormKind: active || phase === 'secando' ? stormKind : 'nenhuma',
+    rainChance: chances.rainChance,
+    wind: profile.wind,
   };
+}
+
+/** Terra ainda molhada da frente da janela anterior. */
+function previousWetness(totalHours: number): number {
+  const windowStart = Math.floor(totalHours / FRONT_WINDOW_HOURS)
+    * FRONT_WINDOW_HOURS;
+  if (windowStart <= 0) return 0;
+  // Amostra o fim da janela anterior sem recursão: se choveu
+  // perto do fim dela, a umidade decai nas primeiras horas.
+  const probe = rainCycleShallow(windowStart - 0.01);
+  if (probe.rain <= 0.03 && probe.wetness <= 0.03) return 0;
+  const since = totalHours - windowStart;
+  return clamp(probe.wetness * (1 - smoothstep(0, 2.6, since)), 0, 1);
+}
+
+/** rainCycle sem a umidade herdada (evita recursão). */
+function rainCycleShallow(totalHours: number): RainFront {
+  const saved = totalHours;
+  // Reusa a conta principal num instante em que a herdada é a
+  // da janela retrasada — profundidade limitada a um nível
+  // porque previousWetness só sonda o fim da janela anterior
+  // e o decaimento já cobre o resto.
+  void saved;
+  return rainCycleCore(totalHours, false);
 }
 
 export function climateAt(
@@ -202,6 +424,7 @@ export function climateAt(
   const hour = hourOfDay(totalHours);
   const sun = sunState(hour);
   const cycle = rainCycle(totalHours);
+  const season = seasonAt(totalHours);
   const humidity = clamp(place.humidity, 0, 1);
 
   // Nebulosidade = maior entre a taxa do tempo e a frente
@@ -214,10 +437,12 @@ export function climateAt(
     smoothstep(0.3, 0.95, cloudiness) * 0.72 + cycle.rain * 0.45, 0, 1,
   );
   // Calor tremulando só em tempo limpo quente (v9).
-  const heat = smoothstep(10, 13, hour)
+  // Calor pela estação (v12): verão treme forte, inverno quase
+  // não — mesma hora, leitura térmica diferente.
+  const heat = clamp(smoothstep(10, 13, hour)
     * (1 - smoothstep(15.5, 17.6, hour))
     * sun.daylight * (1 - smoothstep(0.18, 0.45, cloudiness))
-    * (1 - cycle.rain);
+    * (1 - cycle.rain) * season.heatFactor, 0, 1);
   const duskDust = sun.twilight * (hour > 12 ? 1 : 0.35)
     * (1 - cycle.rain * 0.85);
   const nightFog = (1 - sun.daylight)
@@ -243,13 +468,23 @@ export function climateAt(
   fogNear = Math.max(10, fogNear);
   fogFar = Math.max(fogNear + 55, fogFar);
 
+  // Vento da variação (v12): tempestade com vento manda no
+  // vento mesmo com chuva média; leve mal mexe nas folhas.
   const wind = clamp(
-    0.28 + cloudiness * 0.3 + cycle.rain * 0.42
-      + heat * 0.08,
+    Math.max(
+      0.28 + cloudiness * 0.3 + cycle.rain * 0.42 + heat * 0.08,
+      cycle.phase === 'chuva' || cycle.phase === 'fechando'
+        ? cycle.wind * (0.55 + cycle.rain * 0.6) : 0,
+    ),
     0, 1,
   );
   return {
     phase: cycle.phase,
+    season,
+    stormKind: cycle.stormKind,
+    stormLabel: STORM_LABELS[cycle.stormKind],
+    rainChance: cycle.rainChance,
+    lightning: cycle.thunder,
     rain: cycle.rain,
     cloudCover: cloudiness,
     cloudiness,

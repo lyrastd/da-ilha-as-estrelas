@@ -389,3 +389,30 @@ export function campfirePlacement(metrics: PlacementMetrics): PlacementVerdict {
 export function campfireRadius(kind: CampfireKind): number {
   return kind === 'fogueira_grande' ? 1.05 : 0.78;
 }
+
+/**
+ * Luz portátil (v12): tocha e lampião queimam o combustível das
+ * próprias partes pelo mesmo sistema da fogueira — cada material
+ * com seu tempo de FUEL_SPECS, parte gasta queimando menos. A
+ * tocha expõe a mecha e queima mais rápido que lenha na fogueira;
+ * o lampião protege a chama na cuba e dura bem mais com o mesmo
+ * combustível. Excedente na construção entra como parte e alonga
+ * a queima sozinho.
+ */
+export type PortableFireKind = 'tocha' | 'lampiao';
+export const PORTABLE_BURN_FACTOR: Record<PortableFireKind, number> = {
+  tocha: 0.55,
+  lampiao: 1.9,
+};
+export function portableFuelSeconds(
+  kind: PortableFireKind,
+  parts: ReadonlyArray<{ item: ItemId; qty: number; condition: number }>,
+): number {
+  let total = 0;
+  for (const part of parts) {
+    const spec = fuelSpec(part.item);
+    if (!spec) continue;
+    total += spec.seconds * part.qty * Math.max(0.05, Math.min(1, part.condition));
+  }
+  return total * PORTABLE_BURN_FACTOR[kind];
+}

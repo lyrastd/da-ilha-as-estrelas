@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
-import { skyPalette, sunState } from './daynight';
+import { moonState, skyPalette, sunState } from './daynight';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 import {
   rainCoverageAt, type ClimateState, type RainCell,
@@ -16,7 +16,7 @@ import { BillboardInstances } from './billboard';
 export interface SkyRig {
   group: THREE.Group;
   sun: THREE.DirectionalLight;
-  update: (elapsed: number, focus: THREE.Vector3, hour: number) => void;
+  update: (elapsed: number, focus: THREE.Vector3, hour: number, totalHours?: number) => void;
   /** 0 = fora d'água, 1 = câmera totalmente submersa. */
   setUnderwater: (amount: number) => void;
   /** Sombra do menu (v18): mapa, borrão e alcance ao redor do jogador. */
@@ -35,6 +35,14 @@ export interface SkyRig {
   rainCells: () => readonly RainCell[];
   /** Quanto chove num ponto do chão: só sob nuvem densa (v9). */
   rainAt: (x: number, z: number) => number;
+  /** Raios que caíram desde a última leitura (v12). */
+  drainLightning: () => LightningStrike[];
+  /** Força um raio agora (bancada/conferência visual). */
+  strikeNow: (focus: THREE.Vector3) => boolean;
+}
+
+export interface LightningStrike {
+  x: number; z: number; height: number;
 }
 
 const SKY_VERT = /* glsl */ `
@@ -255,6 +263,113 @@ export function buildSky(): SkyRig {
   stars.name = 'estrelas';
   group.add(stars);
 
+  // Lua (v12): disco com manchas lunares desenhadas em canvas e
+  // terminador da fase no shader — crescente/gibosa/cheia pelo
+  // calendário reduzido, halo discreto atrás. O luar de verdade
+  // entra na luz direcional no update (fase × altura).
+  const moonCanvas = document.createElement('canvas');
+  moonCanvas.width = 256;
+  moonCanvas.height = 256;
+  {
+    const ctx = moonCanvas.getContext('2d')!;
+    ctx.fillStyle = '#e8ecf2';
+    ctx.beginPath();
+    ctx.arc(128, 128, 126, 0, Math.PI * 2);
+    ctx.fill();
+    // Mares/manchas: círculos suaves determinísticos.
+    const mrng = makeRng(CONFIG.seed ^ 0x100a);
+    for (let i = 0; i < 46; i++) {
+      const a = mrng() * Math.PI * 2;
+      const r = Math.sqrt(mrng()) * 104;
+      const x = 128 + Math.cos(a) * r;
+      const y = 128 + Math.sin(a) * r;
+      const rad = 7 + mrng() * 30;
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, rad);
+      const dark = mrng() > 0.35;
+      grad.addColorStop(0, dark ? 'rgba(148,158,176,0.55)' : 'rgba(245,248,252,0.5)');
+      grad.addColorStop(1, 'rgba(148,158,176,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Crateras pequenas com borda clara.
+    for (let i = 0; i < 60; i++) {
+      const a = mrng() * Math.PI * 2;
+      const r = Math.sqrt(mrng()) * 112;
+      const x = 128 + Math.cos(a) * r;
+      const y = 128 + Math.sin(a) * r;
+      const rad = 2 + mrng() * 6;
+      ctx.strokeStyle = 'rgba(120,130,150,0.5)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  const moonTex = new THREE.CanvasTexture(moonCanvas);
+  const moonMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTex: { value: moonTex },
+      uPhase: { value: 0.5 },
+      uOpacity: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uTex;
+      uniform float uPhase;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r2 = dot(p, p);
+        if (r2 > 1.0) discard;
+        // Terminador: a parte iluminada é a que olha para o sol.
+        // Fase crescente ilumina a direita; minguante, a esquerda.
+        float k = cos(uPhase * 6.2831853);
+        float xb = (uPhase < 0.5 ? k : -k)
+          * sqrt(max(0.0, 1.0 - p.y * p.y));
+        float lit = uPhase < 0.5 ? step(xb, p.x) : step(p.x, xb);
+        vec3 tex = texture2D(uTex, vUv).rgb;
+        float limb = 0.82 + 0.18 * sqrt(max(0.0, 1.0 - r2));
+        vec3 col = tex * limb * mix(0.06, 1.0, lit);
+        float edge = smoothstep(1.0, 0.96, r2);
+        gl_FragColor = vec4(col, uOpacity * edge * mix(0.25, 1.0, lit));
+      }`,
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+  });
+  const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(46, 40), moonMat);
+  moonDisc.name = 'lua';
+  moonDisc.renderOrder = 1;
+  group.add(moonDisc);
+  const haloCanvas = document.createElement('canvas');
+  haloCanvas.width = 128;
+  haloCanvas.height = 128;
+  {
+    const ctx = haloCanvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(210,222,248,0.55)');
+    grad.addColorStop(0.45, 'rgba(190,205,240,0.18)');
+    grad.addColorStop(1, 'rgba(190,205,240,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const moonHaloMat = new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(haloCanvas),
+    transparent: true, opacity: 0, depthWrite: false, fog: false,
+  });
+  const moonHalo = new THREE.Sprite(moonHaloMat);
+  moonHalo.name = 'halo-lua';
+  moonHalo.scale.setScalar(300);
+  group.add(moonHalo);
+
   // Oceano.
   const oceanMat = new THREE.ShaderMaterial({
     vertexShader: OCEAN_VERT,
@@ -439,6 +554,81 @@ export function buildSky(): SkyRig {
   curtains.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   curtains.setColorAt(0, new THREE.Color(0, 0, 0));
   group.add(curtains);
+  // Raio (v12): risco quebrado da nuvem densa ao chão, um
+  // LineSegments pré-alocado (canal principal + ramificações)
+  // e luz pontual do clarão — custo zero fora da elétrica.
+  const BOLT_SEGMENTS = 42;
+  const boltPositions = new Float32Array(BOLT_SEGMENTS * 2 * 3);
+  const boltGeo = new THREE.BufferGeometry();
+  boltGeo.setAttribute('position',
+    new THREE.BufferAttribute(boltPositions, 3));
+  boltGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1200);
+  const boltMat = new THREE.LineBasicMaterial({
+    color: 0xeaf2ff, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+  });
+  const bolt = new THREE.LineSegments(boltGeo, boltMat);
+  bolt.name = 'raio';
+  bolt.frustumCulled = false;
+  bolt.renderOrder = 9;
+  bolt.visible = false;
+  group.add(bolt);
+  const flashLight = new THREE.PointLight(0xdfeaff, 0, 420, 1.1);
+  flashLight.name = 'clarão-do-raio';
+  group.add(flashLight);
+  let lastElapsed = 0;
+  const lightningQueue: LightningStrike[] = [];
+  let strikeAt = -10;
+  let nextStrikeAt = 2.5;
+  let flashAmount = 0;
+  const strikeRng = makeRng(CONFIG.seed ^ 0x9a10);
+  const fireStrike = (focus: THREE.Vector3, nearFocus = false): boolean => {
+    const cells = rainCellList.filter((cell) => cell.intensity > 0.22);
+    if (cells.length === 0) return false;
+    const cell = nearFocus
+      ? cells.sort((a, b) =>
+        Math.hypot(a.x - focus.x, a.z - focus.z)
+        - Math.hypot(b.x - focus.x, b.z - focus.z))[0]
+      : cells[Math.floor(strikeRng() * cells.length)];
+    const angle = strikeRng() * Math.PI * 2;
+    const radius = cell.radius * Math.sqrt(strikeRng()) * 0.75;
+    const x = cell.x + Math.cos(angle) * radius;
+    const z = cell.z + Math.sin(angle) * radius;
+    const topY = cell.height;
+    // Canal principal descendo em zigue-zague que converge.
+    let px = x + (strikeRng() * 2 - 1) * 6;
+    let pz = z + (strikeRng() * 2 - 1) * 6;
+    let py = topY;
+    const mainSegments = 26;
+    for (let i = 0; i < mainSegments; i++) {
+      const t = (i + 1) / mainSegments;
+      const nx = x + (strikeRng() * 2 - 1) * 7 * (1 - t);
+      const nz = z + (strikeRng() * 2 - 1) * 7 * (1 - t);
+      const ny = topY * (1 - t);
+      boltPositions.set([px, py, pz, nx, ny, nz], i * 6);
+      px = nx; pz = nz; py = ny;
+    }
+    // Ramificações curtas saindo do canal.
+    for (let i = mainSegments; i < BOLT_SEGMENTS; i++) {
+      const t = 0.25 + strikeRng() * 0.55;
+      const bx = x + (strikeRng() * 2 - 1) * 5;
+      const bz = z + (strikeRng() * 2 - 1) * 5;
+      const by = topY * (1 - t);
+      boltPositions.set([
+        bx, by, bz,
+        bx + (strikeRng() * 2 - 1) * 14,
+        by - 4 - strikeRng() * 9,
+        bz + (strikeRng() * 2 - 1) * 14,
+      ], i * 6);
+    }
+    (boltGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    flashLight.position.set(x, topY * 0.55, z);
+    strikeAt = lastElapsed;
+    bolt.visible = true;
+    lightningQueue.push({ x, z, height: topY });
+    void focus;
+    return true;
+  };
   const curtainMatrix = new THREE.Matrix4();
   const curtainPos = new THREE.Vector3();
   const curtainScale = new THREE.Vector3();
@@ -474,8 +664,7 @@ export function buildSky(): SkyRig {
   let starBrightness = 1;
   let weather: ClimateState | null = null;
 
-  let lastElapsed = 0;
-  const update = (elapsed: number, focus: THREE.Vector3, hour: number) => {
+  const update = (elapsed: number, focus: THREE.Vector3, hour: number, totalHours?: number) => {
     const rawDt = clamp(elapsed - lastElapsed, 0, 0.5);
     const dt = clamp(rawDt, 0, 0.05);
     lastElapsed = elapsed;
@@ -514,6 +703,36 @@ export function buildSky(): SkyRig {
     hemi.color.setRGB(...palette.mid);
     sun.intensity = sunNow.lightIntensity * (1 - (weather?.cloudCover ?? 0) * 0.58);
     sun.color.setRGB(...palette.sunColor);
+    // Lua (v12): disco/fase/halo e luar de verdade — à noite a
+    // luz direcional vem da lua, com força da fase e da altura;
+    // lua nova ou abaixo do horizonte é noite escura mesmo.
+    {
+      const moon = moonState(totalHours ?? hour);
+      const cloudDim = 1 - (weather?.cloudCover ?? 0) * 0.85;
+      const moonVisible = moon.up
+        ? clamp(1 - sunNow.daylight * 1.15, 0, 1) * cloudDim
+        : 0;
+      moonMat.uniforms.uPhase.value = moon.phase;
+      moonMat.uniforms.uOpacity.value = moonVisible
+        * (0.25 + moon.illumination * 0.75);
+      moonHaloMat.opacity = moonVisible * moon.illumination * 0.5;
+      const moonPos = new THREE.Vector3(
+        focus.x + moon.dirX * 980,
+        moon.dirY * 980,
+        focus.z + moon.dirZ * 980,
+      );
+      moonDisc.position.copy(moonPos);
+      moonDisc.lookAt(focus.x, focus.y, focus.z);
+      moonDisc.visible = moonVisible > 0.01;
+      moonHalo.position.copy(moonPos);
+      moonHalo.visible = moonVisible > 0.01;
+      if (sunNow.night) {
+        sunDir.set(moon.dirX, Math.max(moon.dirY, 0.08), moon.dirZ).normalize();
+        skyMat.uniforms.uSunDir.value.copy(sunDir);
+        sun.intensity = (0.03 + moon.light * 0.42) * cloudDim;
+        sun.color.setRGB(0.72, 0.8, 1.0);
+      }
+    }
     sun.castShadow = shadowEnabled && !sunNow.night;
     // Vapor tingido pela hora: branco de dia, quente no
     // entardecer, azul-escuro à noite, cinza fechando na chuva.
@@ -745,6 +964,33 @@ export function buildSky(): SkyRig {
     }
     curtains.instanceMatrix.needsUpdate = true;
     if (curtains.instanceColor) curtains.instanceColor.needsUpdate = true;
+
+    // Tempestade elétrica (v12): raio só dela, irregular —
+    // clarão em pulsos curtos iluminando nuvem e ilha; o
+    // trovão quem agenda é o main, atrasado pela distância.
+    if (weather?.lightning && elapsed >= nextStrikeAt) {
+      if (fireStrike(focus)) {
+        nextStrikeAt = elapsed + 5 + strikeRng() * 13;
+      } else {
+        nextStrikeAt = elapsed + 1.5;
+      }
+    }
+    const sinceStrike = elapsed - strikeAt;
+    flashAmount = sinceStrike < 0.85
+      ? Math.max(0, Math.exp(-sinceStrike * 6.5)
+        * (0.72 + 0.28 * Math.sin(sinceStrike * 95)))
+      : 0;
+    bolt.visible = flashAmount > 0.04;
+    boltMat.opacity = Math.min(1, flashAmount * 1.6);
+    flashLight.intensity = flashAmount * 2600;
+    if (flashAmount > 0.01) {
+      hemi.intensity += flashAmount * 1.5;
+      sun.intensity += flashAmount * 1.1;
+      for (const key of ['uHorizon', 'uMid', 'uZenith'] as const) {
+        const c = skyMat.uniforms[key].value as THREE.Color;
+        c.lerp(new THREE.Color(0.85, 0.9, 1), flashAmount * 0.4);
+      }
+    }
   };
 
   const setUnderwater = (amount: number) => {
@@ -801,5 +1047,7 @@ export function buildSky(): SkyRig {
     setShadowSettings, setCloudAmount, setBillboardQuality,
     setStarBrightness, setOceanShine,
     setWeather,
+    drainLightning: () => lightningQueue.splice(0),
+    strikeNow: (focus: THREE.Vector3) => fireStrike(focus, true),
   };
 }

@@ -135,3 +135,62 @@ export function formatHour(hour: number): string {
   const m = Math.floor((hour - Math.floor(hour)) * 60);
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
+
+/**
+ * Lua (v12): ciclo de 12 dias de jogo acompanhando o calendário
+ * reduzido (estação de 6 dias = meia lua; ano de 24 = duas luas).
+ * Fase 0 = nova (junto do sol, nasce e põe com ele), 0,5 = cheia
+ * (oposta ao sol: nasce ao pôr do sol, culmina à meia-noite,
+ * põe ao amanhecer). Crescente aparece no céu da tarde/noite;
+ * minguante, no da madrugada/manhã — como na vida real.
+ */
+export const MOON_CYCLE_DAYS = 12;
+export interface MoonState {
+  /** 0 = nova, 0,25 = quarto crescente, 0,5 = cheia, 0,75 = minguante. */
+  phase: number;
+  /** Fração iluminada do disco (0..1). */
+  illumination: number;
+  /** Direção PARA a lua (normalizada; y negativa = abaixo do horizonte). */
+  dirX: number; dirY: number; dirZ: number;
+  /** Acima do horizonte de verdade. */
+  up: boolean;
+  /** Força do luar (0..1): fase × altura no céu. */
+  light: number;
+  label: string;
+}
+export function moonPhaseAt(totalHours: number): number {
+  const days = totalHours / 24;
+  return ((days / MOON_CYCLE_DAYS) % 1 + 1) % 1;
+}
+export function moonLabel(phase: number): string {
+  if (phase < 0.06 || phase > 0.94) return 'lua nova';
+  if (phase < 0.19) return 'lua crescente';
+  if (phase < 0.31) return 'quarto crescente';
+  if (phase < 0.44) return 'lua gibosa crescente';
+  if (phase < 0.56) return 'lua cheia';
+  if (phase < 0.69) return 'lua gibosa minguante';
+  if (phase < 0.81) return 'quarto minguante';
+  return 'lua minguante';
+}
+export function moonState(totalHours: number): MoonState {
+  const phase = moonPhaseAt(totalHours);
+  const hour = hourOfDay(totalHours);
+  // A lua atrasa ~2h de jogo por dia do ciclo: nasce às 6h na
+  // nova e às 18h na cheia, culminando 6h depois de nascer.
+  const riseHour = 6 + phase * 24;
+  const angle = ((hour - riseHour) / 12) * Math.PI;
+  const elevation = Math.sin(angle);
+  const azimuth = Math.cos(angle);
+  const len = Math.hypot(azimuth, Math.max(elevation, -0.4), 0.42);
+  const illumination = (1 - Math.cos(phase * Math.PI * 2)) / 2;
+  return {
+    phase,
+    illumination,
+    dirX: azimuth / len,
+    dirY: elevation / len,
+    dirZ: 0.42 / len,
+    up: elevation > -0.02,
+    light: illumination * clamp(elevation, 0, 1),
+    label: moonLabel(phase),
+  };
+}

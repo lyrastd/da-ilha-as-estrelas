@@ -201,6 +201,10 @@ interface Animal {
   /** Envelope da sacudida para se livrar do peso (0..1). */
   rideShake: number;
   rideShakePhase: number;
+  /** Susto de raio/trovão (v12): ponto da queda e até quando foge dele. */
+  scareX?: number;
+  scareZ?: number;
+  scareUntil?: number;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -1114,6 +1118,49 @@ export class Wildlife {
   /** Bicho terrestre desenhado até aqui (m); menu de opções, v18. */
   private animalDrawDistance = 130;
   private weatherStreamScale = 1;
+  /** Atividade da estação (v12): inverno recolhe, verão agita. */
+  private seasonActivity = 1;
+  setSeasonActivity(scale: number): void {
+    this.seasonActivity = Math.min(1.25, Math.max(0.7, scale));
+  }
+
+  /**
+   * Relâmpago/trovão (v12): bicho reage conforme distância e
+   * temperamento — perto foge do ponto da queda (ave levanta
+   * voo), longe levanta a cabeça para o clarão. Sem fugir do
+   * jogador que não viu: a fuga é do raio, não dele.
+   */
+  startleAt(x: number, z: number): number {
+    let reacted = 0;
+    for (const animal of this.animals) {
+      if (animal.state === 'morto' || animal.state === 'sumido'
+        || animal.state === 'preso') continue;
+      const pos = animal.group.position;
+      const dist = Math.hypot(pos.x - x, pos.z - z);
+      const bird = animal.species === 'gaivota'
+        || animal.species === 'garca';
+      const startleRange = (bird ? 46 : 30)
+        * (0.75 + animal.temperament.reaction * 0.6);
+      if (dist < startleRange && animal.species !== 'peixe') {
+        animal.scareX = x;
+        animal.scareZ = z;
+        animal.scareUntil = this.elapsed + 7;
+        animal.distractedT = 0;
+        animal.vigilanceT = Math.max(animal.vigilanceT, 3);
+        this.startFlee(animal, animal.fleeDistance > 0);
+        this.alertGroup(animal, 1.4);
+        reacted++;
+      } else if (dist < 95) {
+        animal.gazeTarget = Math.atan2(x - pos.x, z - pos.z);
+        animal.gazeTimer = Math.max(animal.gazeTimer, 1.2);
+        animal.genericAlertT = Math.max(animal.genericAlertT, 2);
+        animal.vigilanceT = Math.max(animal.vigilanceT, 2.4);
+        animal.distractedT = 0;
+        reacted++;
+      }
+    }
+    return reacted;
+  }
 
   /** Distâncias de desenho do bicho vindas do menu (v18). */
   setAnimalDrawDistances(detailDistance: number, drawDistance: number): void {
@@ -3231,8 +3278,11 @@ export class Wildlife {
   /** Direção de fuga da espécie (caranguejo/tartaruga: para a água). */
   private fleeDirection(animal: Animal, playerPos: THREE.Vector3): { x: number; z: number } {
     const pos = animal.group.position;
-    let dx = pos.x - playerPos.x;
-    let dz = pos.z - playerPos.z;
+    // Susto de raio (v12): foge do ponto da queda, não do jogador.
+    const scare = animal.scareUntil !== undefined
+      && this.elapsed < animal.scareUntil;
+    let dx = pos.x - (scare ? (animal.scareX ?? playerPos.x) : playerPos.x);
+    let dz = pos.z - (scare ? (animal.scareZ ?? playerPos.z) : playerPos.z);
     const len = Math.hypot(dx, dz) || 1;
     dx /= len;
     dz /= len;
@@ -4535,7 +4585,7 @@ export class Wildlife {
             && (animal.species === 'porco' || animal.species === 'cabra')
             ? 0.5 : 1;
           this.moveAnimal(
-            animal, dir, spec.walkSpeed * catchUp * nightPace, dtTick,
+            animal, dir, spec.walkSpeed * catchUp * nightPace * this.seasonActivity, dtTick,
           );
         }
         this.placeOnGround(animal, dtTick);

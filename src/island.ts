@@ -1567,6 +1567,8 @@ export interface Vegetation {
   setBillboardSettings: (distance: number, quality: number) => void;
   /** Luz da hora no impostor (shader sem luz própria). */
   setBillboardTint: (color: THREE.Color) => void;
+  /** Cor da vegetação pela estação (v12): multiplicador RGB. */
+  setSeasonTint: (tint: readonly [number, number, number]) => void;
   /** Portal (v16): faixa de encolhimento da grama/mato por distância. */
   setGrassRange: (near: number, far: number) => void;
   /** Grama maleável: dobra perto do jogador (uniform do shader). */
@@ -1763,9 +1765,10 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
   canopyGeo.scale(1, 1.05, 1);
   canopyGeo.translate(0, 2.75, 0);
+  const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
   const canopies = chunked(
     canopyGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
+    canopyMat,
     treeSpots,
     { name: 'copas', castShadow: true, maxDistance: 500, impostor: true },
   );
@@ -2620,6 +2623,12 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     setBillboardSettings,
     setBillboardTint: (color: THREE.Color): void => {
       for (const set of billboardSets) set.setTint(color, 1);
+    },
+    setSeasonTint: (tint: readonly [number, number, number]): void => {
+      // Estação tinge copa e grama/mato (v12): primavera viva,
+      // verão fechado, outono dourado, inverno apagado.
+      canopyMat.color.setRGB(tint[0], tint[1], tint[2]);
+      grassMat.color.setRGB(tint[0], tint[1], tint[2]);
     },
     setGrassRange: (near: number, far: number): void => {
       grassUniforms.uShrinkNear.value = near;

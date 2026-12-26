@@ -33,7 +33,7 @@ export const SOUND_EVENTS = [
   // Ambiente (camadas reais, cruzam conforme o lugar)
   'ambiente-mar', 'ambiente-mata', 'ambiente-vento', 'ambiente-onda',
   'ambiente-folhas', 'ambiente-rajada', 'ambiente-bicho-distante',
-  'ambiente-chuva', 'trovao-distante', 'fogueira-chuva',
+  'ambiente-chuva', 'trovao-distante', 'relampago-trovao', 'fogueira-chuva',
   'fogo-crepitar',
   // Bichos (só em mudança de estado, pela posição)
   'bicho-porco', 'bicho-cabra', 'bicho-gaivota', 'bicho-garca',
@@ -50,6 +50,11 @@ export const SOUND_EVENTS = [
   // Camada 5: troncos físicos e pátio do aparato
   'tronco-pegar', 'tronco-arrastar', 'tronco-pousar',
   'tronco-cortar', 'tronco-empilhar', 'patio-armar',
+  // v12: luz portátil, pesca e barco
+  'tocha-acender', 'tocha-crepitar', 'tocha-apagar',
+  'lampiao-acender', 'lampiao-apagar',
+  'pesca-lancar', 'pesca-belisca', 'pesca-fisgar', 'pesca-recolher',
+  'barco-remar', 'barco-casco', 'barco-encalhar',
   'livro-encontrado', 'pagina-encontrada', 'interface-confirmar',
   'interface-voltar',
 ] as const;

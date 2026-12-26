@@ -1228,3 +1228,54 @@ cisalhamento/rajadas.
   assume — nunca mão invisível. Closes inicial/meio/final em
   `preview-mao/v22-*.png` (página `preview-mao/v22.html`); o
   editor em `editor-encaixe/index.html` parte desses valores.
+
+Na Camada 5 · v12, tempestades têm variação e o ano tem estações.
+Calendário reduzido: estação de 6 dias de jogo (ano de 24 dias,
+4h48 reais), HUD mostrando estação e dia dela (sem mês/ano/data),
+save guardando dia/estação — base pronta para tribo, plantio e
+colheita lerem o ciclo depois. Frentes sorteadas por janela de
+6 h de jogo (3 min reais), determinísticas pela seed/hora, com
+chances comparadas a clima tropical real: chance de chuva por
+janela na tarde convectiva (14–19h) é primavera 52%, verão 73%,
+outono 57% e inverno 34% (madrugada/manhã aliviam); quando
+chove, a fatia de cada variação é — primavera: leve 42%, forte
+28%, vento 16%, elétrica 14%; verão: 34/30/14/22; outono:
+44/27/19/10; inverno: 56/24/15/5. Relâmpago, raio e trovão só
+na tempestade elétrica: clarão iluminando nuvem e ilha, risco da
+nuvem densa ao chão, trovão atrasado pela distância (÷343 m/s) e
+bichos reagindo ao estrondo conforme distância e temperamento.
+Estação também manda na nebulosidade, no calor tremulando, na cor
+da vegetação e na atividade leve da fauna.
+
+Ainda na v12, o lote de luz, lua, pesca e barco. Tocha (1 galho
+seco/madeira + 2 fibra/tecido de mecha) e lampião rudimentar
+(1 pedra + 2 conchas de cuba + 1 galho de alça + 1 fibra/tecido
+de pavio) são construíveis por experimento e estão no livro;
+queimam o combustível das próprias partes pelo sistema da
+fogueira — tocha exposta dura ~3 min, lampião protegido ~6 min
+com o mesmo material, excedente alonga e fibra/tecido alimenta
+pela mochila. Clique acende: na fogueira pega na hora, sem fogo
+é fricção demorada; chuva forte e água apagam a tocha, o
+lampião só apaga mergulhando. Lampião fica no chão ou pendurado
+no abrigo pela mochila e recolhe mirando nele. Uma luz pontual
+econômica na mão (tremulando na tocha, estável no lampião) mais
+a do lampião colocado. Lua com disco de manchas/crateras, halo
+discreto e fases no ciclo de 12 dias do calendário reduzido
+(estação = meia lua): nova junto do sol, crescente no céu da
+noite, cheia nascendo ao pôr do sol e culminando à meia-noite;
+o luar vem da direção dela com força da fase e da altura — lua
+nova é noite escura de verdade. Vara de pesca (2 galhos/bambus
++ 1 corda de linha + 1 pedra de anzol, com auxílio de corte):
+clique mirando água funda lança a boia, peixe belisca conforme
+lugar, hora e clima (amanhecer/entardecer e chuva leve ajudam,
+tempestade espanta), boia afunda com som e fisgar no tempo certo
+rende peixe como recurso. Barco de troncos (5 tábuas/madeiras/
+bambus + 2 cordas) é construção grande: só perto de mesa ou do
+pátio do aparato, sem dica na falha. Coloca na água pela mochila,
+embarca mirando nele, W rema com inércia (o casco desliza ao
+soltar), A/D vira remando, S freia e dá ré, encalha na areia com
+som e sai remando para trás ou desembarcando com E; tronco
+segurado vai de carga no casco e volta à mão ao desembarcar.
+Posição, encalhe e carga persistem no save. Sons de acender,
+crepitar, apagar, lançar, beliscar, fisgar, recolher, remar,
+casco e encalhar amarrados ao evento real.

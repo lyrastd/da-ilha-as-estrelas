@@ -121,6 +121,14 @@ const PATHS: Record<string, string> = {
   pa:
     '<path d="M26 58 L38 24" stroke="#7a5230" stroke-width="7"/><path d="M30 8 L50 8 L52 26 C52 36 30 36 30 26 Z" fill="#8d8578"/><path d="M33 12 L47 12" stroke="#a79c8c" stroke-width="3.4"/><path d="M35 30 l7 3" stroke="#c2a878" stroke-width="4"/>',
 
+  tocha:
+    '<path d="M26 60 L36 30" stroke="#7a5230" stroke-width="7"/><path d="M32 4 C24 15 22 22 28 29 C25 22 33 17 32 4 C40 14 42 22 36 29 C40 22 35 14 32 4 Z" fill="#e87a2e"/><path d="M32 16 C29 21 29 25 32 28 C35 25 35 20 32 16 Z" fill="#f4c46a"/><path d="M30 33 l7 2 M29 38 l7 2" stroke="#c2a878" stroke-width="3.6"/>',
+  lampiao:
+    '<path d="M24 18 C24 8 40 8 40 18" stroke="#7a5230" stroke-width="4.4" fill="none"/><path d="M18 22 L46 22 L42 50 L22 50 Z" fill="#8a6a44"/><path d="M24 27 L40 27 L38 45 L26 45 Z" fill="#3d2c1c"/><path d="M32 30 C28 35 28 40 32 43 C36 40 36 35 32 30 Z" fill="#f4c46a"/><path d="M16 54 L48 54" stroke="#8d8578" stroke-width="6"/>',
+  vara_pesca:
+    '<path d="M10 60 C24 38 40 20 56 8" stroke="#7a5230" stroke-width="5" fill="none"/><path d="M56 8 L56 34" stroke="#d8e2ea" stroke-width="2.4"/><circle cx="56" cy="30" r="4" fill="#c93b2e"/><path d="M56 38 q-5 6 2 9" stroke="#aab4bc" stroke-width="3" fill="none"/><path d="M14 54 q10 -4 20 0 M10 60 q12 -4 24 0" stroke="#5aa7c9" stroke-width="3.4" fill="none"/>',
+  barco:
+    '<path d="M6 40 L58 40 L50 54 L14 54 Z" fill="#8a6238"/><path d="M10 40 L54 40 M14 47 L50 47" stroke="#6e4c28" stroke-width="3"/><path d="M20 40 L24 26 M44 40 L40 26" stroke="#7a5230" stroke-width="4.4"/><path d="M24 26 L40 26" stroke="#c2a878" stroke-width="3.6"/><path d="M6 60 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.4" fill="none"/>',
   espeto:
     '<path d="M10 58 L50 14" stroke="#5d7a38" stroke-width="5.4"/><path d="M50 14 L57 5 L53 18 Z" fill="#d8e6b8"/><path d="M34 38 C31 29 39 23 46 26 C53 29 54 37 49 42 C44 47 36 46 34 38 Z" fill="#c9574a"/><path d="M18 50 q-9 0 -11 -9 q9 1 12 6 Z" fill="#7fae4e"/>',
 

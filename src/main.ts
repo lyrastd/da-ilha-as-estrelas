@@ -143,6 +143,9 @@ const player = new Player(
   (x, z) => resources.groundHeightAt(x, z),
 );
 
+resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
+resources.boatInput = () => player.inputState();
+
 // Névoa acima e abaixo d'água; a submersão mistura as duas. A de
 // cima lê o menu (v18); a de baixo continua fixa, é água.
 const fogAbove = {
@@ -396,6 +399,9 @@ let shadowAt = -Infinity;
 let grassRange = 0;
 let terrainLodLow = 0;
 let benchViewFrozen = false;
+// Trovão atrasado (v12): clarão agora, estrondo quando o som
+// chega — distância ÷ 343 m/s — e bicho reage ao estrondo.
+const pendingThunder: { at: number; x: number; z: number }[] = [];
 
 function animate(): void {
   requestAnimationFrame(animate);
@@ -470,9 +476,9 @@ function animate(): void {
     const nearCell = sky.rainCells().some((cell) => cell.intensity > 0.25
       && Math.hypot(cell.x - player.position.x, cell.z - player.position.z)
         < cell.radius + 90);
-    sounds.weather(
-      localRain, climate.wind, climate.thunder && nearCell,
-    );
+    void nearCell;
+    sounds.weather(localRain, climate.wind, false);
+    vegetation.setSeasonTint(climate.season.vegetationTint);
     if (Math.abs(climate.wetness - appliedWetness) > 0.01) {
       appliedWetness = climate.wetness;
       setTerrainWetness(terrain, climate.wetness);
@@ -490,7 +496,29 @@ function animate(): void {
   sky.update(
     elapsed, player.position,
     climateHourOverride === null ? resources.hour : climateHourOverride % 24,
+    climateHourOverride === null ? resources.gameHours : climateHourOverride,
   );
+  for (const strike of sky.drainLightning()) {
+    const dist = Math.hypot(
+      strike.x - player.position.x, strike.z - player.position.z,
+    );
+    const delay = dist / 343;
+    const forward = new THREE.Vector3();
+    camera.getWorldDirection(forward);
+    const dx = strike.x - player.position.x;
+    const dz = strike.z - player.position.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const pan = Math.max(-1, Math.min(1,
+      (dx * -forward.z + dz * forward.x) / len));
+    sounds.thunderStrike(delay, dist, pan);
+    pendingThunder.push({ at: elapsed + delay, x: strike.x, z: strike.z });
+  }
+  for (let i = pendingThunder.length - 1; i >= 0; i--) {
+    if (elapsed >= pendingThunder[i].at) {
+      resources.startleAnimals(pendingThunder[i].x, pendingThunder[i].z);
+      pendingThunder.splice(i, 1);
+    }
+  }
   // Sombra só quando quem projeta se mexeu de verdade (v5):
   // âncora quantizada no céu, redesenho só ao sair de 26 m
   // dela ou o sol andar 0,08 h, no máximo a cada 4 s e nunca
@@ -601,6 +629,12 @@ function animate(): void {
 (window as unknown as {
   __ilhaClima?: (totalHours: number | null) => void;
 }).__ilhaClima = (totalHours) => { climateHourOverride = totalHours; };
+(window as unknown as {
+  __ilhaRaio?: () => boolean;
+}).__ilhaRaio = () => sky.strikeNow(player.position);
+(window as unknown as {
+  __ilhaLote?: () => unknown;
+}).__ilhaLote = () => resources.benchLote();
 (window as unknown as {
   __ilhaView?: (
     view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,

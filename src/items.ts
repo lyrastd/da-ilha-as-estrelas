@@ -92,7 +92,10 @@ export type ItemId =
   | 'tripe'
   | 'carne_queimada'
   // Camada 5: kit do pátio do aparato (base fixa evolutiva).
-  | 'patio';
+  | 'patio'
+  // v12: barco colocável e peixe pescado (recurso de comida).
+  | 'barco'
+  | 'peixe';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -101,7 +104,7 @@ export const ITEM_IDS: ItemId[] = [
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado',
   'tecido', 'mesa', 'concha_agua',
   'carne_crua', 'carne_assada', 'couro', 'osso', 'pena', 'cinza',
-  'galho_seco', 'tripe', 'carne_queimada', 'patio',
+  'galho_seco', 'tripe', 'carne_queimada', 'patio', 'barco', 'peixe',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -136,6 +139,8 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   tripe: { label: 'Tripé de churrasco', plural: 'Tripés de churrasco' },
   carne_queimada: { label: 'Carne queimada', plural: 'Carnes queimadas' },
   patio: { label: 'Pátio do aparato', plural: 'Pátios do aparato' },
+  barco: { label: 'Barco de troncos', plural: 'Barcos de troncos' },
+  peixe: { label: 'Peixe', plural: 'Peixes' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -182,6 +187,8 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   tripe: [],
   carne_queimada: ['comida'],
   patio: [],
+  barco: [],
+  peixe: ['comida'],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -211,7 +218,9 @@ export type ToolKind =
   | 'picareta' | 'picareta_reforcada'
   | 'martelo' | 'martelo_pedra'
   | 'pa'
-  | 'espeto';
+  | 'espeto'
+  // v12: luz portátil e pesca.
+  | 'tocha' | 'lampiao' | 'vara_pesca';
 
 export const TOOL_META: Record<ToolKind, { label: string }> = {
   machado: { label: 'Machado de pedra' },
@@ -228,6 +237,9 @@ export const TOOL_META: Record<ToolKind, { label: string }> = {
   martelo_pedra: { label: 'Martelo de pedra maciça' },
   pa: { label: 'Pá' },
   espeto: { label: 'Espeto de galho' },
+  tocha: { label: 'Tocha' },
+  lampiao: { label: 'Lampião rudimentar' },
+  vara_pesca: { label: 'Vara de pesca' },
 };
 
 /** Teto de unidades por tipo no painel de construção. */
@@ -291,6 +303,10 @@ export interface CraftedItem {
    * estão contadas em parts.qty — desmontar devolve tudo.
    */
   reinforcements?: Partial<Record<PartRole, number>>;
+  /** Tocha/lampião: segundos de combustível restantes (v12). */
+  fuel?: number;
+  /** Tocha/lampião aceso agora (v12). */
+  lit?: boolean;
   /**
    * Legado da primeira versão da Camada 3 (desgaste único da
    * ferramenta). Saves novos não gravam; na migração, vira condição
@@ -309,7 +325,7 @@ export function emptyInventory(): Inventory {
     fogueira: 0, fogueira_grande: 0, abrigo: 0, abrigo_reforcado: 0,
     tecido: 0, mesa: 0, concha_agua: 0,
     carne_crua: 0, carne_assada: 0, couro: 0, osso: 0, pena: 0, cinza: 0,
-    galho_seco: 0, tripe: 0, carne_queimada: 0, patio: 0,
+    galho_seco: 0, tripe: 0, carne_queimada: 0, patio: 0, barco: 0, peixe: 0,
   };
 }
 
@@ -331,6 +347,8 @@ export interface ConstructionContext {
   equipped?: ToolKind | null;
   /** Perto de uma mesa de trabalho colocada (libera o complexo). */
   nearWorkbench?: boolean;
+  /** Dentro/perto do pátio do aparato (construção grande). */
+  nearYard?: boolean;
 }
 
 export interface ConstructionResult {
@@ -445,6 +463,8 @@ interface RecipeDef {
   slots: RecipeSlot[];
   /** Auxílio exigido (ou mesa de trabalho perto). Sem ele: falha. */
   aid?: 'corte' | 'impacto';
+  /** Construção grande: exige mesa perto OU pátio do aparato. */
+  bigBuild?: boolean;
   /**
    * Ferramenta guarda componentes: excedente reforça. Item
    * empilhável/colocável não guarda: quantidade exata, sem excedente.
@@ -709,6 +729,53 @@ export const RECIPES: RecipeDef[] = [
     ],
     message: 'Você preparou o pátio do aparato! Escolha o lugar pela mochila, em chão firme e nivelado — é a base fixa onde os troncos se empilham.',
   },
+  // --- v12: tocha, lampião, vara de pesca e barco ---
+  {
+    // Tocha: cabo seco com mecha de fibra/tecido enrolada na
+    // ponta — o combustível é o das partes (sistema da fogueira).
+    key: 'tocha', tool: 'tocha', allowSurplus: true,
+    recipe: '1× galho seco/madeira + 2× fibra/tecido (mecha)',
+    slots: [
+      { role: 'cabo', materials: ['galho_seco', 'madeira', 'bambu'], qty: 1, origin: 'cabo da tocha' },
+      { role: 'amarra', materials: ['fibra', 'tecido', 'erva'], qty: 2, origin: 'mecha enrolada' },
+    ],
+    message: 'Você fez uma tocha! Clique com ela na mão para acender — na fogueira pega na hora; sem fogo, é fricção. Chuva e água apagam.',
+  },
+  {
+    // Lampião rudimentar: cuba de concha sobre base de pedra,
+    // pavio de fibra e alça de galho — chama protegida, dura
+    // mais que a tocha e pode ficar no chão ou pendurado.
+    key: 'lampiao', tool: 'lampiao', allowSurplus: true,
+    recipe: '1× pedra (base) + 2× concha (cuba) + 1× galho (alça) + 1× fibra/tecido (pavio)',
+    slots: [
+      { role: 'cabeca', materials: ['pedra'], qty: 1, origin: 'base de pedra' },
+      { role: 'lamina', materials: ['concha'], qty: 2, origin: 'cuba de conchas' },
+      { role: 'cabo', materials: CABO, qty: 1, origin: 'alça' },
+      { role: 'amarra', materials: ['fibra', 'tecido', 'erva'], qty: 1, origin: 'pavio' },
+    ],
+    message: 'Você fez um lampião rudimentar! A chama vai protegida na cuba: dura mais, a chuva não apaga e dá para deixar no chão ou pendurar no abrigo pela mochila.',
+  },
+  {
+    key: 'vara_pesca', tool: 'vara_pesca', allowSurplus: true, aid: 'corte',
+    recipe: '2× galho/bambu + 1× corda (linha) + 1× pedra (anzol lascado)',
+    slots: [
+      { role: 'cabo', materials: ['galho', 'bambu'], qty: 2, origin: 'vara emendada' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'linha', minTier: 1 },
+      { role: 'lamina', materials: ['pedra', 'metal', 'osso'], qty: 1, origin: 'anzol lascado' },
+    ],
+    message: 'Você fez uma vara de pesca! Mire na água e clique para lançar; quando a boia afundar, clique de novo para fisgar.',
+  },
+  {
+    // Barco: casco de peças amarradas — construção grande, pede
+    // mesa de trabalho perto ou o pátio do aparato.
+    key: 'barco', item: 'barco', allowSurplus: false, aid: 'corte', bigBuild: true,
+    recipe: '5× tábua/madeira/bambu (casco) + 2× corda (amarração)',
+    slots: [
+      { role: 'cabo', materials: ['tabua', 'madeira', 'bambu'], qty: 5, origin: 'casco amarrado' },
+      { role: 'amarra', materials: AMARRA, qty: 2, origin: 'amarração do casco', minTier: 1 },
+    ],
+    message: 'Você construiu um barco de troncos amarrados! Coloque na água pela mochila, mire nele e embarque — W rema, A/D vira, E desembarca.',
+  },
 ];
 
 /** Receita legível de uma construção (livro/diário), com quantidades. */
@@ -891,6 +958,9 @@ export function evaluateConstruction(
       ? aidAvailable(ctx, IMPACT_AID)
       : null;
   if (def.aid && !aid && !nearWorkbench) return fail();
+  // Barco é construção grande: sem mesa nem pátio por perto,
+  // falha sem dica como qualquer construção.
+  if (def.bigBuild && !nearWorkbench && ctx.nearYard !== true) return fail();
   // Espeto é preparo com corte (descascar/apontar o galho):
   // mesa de trabalho sozinha não prepara — sem ferramenta de
   // corte presente, falha sem dica como qualquer construção.
@@ -1086,6 +1156,7 @@ const TOOL_BASE_POWER: Record<ToolKind, number> = {
   martelo: 1.3, martelo_pedra: 2.0,
   pa: 0.9,
   espeto: 0.35,
+  tocha: 0.3, lampiao: 0.25, vara_pesca: 0.3,
 };
 
 /** Peso de cada componente no bônus de eficiência do reforço. */
@@ -1512,6 +1583,8 @@ export const BOOK_RECIPES = [
   'espeto', 'tripe',
   // Camada 5: troncos físicos e pátio do aparato.
   'patio',
+  // v12: luz portátil, pesca e barco.
+  'tocha', 'lampiao', 'vara_pesca', 'barco',
 ] as const;
 /**
  * Cada página solta traz a construção dela E uma variação. As
@@ -1620,6 +1693,22 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   patio: {
     title: 'Troncos e pátio do aparato',
     body: 'Árvore derrubada não vira só madeira de mochila: deixa tronco de verdade no chão. Galho comprido vai na mão; tronco médio vai no ombro, devagar; tronco grande não carrega — arrasta pelo chão, ponta riscando a terra. Mire o tronco e pegue; mire de novo para pousar. Machado corta tronco em pedaços menores: grande vira dois médios, médio vira dois galhos, galho vira madeira. Para construir grande, primeiro o lugar: quatro peças de estrutura de estaca, duas pedras e uma corda de delimitação preparam o pátio do aparato — escolha chão firme e nivelado, fora da água e do mato, e ele fica fixo ali. Leve os troncos para dentro e empilhe; da pilha só sai o de cima. O pátio é só a base: estrutura de elevação, roldana e cobertura vêm depois, sobre ele.',
+  },
+  tocha: {
+    title: 'Tocha',
+    body: 'Um galho seco ou madeira de cabo com duas fibras ou tecido enrolados de mecha na ponta. Clique com ela na mão: encostando numa fogueira acesa pega na hora; sem fogo, acende por fricção, demorando um pouco. A chama treme e ilumina o caminho na noite e na caverna, mas consome a mecha e o cabo — o tempo é o do combustível das partes, como na fogueira. Chuva forte e água apagam; mecha a mais na construção é tocha que dura mais.',
+  },
+  lampiao: {
+    title: 'Lampião rudimentar',
+    body: 'Base de pedra, cuba de duas conchas segurando a chama, pavio de fibra ou tecido e alça de galho. A chama protegida dura bem mais que a da tocha, a luz é estável e a chuva não apaga — só mergulhar apaga. Na mão ilumina o caminho; pela mochila dá para deixar no chão ou pendurar no abrigo, e mirar nele recolhe de volta. Acende na fogueira ou por fricção, como a tocha.',
+  },
+  vara_pesca: {
+    title: 'Vara de pesca',
+    body: 'Dois galhos ou bambus emendados de vara, uma corda de linha e uma pedra lascada de anzol. Talhe com faca, adaga ou machado, ou numa mesa. Mire na água e clique para lançar a boia; peixe belisca conforme o lugar, a hora e o clima — amanhecer e entardecer são os melhores, chuva leve ajuda, tempestade espanta. Quando a boia afundar e o som mudar, clique na hora para fisgar: cedo ou tarde demais, o peixe escapa.',
+  },
+  barco: {
+    title: 'Barco de troncos',
+    body: 'Cinco peças de tábua, madeira ou bambu amarradas com duas cordas viram casco. É construção grande: só sai perto de uma mesa de trabalho ou no pátio do aparato, talhando com ferramenta de corte. Coloque na água pela mochila, mire e embarque. W rema para a frente com inércia de verdade — o casco continua deslizando ao soltar — A e D viram remando, S freia e dá ré devagar. Na areia ele encalha: desembarque com E e empurre de volta remando para trás, ou lance de novo em água mais funda. Tronco segurado vai de carga no casco.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',

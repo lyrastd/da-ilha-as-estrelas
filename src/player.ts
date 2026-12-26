@@ -42,6 +42,21 @@ export class Player {
   private bobPhase = 0;
   /** 0 = câmera fora d'água, 1 = submersa (suavizado, para névoa/cor). */
   submersion = 0;
+  /** Embarcado (v12): o barco move o corpo; aqui só o olhar. */
+  boatMode = false;
+  /** Entrada atual para quem rema (teclado + joystick). */
+  inputState(): { x: number; z: number; run: boolean } {
+    let x = this.joyVector.x;
+    let z = this.joyVector.y;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) z -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) z += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) x -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) x += 1;
+    return {
+      x: clamp(x, -1, 1), z: clamp(z, -1, 1),
+      run: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchRun,
+    };
+  }
   /** Saindo do nado para a praia: sobe o olho suavemente até o chão. */
   private exitBlend = false;
   private touchUp = false;
@@ -330,6 +345,13 @@ export class Player {
   }
 
   update(dt: number): void {
+    if (this.boatMode) {
+      // No barco quem posiciona o corpo é o casco (resources);
+      // o jogador só olha ao redor.
+      this.submersion = lerp(this.submersion, 0, 1 - Math.exp(-8 * dt));
+      this.applyCamera();
+      return;
+    }
     const cfg = CONFIG.player;
     const ground = this.groundAt(this.position.x, this.position.z);
     const depth = -ground; // nível do mar = 0

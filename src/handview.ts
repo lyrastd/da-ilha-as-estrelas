@@ -529,6 +529,55 @@ function buildParts(): ViewParts {
   grips.set('espeto', 0.02);
   models.set('espeto', skewer);
 
+  // Tocha (v12): cabo seco com mecha enrolada; chama nomeada
+  // 'chama-tocha' acende/apaga pelo estado real do combustível.
+  const torch = new THREE.Group();
+  add(torch, new THREE.CylinderGeometry(0.024, 0.03, 0.62, 7), wood, 0, 0.12, 0);
+  binding(torch, 0.36, 0.034);
+  binding(torch, 0.44, 0.036);
+  const torchFlameMat = new THREE.MeshBasicMaterial({ color: 0xf2761d, transparent: true, opacity: 0.88 });
+  const torchFlame = add(torch, new THREE.ConeGeometry(0.068, 0.3, 8), torchFlameMat, 0, 0.64, 0);
+  torchFlame.name = 'chama-tocha';
+  torchFlame.visible = false;
+  const torchCore = add(torch, new THREE.ConeGeometry(0.045, 0.22, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffd97a, transparent: true, opacity: 0.95 }), 0, 0.6, 0);
+  torchCore.name = 'chama-tocha';
+  torchCore.visible = false;
+  grips.set('tocha', 0.028);
+  models.set('tocha', torch);
+
+  // Lampião rudimentar (v12): base, cuba de concha com chama
+  // protegida dentro de armação de galhos e alça.
+  const lamp = new THREE.Group();
+  add(lamp, new THREE.CylinderGeometry(0.09, 0.11, 0.05, 9), stone, 0, -0.16, 0);
+  add(lamp, new THREE.CylinderGeometry(0.085, 0.05, 0.07, 9), shell, 0, -0.1, 0);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + 0.4;
+    add(lamp, new THREE.CylinderGeometry(0.011, 0.011, 0.34, 5), wood,
+      Math.cos(a) * 0.085, 0.02, Math.sin(a) * 0.085);
+  }
+  add(lamp, new THREE.TorusGeometry(0.088, 0.012, 5, 14), wood, 0, 0.19, 0, Math.PI / 2, 0, 0);
+  add(lamp, new THREE.TorusGeometry(0.07, 0.011, 5, 12, Math.PI), wood, 0, 0.19, 0);
+  const lampFlame = add(lamp, new THREE.ConeGeometry(0.045, 0.18, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffc46a, transparent: true, opacity: 0.95 }), 0, 0.0, 0);
+  lampFlame.name = 'chama-lampiao';
+  lampFlame.visible = false;
+  grips.set('lampiao', 0.03);
+  models.set('lampiao', lamp);
+
+  // Vara de pesca (v12): vara longa fina, linha e boia vermelha.
+  const rod = new THREE.Group();
+  add(rod, new THREE.CylinderGeometry(0.008, 0.02, 1.5, 7), wood, 0, 0.45, 0);
+  binding(rod, -0.18, 0.022);
+  add(rod, new THREE.CylinderGeometry(0.0022, 0.0022, 0.55, 4),
+    new THREE.MeshBasicMaterial({ color: 0xd8e2ea }), 0.01, 0.92, 0);
+  add(rod, new THREE.SphereGeometry(0.028, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xc93b2e, flatShading: true, roughness: 0.6, emissive: 0x2a0a08 }),
+    0.01, 0.66, 0);
+  rod.scale.setScalar(0.72);
+  grips.set('vara_pesca', 0.02);
+  models.set('vara_pesca', rod);
+
   // --- Variações (quantidade/material mudam o tamanho na mão) ---
   // Machado grande: cabo grosso e cabeça dupla de pedra.
   const bigAxe = new THREE.Group();

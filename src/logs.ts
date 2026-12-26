@@ -11,7 +11,7 @@
  */
 
 export type LogSize = 'galho' | 'medio' | 'grande';
-export type LogState = 'chao' | 'carregando' | 'arrastando' | 'empilhado';
+export type LogState = 'chao' | 'carregando' | 'arrastando' | 'empilhado' | 'barco';
 
 export interface LogSpec {
   label: string;
@@ -86,7 +86,7 @@ export interface Layer5Save {
 }
 
 const SIZES: LogSize[] = ['galho', 'medio', 'grande'];
-const STATES: LogState[] = ['chao', 'carregando', 'arrastando', 'empilhado'];
+const STATES: LogState[] = ['chao', 'carregando', 'arrastando', 'empilhado', 'barco'];
 
 function finite(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;

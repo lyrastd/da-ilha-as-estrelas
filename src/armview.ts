@@ -184,6 +184,29 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
       [-8, 34, 14], [-62, 13, 16, 29],
     ),
   },
+  // v12: tocha/lampião se seguram erguidos (sem golpe); vara
+  // lança como a estocada da lança dele.
+  tocha: {
+    inicial: inicialPadrao(),
+    final: encaixe(
+      [-0.018, 0.09, 0.03], [81.5, -68.5, 4], 1.65,
+      [-8, 34, 14], [-62, 13, 16, 29],
+    ),
+  },
+  lampiao: {
+    inicial: inicialPadrao(),
+    final: encaixe(
+      [-0.018, 0.09, 0.03], [81.5, -68.5, 4], 1.65,
+      [-8, 34, 14], [-62, 13, 16, 29],
+    ),
+  },
+  vara_pesca: {
+    inicial: inicialPadrao(),
+    final: encaixe(
+      [-0.034, 0.134, 0.082], [9, 81, 46], 1.65,
+      [-18.5, -6, -1], [-65, 24, -3, 23],
+    ),
+  },
 };
 /**
  * Concha segurada: valores EXATOS ajustados pelo Thiago no

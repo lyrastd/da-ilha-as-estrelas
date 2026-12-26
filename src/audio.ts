@@ -66,7 +66,6 @@ class SoundEngine {
   private nextAmbientEventAt = 0;
   private lastAmbientAt = 0;
   private lastAmbientKind: AmbientKind | '' = '';
-  private nextThunderAt = 0;
   /** Registro de disparos para a bancada conferir evento × órfão. */
   readonly log: Array<{ event: SoundEvent; at: number }> = [];
 
@@ -504,12 +503,16 @@ class SoundEngine {
     }
   }
 
-  /** Chuva/vento do clima; trovão só em frente forte, irregular. */
+  /**
+   * Chuva/vento do clima (v12): trovão não nasce aqui — nasce
+   * do raio que caiu, agendado pelo main com o atraso da
+   * distância. O parâmetro fica pela chamada existente.
+   */
   weather(rain: number, wind: number, thunder: boolean): void {
+    void thunder;
     if (!this.ctx) return;
     this.setLayer('chuva', 'ambiente-chuva', Math.min(1, rain) * 0.34);
     if (wind > 0.62) {
-      // Rajada do clima soma à camada de vento do lugar.
       const layer = this.layers.get('vento');
       if (layer) {
         layer.gain.gain.setTargetAtTime(
@@ -518,17 +521,30 @@ class SoundEngine {
         );
       }
     }
-    const now = this.ctx.currentTime;
-    if (!thunder || !this.ready() || now < this.nextThunderAt) return;
-    this.nextThunderAt = now + 14 + Math.random() * 26;
-    const pan = (Math.random() * 2 - 1) * 0.7;
-    this.noise('trovao-distante', {
-      dur: 2.8 + Math.random() * 2.2, freq: 120, sweepTo: 48,
-      type: 'lowpass', gain: 0.16 + rain * 0.14, pan,
+  }
+
+  /**
+   * Trovão do raio (v12): estalo seco se perto, estrondo grave
+   * rolando se longe, chegando `delay` segundos depois do
+   * clarão — distância ÷ velocidade do som, como na vida real.
+   */
+  thunderStrike(delay: number, distance: number, pan: number): void {
+    if (!this.ready()) return;
+    const closeness = Math.max(0, 1 - distance / 320);
+    if (distance < 130) {
+      this.noise('relampago-trovao', {
+        dur: 0.32, freq: 2600, sweepTo: 420, type: 'highpass',
+        gain: 0.1 + closeness * 0.3, pan, delay,
+      });
+    }
+    this.noise('relampago-trovao', {
+      dur: 2.6 + closeness * 1.6, freq: 150 - closeness * 40,
+      sweepTo: 42, type: 'lowpass',
+      gain: 0.08 + closeness * 0.3, pan, delay: delay + 0.06,
     });
     this.noise('trovao-distante', {
-      dur: 1.4, freq: 260, sweepTo: 90, type: 'lowpass',
-      gain: 0.05, pan, delay: 0.35,
+      dur: 1.8, freq: 280, sweepTo: 80, type: 'lowpass',
+      gain: 0.03 + closeness * 0.08, pan, delay: delay + 0.5,
     });
   }
 
@@ -1118,6 +1134,97 @@ class SoundEngine {
       freq: 392, dur: 0.25, gain: 0.07, type: 'triangle', delay: 0.12,
       pos, range: 30,
     });
+  }
+
+  // --- v12: tocha, lampião, pesca e barco ------------------------------
+  portableFire(
+    kind: 'tocha' | 'lampiao',
+    action: 'acender' | 'apagar' | 'crepitar',
+    pos?: SoundPos,
+  ): void {
+    if (action === 'crepitar') {
+      const v = this.variant('tocha-crepitar', 5);
+      this.noise('tocha-crepitar', {
+        dur: 0.09 + v * 0.03, freq: 2400 + v * 500, type: 'highpass',
+        gain: 0.05, pos, range: 18,
+      });
+      return;
+    }
+    const event = kind === 'tocha'
+      ? (action === 'acender' ? 'tocha-acender' : 'tocha-apagar')
+      : (action === 'acender' ? 'lampiao-acender' : 'lampiao-apagar');
+    this.noise(event, {
+      dur: action === 'acender' ? 0.55 : 0.45,
+      freq: action === 'acender' ? 1600 : 1100,
+      sweepTo: action === 'acender' ? 800 : 300,
+      type: action === 'acender' ? 'bandpass' : 'lowpass',
+      gain: 0.16, pos, range: 25,
+    });
+  }
+
+  fishing(
+    action: 'lancar' | 'belisca' | 'fisgar' | 'recolher',
+    pos?: SoundPos,
+  ): void {
+    if (action === 'lancar') {
+      this.noise('pesca-lancar', {
+        dur: 0.4, freq: 3200, sweepTo: 900, type: 'highpass',
+        gain: 0.1, pos, range: 25,
+      });
+      this.noise('pesca-lancar', {
+        dur: 0.22, freq: 900, sweepTo: 350, type: 'lowpass',
+        gain: 0.14, delay: 0.38, pos, range: 25,
+      });
+    } else if (action === 'belisca') {
+      this.noise('pesca-belisca', {
+        dur: 0.16, freq: 1200, sweepTo: 500, type: 'lowpass',
+        gain: 0.16, pos, range: 25,
+      });
+      this.tone('pesca-belisca', {
+        freq: 980, dur: 0.12, gain: 0.05, type: 'sine', pos, range: 25,
+      });
+    } else if (action === 'fisgar') {
+      this.noise('pesca-fisgar', {
+        dur: 0.35, freq: 700, sweepTo: 1800, type: 'bandpass',
+        gain: 0.2, pos, range: 25,
+      });
+    } else {
+      this.noise('pesca-recolher', {
+        dur: 0.5, freq: 1000, sweepTo: 420, type: 'lowpass',
+        gain: 0.16, pos, range: 25,
+      });
+    }
+  }
+
+  boat(
+    action: 'remar' | 'casco' | 'encalhar',
+    pos?: SoundPos,
+    strength = 1,
+  ): void {
+    if (action === 'remar') {
+      const v = this.variant('barco-remar', 4);
+      this.noise('barco-remar', {
+        dur: 0.55, freq: 620 + v * 90, sweepTo: 260, type: 'lowpass',
+        gain: 0.1 + strength * 0.1, pos, range: 35,
+      });
+    } else if (action === 'casco') {
+      this.noise('barco-casco', {
+        dur: 0.7, freq: 480, sweepTo: 220, type: 'lowpass',
+        gain: 0.05 + strength * 0.08, pos, range: 35,
+      });
+      this.tone('barco-casco', {
+        freq: 110, dur: 0.4, gain: 0.04 + strength * 0.04,
+        type: 'triangle', pos, range: 35,
+      });
+    } else {
+      this.noise('barco-encalhar', {
+        dur: 0.8, freq: 900, sweepTo: 180, type: 'lowpass',
+        gain: 0.3, pos, range: 40,
+      });
+      this.tone('barco-encalhar', {
+        freq: 85, dur: 0.5, gain: 0.14, type: 'triangle', pos, range: 40,
+      });
+    }
   }
 
   ui(kind: 'confirmar' | 'voltar'): void {
