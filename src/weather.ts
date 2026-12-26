@@ -58,12 +58,15 @@ const RAIN_VERT = /* glsl */ `
 `;
 
 const RAIN_FRAG = /* glsl */ `
-  uniform float uRain;
-  uniform vec4 uCells[12];
   varying float vFade;
   varying float vCover;
   void main() {
-    gl_FragColor = vec4(0.78, 0.86, 0.95, uRain * (0.1 + vFade * 0.24));
+    // A cobertura da célula manda no alfa (Camada 6 · v2):
+    // gota fora da nuvem densa não aparece, mesmo com a frente
+    // ativa — entrar e sair da chuva andando tem borda real.
+    float alpha = vCover * (0.1 + vFade * 0.24);
+    if (alpha < 0.004) discard;
+    gl_FragColor = vec4(0.78, 0.86, 0.95, alpha);
   }
 `;
 

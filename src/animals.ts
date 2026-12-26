@@ -1113,6 +1113,71 @@ export function resolveAnimalCollision(
   return { x, z, hit };
 }
 
+/**
+ * Avanço varrido do corpo (Camada 6 · v2): subpassos curtos,
+ * cada um conferido contra os colisores próximos — encostou,
+ * desliza tangente; nunca entra no colisor, nem fugindo em
+ * velocidade contra casa/porto/construção. O jogo e a
+ * simulação da bancada usam esta mesma função.
+ */
+export function advanceAnimalBody(
+  pos: { x: number; z: number },
+  heading: number,
+  distance: number,
+  bodyRadius: number,
+  feetY: number,
+  obstacles: readonly AnimalObstacle[],
+  bodyHeight = 0.9,
+): { x: number; z: number } {
+  const steps = Math.max(1, Math.ceil(distance / 0.09));
+  const stepDist = distance / steps;
+  let x = pos.x;
+  let z = pos.z;
+  const hits = (nx: number, nz: number): AnimalObstacle | null => {
+    for (const c of obstacles) {
+      const radius = animalObstacleRadius(c, feetY, bodyHeight);
+      if (radius <= 0) continue;
+      const minDist = radius + bodyRadius;
+      const dx = nx - c.x;
+      const dz = nz - c.z;
+      if (dx * dx + dz * dz < minDist * minDist) return c;
+    }
+    return null;
+  };
+  for (let i = 0; i < steps; i++) {
+    const nx = x + Math.sin(heading) * stepDist;
+    const nz = z + Math.cos(heading) * stepDist;
+    const hit = hits(nx, nz);
+    if (!hit) {
+      x = nx;
+      z = nz;
+      continue;
+    }
+    const dx = nx - hit.x;
+    const dz = nz - hit.z;
+    const dist = Math.max(1e-5, Math.hypot(dx, dz));
+    const minDist = animalObstacleRadius(hit, feetY, bodyHeight)
+      + bodyRadius;
+    const px = hit.x + (dx / dist) * minDist;
+    const pz = hit.z + (dz / dist) * minDist;
+    const tangentX = -dz / dist;
+    const tangentZ = dx / dist;
+    const along = Math.sin(heading) * tangentX
+      + Math.cos(heading) * tangentZ;
+    const sx = px + tangentX * along * stepDist;
+    const sz = pz + tangentZ * along * stepDist;
+    if (!hits(sx, sz)) {
+      x = sx;
+      z = sz;
+    } else if (!hits(px, pz)) {
+      x = px;
+      z = pz;
+    }
+    // Sem saída neste subpasso: fica onde está (nunca dentro).
+  }
+  return { x, z };
+}
+
 /** Corpo de outro bicho para nascimento/separação (v7). */
 export interface AnimalBody {
   x: number;

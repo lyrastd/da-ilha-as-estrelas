@@ -1809,6 +1809,81 @@ export const IMPACT_KINDS: ToolKind[] = [
 ];
 export const CUT_KINDS: ToolKind[] = ['faca', 'faca_pedra', 'adaga', 'espada', 'espada_longa', 'machado', 'machado_grande'];
 
+/** Material/alvo de um golpe de ferramenta (Camada 6 · v2). */
+export type ToolTargetKind =
+  | 'madeira' | 'pedra' | 'terra' | 'fibra' | 'galho'
+  | 'carne' | 'estrutura' | 'concha';
+
+export interface ToolApplicability {
+  /** Eficiência relativa no alvo: 1 = ferramenta certa. */
+  efficiency: number;
+  /** Multiplicador de desgaste do acerto. */
+  wearMultiplier: number;
+  /** O golpe rende/progride neste alvo com esta ferramenta. */
+  yields: boolean;
+}
+
+/**
+ * Aplicabilidade ferramenta × material (Camada 6 · v2, regra
+ * do Thiago): eficiência maior é limitada ao uso certo —
+ * machado em madeira, picareta em pedra, pá em terra, corte em
+ * galho/fibra. Fora do uso, o golpe ainda acerta e desgasta
+ * (mais, porque força a ferramenta), mas não rende.
+ */
+export function toolApplicability(
+  kind: ToolKind,
+  target: ToolTargetKind,
+): ToolApplicability {
+  const axe = AXE_KINDS.includes(kind);
+  const pick = PICK_KINDS.includes(kind);
+  const hammer = kind === 'martelo' || kind === 'martelo_pedra';
+  const blade = kind === 'faca' || kind === 'faca_pedra'
+    || kind === 'adaga' || kind === 'espada' || kind === 'espada_longa';
+  const spear = kind === 'lanca' || kind === 'lanca_longa';
+  const strong = kind === 'machado_grande'
+    || kind === 'picareta_reforcada' || kind === 'martelo_pedra'
+    || kind === 'espada_longa' || kind === 'lanca_longa';
+  switch (target) {
+    case 'madeira':
+      if (axe) return { efficiency: strong ? 1.5 : 1, wearMultiplier: 1, yields: true };
+      if (blade) return { efficiency: 0.32, wearMultiplier: 1.7, yields: false };
+      if (pick || hammer) return { efficiency: 0.28, wearMultiplier: 1.45, yields: false };
+      return { efficiency: 0.1, wearMultiplier: 1.8, yields: false };
+    case 'pedra':
+      if (pick) return { efficiency: strong ? 1.5 : 1, wearMultiplier: 1, yields: true };
+      if (hammer) return { efficiency: strong ? 1.25 : 0.85, wearMultiplier: 1.05, yields: true };
+      if (axe) return { efficiency: 0.45, wearMultiplier: 1.55, yields: true };
+      if (blade || spear) return { efficiency: 0.06, wearMultiplier: 2.2, yields: false };
+      return { efficiency: 0.12, wearMultiplier: 1.9, yields: false };
+    case 'terra':
+      if (kind === 'pa') return { efficiency: 1, wearMultiplier: 0.55, yields: true };
+      if (pick) return { efficiency: 0.42, wearMultiplier: 1.25, yields: false };
+      if (axe) return { efficiency: 0.3, wearMultiplier: 1.5, yields: false };
+      return { efficiency: 0.1, wearMultiplier: 1.7, yields: false };
+    case 'fibra':
+    case 'galho':
+      if (blade) return { efficiency: strong ? 1.35 : 1, wearMultiplier: 1, yields: true };
+      if (axe) return { efficiency: 0.82, wearMultiplier: 1.1, yields: true };
+      if (spear) return { efficiency: 0.3, wearMultiplier: 1.6, yields: false };
+      return { efficiency: 0.12, wearMultiplier: 1.8, yields: false };
+    case 'carne':
+      if (spear || blade) return { efficiency: strong ? 1.4 : 1, wearMultiplier: 1, yields: true };
+      if (axe || pick || hammer) {
+        return { efficiency: 0.72, wearMultiplier: 1.25, yields: true };
+      }
+      return { efficiency: 0.28, wearMultiplier: 1.7, yields: true };
+    case 'estrutura':
+      if (axe || pick || hammer) {
+        return { efficiency: 0.55, wearMultiplier: 1.45, yields: false };
+      }
+      if (blade || spear) return { efficiency: 0.18, wearMultiplier: 1.9, yields: false };
+      return { efficiency: 0.1, wearMultiplier: 1.8, yields: false };
+    case 'concha':
+      if (hammer || pick) return { efficiency: 0.5, wearMultiplier: 1.5, yields: false };
+      return { efficiency: 0.12, wearMultiplier: 1.9, yields: false };
+  }
+}
+
 export function clampWearFactor(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.min(2, Math.max(0.3, v)) : 1;
 }

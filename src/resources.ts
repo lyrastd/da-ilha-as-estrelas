@@ -44,11 +44,11 @@ import {
   initialPaperPress, normalizeNotebook, normalizePaperPress,
   notebookBlankPages, projectByKey, projectProgress, projectToolParts,
   recipeDrawing, startPaperPress,
-  toolDurabilityHits, totalAvailable, weakestPartCondition, wearToolParts,
+  toolApplicability, toolDurabilityHits, totalAvailable, weakestPartCondition, wearToolParts,
   type AllocatedUnit, type BookSpot, type ConstructionContext,
   type ConstructionSelection, type CraftedItem, type Inventory,
   type ItemId, type LoosePart, type NotebookState, type PaperPressState,
-  type ToolKind,
+  type ToolKind, type ToolTargetKind,
 } from './items';
 import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
@@ -811,6 +811,31 @@ export class ResourceSystem {
   private rowSoundT = 0;
   private hullSoundT = 0;
   onBoatMode: ((aboard: boolean) => void) | null = null;
+  /** Modal fechou de vez: main trava o cursor de volta na mira. */
+  onModalClosed: (() => void) | null = null;
+  /** Esc sem modal aberto: main abre o menu. */
+  onEscapeMenu: (() => void) | null = null;
+
+  /** Algum modal do jogo aberto (mochila, livro, fogueira). */
+  get modalOpen(): boolean {
+    return this.bookView.isOpen || this.panelCampfire !== null
+      || (this.panelEl !== null
+        && !this.panelEl.classList.contains('hidden'));
+  }
+
+  /** Colocação em andamento (fogueira/pátio): Esc cancela. */
+  get placementOpen(): boolean {
+    return this.placement !== null || this.yardPlacementMode !== null;
+  }
+
+  cancelPlacement(): void {
+    if (this.yardPlacementMode) this.cancelYardPlacement();
+    if (this.placement) this.cancelCampfirePlacement();
+  }
+
+  private notifyModalClosed(): void {
+    if (!this.modalOpen) this.onModalClosed?.();
+  }
   boatInput: (() => { x: number; z: number; run: boolean }) | null = null;
   /** Carne espetada no espeto (assa segurando o clique/botão). */
   private skewerMeat: { toolId: string; roast: RoastState } | null = null;
@@ -1000,6 +1025,7 @@ export class ResourceSystem {
     this.deferredBuild = options.deferred === true;
     this.cameraRef = camera;
     this.bookView = new BookView(this.abort.signal);
+    this.bookView.onClose = () => this.notifyModalClosed();
     this.vegetation = vegetation;
     this.graphicsSettings = graphicsSettings
       ?? defaultGraphicsSettings(Math.min(window.innerWidth, window.innerHeight) < 700);
@@ -1478,9 +1504,7 @@ export class ResourceSystem {
       }
       const yielded = this.exploration.harvestWreck(component);
       if (!yielded) return;
-      sounds.swing();
       sounds.impact('madeira', this.lastPlayerPos);
-      this.swingT = 0;
       this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : tool.kind === 'espada' ? 0.03 : 0.04);
       this.gainItem(yielded, 1);
       if (this.exploration.wreckGone) {
@@ -1502,9 +1526,7 @@ export class ResourceSystem {
       }
       const yielded = this.exploration.harvestCabin(component);
       if (!yielded) return;
-      sounds.swing();
       sounds.impact('madeira', this.lastPlayerPos);
-      this.swingT = 0;
       this.wearTool(tool, tool.kind === 'faca' ? 0.03 : tool.kind === 'faca_pedra' ? 0.022 : tool.kind === 'adaga' ? 0.025 : tool.kind === 'espada' ? 0.03 : 0.04);
       this.gainItem(yielded, 1);
       if (this.exploration.cabinGone) {
@@ -1785,6 +1807,29 @@ export class ResourceSystem {
           }
         }
         for (const lx of [-0.85, 0, 0.85]) pushLocal(lx, -1.15, 0.38, 1.7);
+      }
+      // Lampião colocado e embarcações são sólidos (Camada 6
+      // · v2): bicho contorna o casco, não atravessa.
+      if (pl.kind === 'lampiao') {
+        out.push({
+          x: pl.x, z: pl.z, radius: 0.24,
+          topY: pl.y + (pl.lamp?.hung ? 1.7 : 0.68),
+        });
+      }
+      if (BOAT_KINDS.includes(pl.kind)) {
+        const ax = Math.sin(pl.rot);
+        const az = Math.cos(pl.rot);
+        const halfLength = pl.kind === 'jangada' ? 1.7
+          : pl.kind === 'barco_motor' ? 2.3 : 2.0;
+        const radius = pl.kind === 'jangada' ? 1.05 : 0.82;
+        for (const t of [-0.62, 0, 0.62]) {
+          out.push({
+            x: pl.x + ax * halfLength * t,
+            z: pl.z + az * halfLength * t,
+            radius,
+            topY: pl.y + 0.72,
+          });
+        }
       }
       // Círculo de pedras é sólido: jogador e bicho contornam.
       if (isCampfireKind(pl.kind)) {
@@ -5210,10 +5255,9 @@ export class ResourceSystem {
 
   private togglePanel(force?: boolean): void {
     if (!this.panelEl) return;
-    const open = force ?? this.panelEl.classList.contains('hidden');
-    if (open !== !this.panelEl.classList.contains('hidden')) {
-      sounds.backpack(open);
-    }
+    const wasOpen = !this.panelEl.classList.contains('hidden');
+    const open = force ?? !wasOpen;
+    if (open !== wasOpen) sounds.backpack(open);
     this.panelEl.classList.toggle('hidden', !open);
     if (open) {
       if (this.yardPlacementMode) this.cancelYardPlacement();
@@ -5224,6 +5268,7 @@ export class ResourceSystem {
     } else {
       this.resetArmed = false;
       if (this.resetBtn) this.resetBtn.textContent = 'Recomeçar do zero';
+      if (wasOpen) this.notifyModalClosed();
     }
   }
 
@@ -5339,11 +5384,20 @@ export class ResourceSystem {
         this.togglePanel();
       }
       if (e.code === 'Escape') {
-        if (this.yardPlacementMode) this.cancelYardPlacement();
-        if (this.placement) this.cancelCampfirePlacement();
-        this.closeCampfirePanel();
-        this.togglePanel(false);
-        this.closeBook();
+        // Esc (Camada 6 · v2): colocação cancela, modal fecha
+        // (e o cursor trava de volta na mira); sem nada aberto,
+        // abre o menu. Com pointer lock o navegador reserva o
+        // Esc e o main abre o menu no pointerlockchange.
+        if (this.yardPlacementMode || this.placement) {
+          if (this.yardPlacementMode) this.cancelYardPlacement();
+          if (this.placement) this.cancelCampfirePlacement();
+        } else if (this.modalOpen) {
+          this.closeCampfirePanel();
+          this.togglePanel(false);
+          this.closeBook(true);
+        } else {
+          this.onEscapeMenu?.();
+        }
       }
       if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'].includes(e.code)) {
         const index = Number(e.code.slice(-1)) - 1;
@@ -5352,10 +5406,13 @@ export class ResourceSystem {
         else if (index === this.crafted.length) this.equipShell();
       }
     }, { signal });
-    // Clique com ferramenta na mão = golpe/usar (desktop, pointer
-    // lock). O primeiro clique só captura o mouse; os seguintes usam.
+    // Clique = golpe (Camada 6 · v2): clicar em qualquer lugar
+    // do mundo faz a animação; o primeiro clique também trava
+    // o mouse na mira (Player), sem perder o golpe. Botão de
+    // HUD/modal não golpeia — só o canvas do jogo.
     window.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || this.bookView.isOpen) return;
+      if (document.body.classList.contains('touch')) return;
       if (this.panelEl && !this.panelEl.classList.contains('hidden')) return;
       if (this.panelCampfire) return;
       if (this.yardPlacementMode) {
@@ -5366,7 +5423,8 @@ export class ResourceSystem {
         if (document.pointerLockElement) this.confirmCampfirePlacement();
         return;
       }
-      if (!document.pointerLockElement) return;
+      if (!document.pointerLockElement
+        && !(e.target instanceof HTMLCanvasElement)) return;
       // Espeto na mão: clique LONGO mantém assando (esticado
       // sobre o fogo); soltou, recua. Clique curto não golpeia.
       if (this.equipped()?.kind === 'espeto') {
@@ -5374,7 +5432,7 @@ export class ResourceSystem {
         else this.skewerHint();
         return;
       }
-      if (this.equipped() || this.shellEquipped) this.useTool();
+      this.useTool();
     }, { signal });
     window.addEventListener('mouseup', () => this.stopRoastHold(), { signal });
     window.addEventListener('blur', () => this.stopRoastHold(), { signal });
@@ -5571,8 +5629,10 @@ export class ResourceSystem {
   }
 
   private closeCampfirePanel(): void {
+    const wasOpen = this.panelCampfire !== null;
     this.panelCampfire = null;
     document.getElementById('campfire-panel')?.classList.add('hidden');
+    if (wasOpen) this.notifyModalClosed();
   }
 
   private refreshCampfirePanel(): void {
@@ -6133,6 +6193,10 @@ export class ResourceSystem {
   private refreshPrompt(): void {
     const touch = document.body.classList.contains('touch');
     let label: string | null = null;
+    // Clique golpeia, E interage/coletas (Camada 6 · v2): o
+    // prompt nomeia o gesto certo de cada alvo.
+    let action: 'E' | 'Clique' | 'Clique ou E' | 'nenhum' = 'E';
+    let interactable = true;
     if (this.yardPlacementMode) {
       label = this.yardPlacementMode.valid
         ? `Colocar o pátio do aparato aqui (${this.yardPlacementMode.reason.toLowerCase()})`
@@ -6144,6 +6208,7 @@ export class ResourceSystem {
         : this.placement.reason;
     }
     else if (this.boatAboard) {
+      action = 'nenhum';
       label = this.boatAboard.kind === 'barco_motor'
         ? `Motor a lenha (${formatBurnTime(this.boatAboard.boat?.fuel ?? 0)}) — W acelera, A/D vira, S freia, E desembarca`
         : this.boatAboard.kind === 'jangada'
@@ -6152,8 +6217,14 @@ export class ResourceSystem {
             ? 'Barco encalhado — S rema para trás, E desembarca'
             : 'Remando — W rema, A/D vira, S freia, E desembarca';
     }
-    else if (this.fishing?.state === 'beliscando') label = 'Beliscou! Clique para fisgar';
-    else if (this.fishing) label = 'Esperando beliscar… clique recolhe a linha';
+    else if (this.fishing?.state === 'beliscando') {
+      action = 'nenhum';
+      label = 'Beliscou! Clique para fisgar';
+    }
+    else if (this.fishing) {
+      action = 'nenhum';
+      label = 'Esperando beliscar… clique recolhe a linha';
+    }
     else if (this.aimedBoat) {
       label = this.aimedBoat.kind === 'barco_motor'
         ? `Embarcar no barco a motor (lenha: ${formatBurnTime(this.aimedBoat.boat?.fuel ?? 0)})`
@@ -6177,26 +6248,52 @@ export class ResourceSystem {
             ? 'Coletar escombros da torre desabada'
             : 'Coletar escombros do abrigo desabado';
     }
-    else if (AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+    else if (this.equipped()
       && this.wildlife.rootAimLabel(
         this.lastPlayerPos, this.lastCamDir,
         this.equipped()!.kind, this.equipped()!.quality,
       )) {
+      action = 'Clique';
+      interactable = false;
       label = this.wildlife.rootAimLabel(
         this.lastPlayerPos, this.lastCamDir,
         this.equipped()!.kind, this.equipped()!.quality,
       );
     }
-    else if (this.aimed) label = `Coletar ${META[this.aimed.type].label.toLowerCase()}`;
+    else if (this.aimed) {
+      const tool = this.equipped();
+      const target: ToolTargetKind = this.aimed.type === 'pedra' ? 'pedra'
+        : this.aimed.type === 'concha' ? 'concha'
+          : this.aimed.type === 'galho' || this.aimed.type === 'galho_seco'
+            || this.aimed.type === 'bambu' ? 'galho' : 'fibra';
+      action = tool && toolApplicability(tool.kind, target).yields
+        && (isSource(this.aimed.type) || target === 'galho')
+        ? 'Clique ou E' : 'E';
+      label = `Coletar ${META[this.aimed.type].label.toLowerCase()}`;
+    }
     else if (this.aimedExtra) {
+      const toolTarget = this.aimedExtra.id.startsWith('naufragio-')
+        || this.aimedExtra.id.startsWith('cabana-');
+      action = toolTarget ? 'Clique' : 'E';
+      interactable = !toolTarget;
       label = this.aimedExtra.labelFor
         ? this.aimedExtra.labelFor(this.equipped()?.kind ?? null)
         : this.aimedExtra.label;
-    } else if (this.aimedRock !== null) label = this.rockRequirement(this.aimedRock).hint;
+    } else if (this.aimedRock !== null) {
+      const rock = this.vegetation.rockSpots[this.aimedRock];
+      const small = rockClass(rock.scale) === 'pequena';
+      action = small ? 'E' : 'Clique';
+      interactable = small;
+      label = this.rockRequirement(this.aimedRock).hint;
+    }
     else if (this.aimedTree !== null) {
+      action = 'Clique';
+      interactable = false;
       label = AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
-        ? 'Cortar árvore (E — cortar galho fresco dela)'
-        : 'Cortar galho fresco da árvore';
+        ? 'Cortar árvore com o machado'
+        : CUT_KINDS.includes(this.equipped()?.kind ?? 'pa')
+          ? 'Cortar galho fresco da árvore'
+          : 'Árvore — machado corta o tronco, corte tira o galho fresco';
     }
     else if (this.aimedCampfire) label = this.campfirePrompt(this.aimedCampfire).label;
     else if (this.aimedWell && !this.aimedAnimalLabel) {
@@ -6204,13 +6301,15 @@ export class ResourceSystem {
         ? 'Encher a concha no poço (água doce)'
         : 'Beber água doce do poço';
     }
-    else if ((this.equipped()?.kind === 'pa'
-      || PICK_KINDS.includes(this.equipped()?.kind ?? 'adaga'))
-      && !this.aimedAnimalLabel) {
+    else if (this.equipped() && !this.aimedAnimalLabel) {
       const tool = this.equipped()!;
       label = this.wildlife.digLabel(
         this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
       );
+      if (label) {
+        action = 'Clique';
+        interactable = false;
+      }
     }
     else if (this.waterAction === 'encher-chuva' && !this.aimedAnimalLabel) label = 'Encher a concha na chuva (água doce)';
     else if (this.waterAction === 'encher' && !this.aimedAnimalLabel) label = 'Encher a concha com água do mar';
@@ -6218,28 +6317,36 @@ export class ResourceSystem {
     // Bicho vivo mirado: só o nome, sem verbo de coleta — e só
     // dentro do alcance, como os recursos (nada de longe).
     const animalLabel = !label ? this.aimedAnimalLabel : null;
+    if (animalLabel && !label) {
+      action = 'Clique';
+      interactable = false;
+    }
     if (this.promptEl) {
       // Desktop: clique também usa a ferramenta — o prompt diz isso
       // (o Thiago não achou o botão de usar no desktop). Com
       // ferramenta equipada e sem alvo, o prompt ensina o golpe.
       const tool = this.equipped();
       if (!label && !animalLabel && tool && !touch) {
-        label = `usar ${toolDisplayName(tool).toLowerCase()}`;
+        action = 'Clique';
+        interactable = false;
+        label = `golpear com ${toolDisplayName(tool).toLowerCase()}`;
       }
       if (label || animalLabel) {
-        const text = animalLabel && !label
-          ? animalLabel
-          : (this.placement && !this.placement.valid)
-            || (this.yardPlacementMode && !this.yardPlacementMode.valid)
-            ? label!
-            : touch ? label! : tool ? `Clique ou E — ${label}` : `E — ${label}`;
+        const shown = animalLabel && !label ? animalLabel : label!;
+        const text = (this.placement && !this.placement.valid)
+          || (this.yardPlacementMode && !this.yardPlacementMode.valid)
+          || touch || action === 'nenhum'
+          ? shown
+          : `${action} — ${shown}`;
         if (this.promptEl.textContent !== text) this.promptEl.textContent = text;
         this.promptEl.classList.add('visible');
       } else {
         this.promptEl.classList.remove('visible');
       }
     }
-    this.collectBtn?.classList.toggle('visible', label !== null);
+    this.collectBtn?.classList.toggle(
+      'visible', label !== null && interactable,
+    );
     if (this.collectBtn) {
       const rockCls = this.aimedRock !== null
         ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
@@ -6268,24 +6375,19 @@ export class ResourceSystem {
           ? this.campfirePrompt(this.aimedCampfire).button
           : this.aimedRubble
             ? 'COLETAR'
-          : AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+          : this.equipped()
             && this.wildlife.rootAimLabel(
               this.lastPlayerPos, this.lastCamDir,
               this.equipped()!.kind, this.equipped()!.quality,
             )
-            ? 'CORTAR'
+            ? 'OLHAR'
           : this.aimedWell
             ? (this.inventory.concha > 0 && this.survival.thirst >= 72
               ? 'ENCHER' : 'BEBER')
-          : this.equipped()?.kind === 'pa' && !this.aimed && !this.aimedExtra
-            ? 'CAVAR'
-            : PICK_KINDS.includes(this.equipped()?.kind ?? 'adaga')
-              && !this.aimed && !this.aimedExtra && this.aimedRock === null
-              ? 'PICAR'
-            : this.aimedTree !== null
-              ? AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga') ? 'GALHO' : 'CORTAR'
+          : this.aimedTree !== null
+              ? 'OLHAR'
         : rockCls && rockCls !== 'pequena'
-          ? 'QUEBRAR'
+          ? 'OLHAR'
           : this.waterAction
             ? (this.waterAction === 'beber' ? 'BEBER' : 'ENCHER')
             : 'COLETAR';
@@ -6341,12 +6443,33 @@ export class ResourceSystem {
    * encolhe e só some ao esgotar; renasce devagar longe do jogador.
    * Sem a ferramenta certa, só a pista — nada é consumido.
    */
-  private collectRock(index: number): void {
+  /** Clique na pedra: certa quebra rendendo, errada só bate. */
+  private hitRock(index: number, tool: CraftedItem): void {
+    const rock = this.vegetation.rockSpots[index];
+    if (!rock) return;
+    if (rockClass(rock.scale) === 'pequena') {
+      this.hitWithTool(tool, 'pedra', rock, 0.02,
+        'Pedra pequena — E coleta');
+      return;
+    }
+    const req = this.rockRequirement(index);
+    if (!req.ok) {
+      this.hitWithTool(tool, 'pedra', rock, 0.035, req.hint);
+      return;
+    }
+    this.collectRock(index, true);
+  }
+
+  private collectRock(index: number, fromTool = false): void {
     const rock = this.vegetation.rockSpots[index];
     if (!rock) return;
     const req = this.rockRequirement(index);
     if (!req.ok) {
       this.showTextPopup(req.hint);
+      return;
+    }
+    if (rockClass(rock.scale) !== 'pequena' && !fromTool) {
+      this.showTextPopup(`Clique — ${req.hint}`);
       return;
     }
     const total = rockYield(rock.scale);
@@ -6370,11 +6493,9 @@ export class ResourceSystem {
     this.vegetation.setRockFraction(index, next / total);
     const tool = this.equipped();
     const cls = rockClass(rock.scale);
-    sounds.swing();
     sounds.impact('pedra', rock);
     if (next <= 0) sounds.rockDepleted(rock);
-    if (tool && cls !== 'pequena') {
-      this.swingT = 0;
+    if (fromTool && tool && cls !== 'pequena') {
       this.wearTool(tool, cls === 'grande' ? 0.045 : 0.035);
     }
     this.gainItem('pedra', gained);
@@ -6452,19 +6573,44 @@ export class ResourceSystem {
       this.refreshPrompt();
     }
     else if (this.aimedRubble) this.collectRubble(this.aimedRubble);
-    else if (AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
-      && this.wildlife.rootAimLabel(
-        this.lastPlayerPos, this.lastCamDir,
-        this.equipped()!.kind, this.equipped()!.quality,
-      )) this.useTool();
     else if (this.aimed) this.collectAimed();
+    else if (this.aimedExtra
+      && (this.aimedExtra.id.startsWith('naufragio-')
+        || this.aimedExtra.id.startsWith('cabana-'))) {
+      // Desmontar é golpe de clique com a ferramenta certa;
+      // E só lembra o requisito, sem golpear nem desgastar.
+      const label = this.aimedExtra.labelFor?.(this.equipped()?.kind ?? null)
+        ?? this.aimedExtra.label;
+      this.showTextPopup(`Clique — ${label}`);
+    }
     else if (this.aimedExtra) this.aimedExtra.action();
-    else if (this.aimedRock !== null) this.collectRock(this.aimedRock);
-    else if (this.aimedTree !== null) this.cutGreenBranch(this.aimedTree);
+    else if (this.aimedRock !== null) {
+      const rock = this.vegetation.rockSpots[this.aimedRock];
+      if (rockClass(rock.scale) === 'pequena') {
+        this.collectRock(this.aimedRock);
+      } else {
+        this.showTextPopup(`Clique — ${this.rockRequirement(this.aimedRock).hint}`);
+      }
+    }
+    else if (this.aimedTree !== null) {
+      this.showTextPopup(AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
+        ? 'Clique — cortar a árvore'
+        : CUT_KINDS.includes(this.equipped()?.kind ?? 'pa')
+          ? 'Clique — cortar galho fresco da árvore'
+          : 'Árvore — machado corta o tronco, corte tira o galho fresco');
+    }
     else if (this.aimedCampfire) this.interactCampfire(this.aimedCampfire);
     else if (this.aimedWell) this.useWell();
-    else if (this.equipped()?.kind === 'pa'
-      || PICK_KINDS.includes(this.equipped()?.kind ?? 'adaga')) this.useTool();
+    else if (this.equipped()) {
+      const tool = this.equipped()!;
+      const label = this.wildlife.digLabel(
+        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
+      );
+      if (label) this.showTextPopup(`Clique — ${label}`, tool.kind);
+      else if (this.waterAction === 'encher'
+        || this.waterAction === 'encher-chuva') this.fillShellWater();
+      else if (this.waterAction === 'beber') this.drinkShellWater();
+    }
     else if (this.waterAction === 'encher' || this.waterAction === 'encher-chuva') this.fillShellWater();
     else if (this.waterAction === 'beber') this.drinkShellWater();
   }
@@ -6518,11 +6664,9 @@ export class ResourceSystem {
       return;
     }
     state.green++;
-    sounds.swing();
     sounds.impact('arbusto', this.vegetation.treeSpots[index]);
     if (state.green >= 3) state.greenUntil = Date.now() + 5 * 60 * 1000;
     this.treeState.set(index, state);
-    this.swingT = 0;
     this.treeShake.set(index, 0.07);
     this.vegetation.shakeTree(index, 0.07);
     this.discoveries.add('galho');
@@ -6532,7 +6676,7 @@ export class ResourceSystem {
     this.save();
   }
 
-  private collectAimed(): void {
+  private collectAimed(fromTool = false): void {
     const item = this.aimed;
     if (!item || !item.available) return;
     const { respawnMinSeconds, respawnMaxSeconds } = CONFIG.resources;
@@ -6555,8 +6699,13 @@ export class ResourceSystem {
     // fonte. Faca curta de concha corta fonte também, mas a lâmina
     // de concha desgasta rápido e não rende extra.
     let gained = 1;
-    const tool = this.equipped();
-    if (tool?.kind === 'espada' && isSource(item.type)) {
+    const tool = fromTool ? this.equipped() : null;
+    if (tool?.kind === 'espada_longa' && isSource(item.type)) {
+      // Lâmina longa corta a fonte melhor: extra a cada 2.
+      this.daggerCounter++;
+      if (this.daggerCounter % 2 === 0) gained = 2;
+      this.wearTool(tool, 0.02);
+    } else if (tool?.kind === 'espada' && isSource(item.type)) {
       // Espada corta melhor que a adaga: extra a cada 3 colheitas.
       this.daggerCounter++;
       if (this.daggerCounter % 3 === 0) gained = 2;
@@ -6573,6 +6722,13 @@ export class ResourceSystem {
       this.wearTool(tool, 0.016);
     } else if (tool?.kind === 'faca' && isSource(item.type)) {
       this.wearTool(tool, 0.02);
+    } else if (tool && AXE_KINDS.includes(tool.kind) && isSource(item.type)) {
+      this.daggerCounter++;
+      if (this.daggerCounter % 4 === 0) gained = 2;
+      this.wearTool(tool, 0.03);
+    } else if (tool && item.type === 'galho') {
+      // Corte em galho solto: coleta pelo golpe, desgaste do fio.
+      this.wearTool(tool, 0.012);
     }
     this.gainItem(item.type, gained);
     if (!item.available) this.setAimed(null);
@@ -6788,17 +6944,96 @@ export class ResourceSystem {
     if (this.shellWaterMesh) this.shellWaterMesh.visible = waterVisible;
   }
 
-  /** Golpe com a ferramenta equipada (clique / USAR / E na árvore). */
+  /**
+   * Acerto sem rendimento: impacto pelo material real e
+   * desgaste do acerto, maior fora da aplicabilidade.
+   */
+  private hitWithTool(
+    tool: CraftedItem,
+    target: ToolTargetKind,
+    pos: { x: number; z: number },
+    baseWear: number,
+    message?: string,
+  ): void {
+    const material = target === 'madeira' || target === 'estrutura'
+      ? 'madeira'
+      : target === 'pedra' || target === 'concha' ? 'pedra'
+        : target === 'terra' ? 'terra'
+          : target === 'carne' ? 'carne' : 'arbusto';
+    sounds.impact(material, pos);
+    this.wearTool(
+      tool, baseWear * toolApplicability(tool.kind, target).wearMultiplier,
+    );
+    if (message) this.showTextPopup(message, tool.kind);
+  }
+
+  /**
+   * Construção mirado pelo raio da mira contra os colisores
+   * reais (vila, porto, praça, bancas, colocadas, pátio): o
+   * golpe acerta a parede e desgasta, sem interagir.
+   */
+  private aimedStructureHit(): { x: number; z: number } | null {
+    const origin = this.lastPlayerPos;
+    const dir = this.lastCamDir;
+    const reach = CONFIG.resources.interactRadius
+      + toolReachBonus(this.equipped()?.kind) + 0.7;
+    let best: { x: number; z: number; dist: number } | null = null;
+    const colliders = [
+      ...this.exploration.colliders,
+      ...this.dynamicColliders(),
+    ];
+    for (const collider of colliders) {
+      if (collider.radius <= 0) continue;
+      const ox = collider.x - origin.x;
+      const oz = collider.z - origin.z;
+      const along = ox * dir.x + oz * dir.z;
+      if (along < 0 || along > reach + collider.radius) continue;
+      const closestX = origin.x + dir.x * along;
+      const closestZ = origin.z + dir.z * along;
+      const miss = Math.hypot(
+        closestX - collider.x, closestZ - collider.z,
+      );
+      if (miss > collider.radius) continue;
+      const hitDist = Math.max(
+        0, along - Math.sqrt(collider.radius ** 2 - miss ** 2),
+      );
+      if (hitDist > reach) continue;
+      const hitY = origin.y + dir.y * hitDist;
+      if (collider.topY !== undefined && hitY > collider.topY + 0.25) continue;
+      if (collider.centerY !== undefined
+        && collider.verticalRadius !== undefined
+        && Math.abs(hitY - collider.centerY) > collider.verticalRadius) continue;
+      if (!best || hitDist < best.dist) {
+        best = {
+          x: origin.x + dir.x * hitDist,
+          z: origin.z + dir.z * hitDist,
+          dist: hitDist,
+        };
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Golpe de clique (Camada 6 · v2): clicar em qualquer lugar
+   * faz a animação; só desgasta se acertar algo; rendimento só
+   * na aplicabilidade da ferramenta. E continua interagindo/
+   * coletando — nunca golpeia.
+   */
   private useTool(): void {
     const tool = this.equipped();
     if (!tool) {
-      // Concha na mão: usar é encher na água ou beber.
+      // Concha na mão: usar é encher na água ou beber; sem
+      // ação de água, o gesto sai sem desgastar nada.
       if (this.shellEquipped && this.waterAction) this.interact();
+      else {
+        sounds.swing();
+        this.swingT = 0;
+      }
       return;
     }
-    // Ferramenta grande é pesada: golpe mais lento, com intervalo
-    // mínimo entre golpes (machado grande/martelo maciço/lança longa).
-    // Espeto não golpeia: segurar o clique assa (startRoastHold).
+    // Usos próprios não viram golpe comum: espeto assa
+    // segurando, tocha/lampião acendem/apagam, vara pesca.
     if (tool.kind === 'espeto') {
       if (this.canRoastHold()) this.startRoastHold();
       else this.skewerHint();
@@ -6810,6 +7045,7 @@ export class ResourceSystem {
       return;
     }
     if (tool.kind === 'vara_pesca') {
+      this.swingT = 0;
       this.castFishing(tool);
       return;
     }
@@ -6818,61 +7054,135 @@ export class ResourceSystem {
     this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
     sounds.swing();
     this.swingT = 0;
-    if (AXE_KINDS.includes(tool.kind) && this.aimedLog) {
-      this.cutAimedLog(this.aimedLog, tool);
-    } else if (this.aimedRubble) {
-      this.collectRubble(this.aimedRubble);
-    } else if (AXE_KINDS.includes(tool.kind)
-      && this.wildlife.rootAimLabel(
-        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
-      )) {
-      // Machado no chão da raiz corta a raiz exposta; a base em
-      // cone continua firme e a árvore em pé.
-      const result = this.wildlife.dig(
-        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
-      );
-      this.showTextPopup(result.message, tool.kind);
-      if (result.wear > 0) this.wearTool(tool, result.wear);
-      this.nextSwingAt = Math.max(
-        this.nextSwingAt, nowMs + result.cooldown * 1000,
-      );
-    } else if ((tool.kind === 'pa' || PICK_KINDS.includes(tool.kind))
-      && this.aimedRock === null && !this.aimedExtra
-      && !this.aimedAnimalLabel) {
-      // Escavação segue a mira (fundo ou parede): pá tira solo,
-      // picareta tira pedra, revezando pelo material. Ritmo e
-      // desgaste vêm da dureza da camada.
-      const result = this.wildlife.dig(
-        this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
-      );
-      this.showTextPopup(result.message, tool.kind);
-      if (result.wear > 0) this.wearTool(tool, result.wear);
-      this.nextSwingAt = Math.max(
-        this.nextSwingAt, nowMs + result.cooldown * 1000,
-      );
-    } else if (this.aimedRock !== null) {
-      this.collectRock(this.aimedRock);
-    } else if (this.wildlife.tryHit(
+
+    // Bicho vivo mirado: caça pelo golpe, dano pela ferramenta.
+    if (this.aimedAnimalLabel && this.wildlife.tryHit(
       tool.kind,
       toolIntegrity(tool),
       this.lastPlayerPos,
       this.lastCamDir,
       CONFIG.resources.interactRadius + toolReachBonus(tool.kind),
     )) {
-      this.wearTool(tool, tool.kind === 'faca' ? 0.03 : 0.025);
-    } else if (this.aimedExtra
-      && (this.aimedExtra.id.startsWith('naufragio-') || this.aimedExtra.id.startsWith('cabana-'))) {
-      this.aimedExtra.action();
-    } else if (AXE_KINDS.includes(tool.kind) && this.aimedTree !== null) {
-      this.chopTree(this.aimedTree, tool);
-    } else if (CUT_KINDS.includes(tool.kind) && this.aimedTree !== null) {
-      this.cutGreenBranch(this.aimedTree);
-    } else if ((tool.kind === 'adaga' || tool.kind === 'espada' || tool.kind === 'faca' || tool.kind === 'faca_pedra') && this.aimed && isSource(this.aimed.type)) {
-      this.collectAimed();
-    } else {
-      // Golpe no ar desgasta pouco; lança já preparada para o uso
-      // futuro (caça) com o mesmo desgaste por parte.
-      this.wearTool(tool, 0.004);
+      this.wearTool(
+        tool,
+        0.025 * toolApplicability(tool.kind, 'carne').wearMultiplier,
+      );
+      return;
+    }
+    // Tronco físico: machado corta; outra ferramenta só bate.
+    if (this.aimedLog) {
+      if (AXE_KINDS.includes(tool.kind)) this.cutAimedLog(this.aimedLog, tool);
+      else {
+        this.hitWithTool(tool, 'madeira', this.aimedLog, 0.03,
+          'Tronco — corte com o machado');
+      }
+      return;
+    }
+    // Escombro: clique bate, E coleta.
+    if (this.aimedRubble) {
+      this.hitWithTool(tool, 'estrutura', this.aimedRubble, 0.026);
+      return;
+    }
+    // Carcaça/soterrado: clique bate, E coleta. Monte/aterrar
+    // com a pá segue o gesto de escavar abaixo.
+    if (this.aimedLayer4 && this.aimedLayer4.hitKind !== 'terra') {
+      const pos = this.aimedLayer4.hitPos ?? this.lastPlayerPos;
+      this.hitWithTool(
+        tool,
+        this.aimedLayer4.hitKind === 'carcaca' ? 'carne' : 'terra',
+        pos, 0.022,
+      );
+      return;
+    }
+    // Naufrágio/cabana: ferramenta certa desmonta rendendo;
+    // errada acerta a estrutura, desgasta e não rende.
+    if (this.aimedExtra
+      && (this.aimedExtra.id.startsWith('naufragio-')
+        || this.aimedExtra.id.startsWith('cabana-'))) {
+      const label = this.aimedExtra.labelFor?.(tool.kind)
+        ?? this.aimedExtra.label;
+      if (label.includes('precisa de')) {
+        this.hitWithTool(
+          tool, 'estrutura', this.aimedExtra.position, 0.03, label,
+        );
+      } else {
+        this.aimedExtra.action();
+      }
+      return;
+    }
+    // Árvore: machado derruba, corte tira galho fresco,
+    // outra ferramenta só bate no tronco.
+    if (this.aimedTree !== null) {
+      const tree = this.vegetation.treeSpots[this.aimedTree];
+      if (AXE_KINDS.includes(tool.kind)) {
+        this.chopTree(this.aimedTree, tool);
+      } else if (CUT_KINDS.includes(tool.kind)) {
+        this.cutGreenBranch(this.aimedTree);
+      } else {
+        this.hitWithTool(tool, 'madeira', tree, 0.03,
+          'Árvore — machado corta o tronco, corte tira o galho fresco');
+      }
+      return;
+    }
+    // Pedra do cenário: impacto certo quebra rendendo;
+    // errada acerta e desgasta sem render. Pequena é coleta (E).
+    if (this.aimedRock !== null) {
+      this.hitRock(this.aimedRock, tool);
+      return;
+    }
+    // Fonte/recurso mirado: corte colhe com eficiência;
+    // outra ferramenta bate na fonte sem colher.
+    if (this.aimed) {
+      const item = this.aimed;
+      const target: ToolTargetKind = item.type === 'pedra' ? 'pedra'
+        : item.type === 'concha' ? 'concha'
+          : item.type === 'galho' || item.type === 'galho_seco'
+            || item.type === 'bambu' ? 'galho' : 'fibra';
+      if (toolApplicability(tool.kind, target).yields
+        && (isSource(item.type) || target === 'galho')) {
+        this.collectAimed(true);
+      } else {
+        this.hitWithTool(tool, target, item, 0.022,
+          isSource(item.type)
+            ? 'Fonte — corte colhe melhor; E coleta'
+            : undefined);
+      }
+      return;
+    }
+    // Construções colocadas/vila miradas: acerta e desgasta.
+    const placedHit = this.aimedCampfire ?? this.aimedLamp
+      ?? this.aimedBoat ?? this.aimedPress;
+    if (placedHit) {
+      this.hitWithTool(tool, 'estrutura', placedHit, 0.026);
+      return;
+    }
+    if (this.aimedWell) {
+      this.hitWithTool(tool, 'pedra', VILLAGE_CENTER, 0.03);
+      return;
+    }
+    if (this.aimedExtra) {
+      // Livro, página, placa, porta: clique bate; E interage.
+      this.hitWithTool(tool, 'estrutura', this.aimedExtra.position, 0.02);
+      return;
+    }
+    const structureHit = this.aimedStructureHit();
+    if (structureHit) {
+      this.hitWithTool(tool, 'estrutura', structureHit, 0.028);
+      return;
+    }
+    // Chão/parede/raiz/monte: pá tira terra, picareta tira
+    // pedra, machado corta raiz; outra ferramenta acerta o
+    // chão, desgasta e não tira nada. Sem chão na mira, é ar:
+    // anima e não desgasta.
+    const result = this.wildlife.dig(
+      this.lastPlayerPos, this.lastCamDir, tool.kind, tool.quality,
+    );
+    if (result.hit) {
+      this.showTextPopup(result.message, tool.kind);
+      if (result.wear > 0) this.wearTool(tool, result.wear);
+      this.nextSwingAt = Math.max(
+        this.nextSwingAt, nowMs + result.cooldown * 1000,
+      );
     }
   }
 
@@ -9201,6 +9511,9 @@ export class ResourceSystem {
       this.placedBillboards.set(pl, sprite);
       this.placedGroup.add(sprite.mesh);
     }
+    // Construção nova/movida entra na grade dos bichos já,
+    // sem janela para atravessar (Camada 6 · v2).
+    this.wildlife.refreshEnvironment();
   }
 
   /** Luz da hora nos impostores (shader sem luz própria). */
@@ -9410,6 +9723,7 @@ export class ResourceSystem {
       this.logGroup.add(visual);
       this.syncLogVisual(log);
     }
+    this.wildlife.refreshEnvironment();
   }
 
   private syncLogVisual(log: PhysicalLog, pitch = 0, roll = 0): void {
@@ -9424,7 +9738,10 @@ export class ResourceSystem {
 
   private rebuildYardVisual(): void {
     this.yardGroup.clear();
-    if (!this.yard) return;
+    if (!this.yard) {
+      this.wildlife.refreshEnvironment();
+      return;
+    }
     const yard = this.yard;
     const g = new THREE.Group();
     g.name = 'patio';
@@ -9713,6 +10030,7 @@ export class ResourceSystem {
     }, 'patio-billboard');
     this.yardBillboard.setQuality(this.billboardQuality);
     this.yardGroup.add(this.yardBillboard.mesh);
+    this.wildlife.refreshEnvironment();
   }
 
   private buildYardPreview(): void {
@@ -10575,7 +10893,7 @@ export class ResourceSystem {
       const score = dist - dot * 1.2 + 0.15;
       if (!best || score < best.score) best = { kind: 'rock', index, score };
       });
-    if (this.equipped() && CUT_KINDS.includes(this.equipped()!.kind)) {
+    if (this.equipped()) {
       this.treeGrid?.forEachNear(
         playerPos.x, playerPos.z, reach + 4, ({ index }) => {
           const tree = this.vegetation.treeSpots[index];

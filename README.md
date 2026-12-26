@@ -1484,3 +1484,39 @@ Melhorias, experimento, status, integridade e dano persistem no
 save da ilha; pátio antigo migra sem melhoria e sem experimento.
 Sons novos gerados por código: erguer melhoria, roldana,
 cobertura, encaixar, testar, firme, ceder, entortar e desabar.
+
+Na Camada 6 · v2, chuva e raio ancorados no mundo: a célula de
+chuva nasce sob a nuvem densa, na posição dela no cenário, com
+raio pela pegada da nuvem e intensidade pela faixa da frente
+naquele ponto — a frente atravessa a ilha com o vento, a cortina
+anda junto da nuvem e afina com a distância, e o campo ao redor
+do jogador só recicla nuvem longe (nada de chuva perseguindo o
+jogador). Gota só existe sob a célula; som de chuva lê a cobertura
+real sobre o jogador. Raio nasce da nuvem de verdade, com risco e
+clarão na posição dela, clarão proporcional à distância e trovão
+atrasado pela distância real (÷343 m/s), com panorama e reação dos
+bichos quando o estrondo chega.
+
+Ferramenta agora é com clique: clicar em qualquer lugar faz a
+animação do golpe (com som do gesto) e só desgasta se acertar
+algo — bicho, tronco, árvore, pedra, fonte, construção, chão.
+Eficiência maior é limitada pela aplicabilidade: machado em
+madeira, picareta em pedra, pá em terra, corte em galho/fibra;
+ferramenta errada bate, desgasta mais e não rende. E continua
+interagindo/coletando (recurso, escombro, carcaça, barco, poço,
+livro, fogueira), e o prompt nomeia o gesto certo de cada alvo.
+
+Bichos não atravessam construções, inclusive fugindo: casas da
+vila (paredes, mobília, varanda e horta; a porta é livre para o
+jogador e fechada só para bicho), porto (convés fechado para
+bicho), praça, bancas e construções do jogador (mesa, prensa,
+torre, abrigo, fogueira, pátio, troncos, lampião e embarcações).
+O avanço do corpo é varrido em subpassos e desliza ao redor do
+colisor; nascimento/reciclagem conferem espaço livre sem
+sobreposição. Construção nova entra na grade dos bichos na hora.
+
+Esc abre o menu (com o cursor travado, quem sai do lock é o
+navegador e o jogo abre o menu nesse instante; Esc de novo ou
+Continuar volta ao jogo). Ao fechar qualquer modal — mochila,
+livro, fogueira ou gráficos — o cursor trava de volta na mira,
+com novas tentativas após o cooldown do navegador.

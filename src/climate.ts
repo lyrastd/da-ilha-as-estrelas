@@ -238,6 +238,54 @@ export function rainCoverageAt(
   return clamp(best, 0, 1);
 }
 
+/**
+ * Faixa da frente ancorada no cenário (Camada 6 · v2): a frente
+ * atravessa a ilha na direção do vento conforme o progresso —
+ * entra por um lado, cobre o meio e sai pelo outro. A posição
+ * do jogador NÃO entra na conta: nuvem fora da faixa não chove
+ * mesmo sobre a cabeça dele, e nuvem dentro da faixa chove na
+ * posição dela, perto ou longe. O campo de nuvens ao redor do
+ * jogador só recicla nuvem longe além da névoa.
+ */
+export function rainFrontBandFactor(
+  x: number,
+  z: number,
+  windAngle: number,
+  frontProgress: number,
+): number {
+  const progress = clamp(frontProgress, 0, 1);
+  // Centro da faixa anda de -190 m a +190 m ao longo do vento:
+  // fechando (0–0,15) ela ainda está chegando, chovendo
+  // (0,15–0,8) atravessa a ilha, aliviando (0,8–1) já saiu.
+  const center = lerp(-190, 190, progress);
+  // Ângulo no plano XZ: direção (cos, sin), a mesma das nuvens
+  // e da inclinação das gotas.
+  const along = x * Math.cos(windAngle) + z * Math.sin(windAngle);
+  const distance = Math.abs(along - center);
+  return 1 - smoothstep(88, 172, distance);
+}
+
+/**
+ * Clarão do raio pela distância real (Camada 6 · v2): raio na
+ * cabeça clareia tudo; raio do outro lado da ilha é só um
+ * brilho na nuvem dele. Inversamente proporcional ao quadrado
+ * com piso pequeno — nunca some de vez, nunca finge perto.
+ */
+export function lightningFlashScale(distance: number): number {
+  const d = Math.max(0, distance);
+  return clamp(1 / (1 + (d / 95) * (d / 95)), 0.04, 1);
+}
+
+/**
+ * Cortina de chuva distante pela distância (Camada 6 · v2):
+ * perto é véu denso; longe afina com a perspectiva e a névoa,
+ * sem sumir — dá para ver onde está chovendo do outro lado.
+ */
+export function rainCurtainAlphaScale(distance: number): number {
+  const d = Math.max(0, distance);
+  return 1 - smoothstep(170, 640, d) * 0.74;
+}
+
 export function cloudinessLabel(
   cloudiness: number,
 ): ClimateState['cloudinessLabel'] {

@@ -1372,6 +1372,11 @@ export interface CircleCollider {
    *  efetivo encolhe perto do topo/base da esfera. */
   centerY?: number;
   verticalRadius?: number;
+  /**
+   * Só bloqueia bicho (Camada 6 · v2): vão da porta da casa da
+   * vila e convés do porto — jogador entra/atravessa, bicho não.
+   */
+  animalOnly?: boolean;
 }
 
 /**

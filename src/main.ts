@@ -407,6 +407,7 @@ function rebaseCrossing(destination: IslandId): boolean {
   resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
   resources.boatInput = () => player.inputState();
   resources.onCrossingRequest = rebaseCrossing;
+  bindResourcesUiCallbacks();
   resources.activate();
   resources.saveNow();
   disposeBundle(old);
@@ -437,6 +438,7 @@ const player = new Player(
 
 resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
 resources.boatInput = () => player.inputState();
+bindResourcesUiCallbacks();
 // Chegada de travessia (v14 embarcado, v15 também a nado):
 // olhando para a ilha de destino (vila/porto ao norte, origem ao
 // sul); a nado nasce na superfície, já no modo de nadar.
@@ -553,7 +555,12 @@ const graphicsMenu = new GraphicsMenu(
   (open) => {
     if (open) {
       player.clearInput();
+      player.cancelPointerRelock();
       if (document.pointerLockElement) document.exitPointerLock();
+    } else {
+      // Fechou gráficos: cursor trava de volta na mira
+      // (se o menu principal não estiver aberto por baixo).
+      schedulePointerRelock();
     }
   },
 );
@@ -574,6 +581,8 @@ const hasSaveNow = (): boolean => {
   }
 };
 let mainMenuOpen = !directStart;
+let gameStarted = directStart;
+let menuOpenedDuringGame = false;
 const mainMenuEl = document.getElementById('main-menu');
 const menuStartBtn = document.getElementById('btn-menu-start');
 const menuSubEl = document.getElementById('menu-sub');
@@ -591,22 +600,41 @@ function refreshMainMenu(): void {
       : 'Sobreviva, construa e explore — da ilha desolada ao céu.';
   }
 }
-function openMainMenu(): void {
-  // Sair do jogo volta ao menu sem perder o save (v9).
+function canPointerRelock(): boolean {
+  return gameStarted && !mainMenuOpen && !graphicsMenu.isOpen
+    && !resources.modalOpen;
+}
+function schedulePointerRelock(): void {
+  player.schedulePointerRelock(canPointerRelock);
+}
+function bindResourcesUiCallbacks(): void {
+  resources.onModalClosed = schedulePointerRelock;
+  resources.onEscapeMenu = () => openMainMenu();
+}
+function openMainMenu(playSound = true): void {
+  if (mainMenuOpen) return;
+  // Esc abre o menu (Camada 6 · v2); sair do jogo volta ao
+  // menu sem perder o save (v9).
+  if (playSound) sounds.ui('voltar');
   resources.saveNow();
   player.clearInput();
+  player.cancelPointerRelock();
   if (document.pointerLockElement) document.exitPointerLock();
   sounds.weather(0, climate.wind, false);
   mainMenuOpen = true;
+  menuOpenedDuringGame = gameStarted;
   menuConfirmEl?.classList.add('hidden');
   refreshMainMenu();
   menuStartBtn?.focus();
 }
 function startGame(): void {
   sounds.ui('confirmar');
+  gameStarted = true;
+  menuOpenedDuringGame = false;
   mainMenuOpen = false;
   menuConfirmEl?.classList.add('hidden');
   refreshMainMenu();
+  schedulePointerRelock();
 }
 menuStartBtn?.addEventListener('click', startGame);
 document.getElementById('btn-menu-settings')
@@ -656,7 +684,7 @@ for (const id of ['btn-exit-graphics', 'btn-exit-backpack']) {
   document.getElementById(id)?.addEventListener('click', () => {
     sounds.ui('voltar');
     if (graphicsMenu.isOpen) graphicsMenu.close();
-    openMainMenu();
+    openMainMenu(false);
   });
 }
 refreshMainMenu();
@@ -665,7 +693,11 @@ if (mainMenuOpen) menuStartBtn?.focus();
 window.addEventListener('keydown', (event) => {
   if (mainMenuOpen && !graphicsMenu.isOpen) {
     if (event.code === 'Escape') {
-      menuConfirmEl?.classList.add('hidden');
+      if (menuConfirmEl && !menuConfirmEl.classList.contains('hidden')) {
+        menuConfirmEl.classList.add('hidden');
+      } else if (menuOpenedDuringGame) {
+        startGame();
+      }
     }
     if (event.code === 'Enter'
       && menuConfirmEl?.classList.contains('hidden')) {
@@ -683,12 +715,38 @@ window.addEventListener('keydown', (event) => {
     event.stopPropagation();
     return;
   }
-  if (event.code === 'KeyO' && !event.repeat) {
+  if (event.code === 'Escape' && gameStarted && !resources.modalOpen
+    && !resources.placementOpen) {
+    // Sem pointer lock o Esc chega aqui; com lock, o navegador
+    // sai do lock e o pointerlockchange abaixo abre o menu.
+    event.preventDefault();
+    event.stopPropagation();
+    openMainMenu();
+    return;
+  }
+  if (event.code === 'KeyO' && !event.repeat && !resources.modalOpen) {
     event.preventDefault();
     event.stopPropagation();
     graphicsMenu.open();
   }
 }, true);
+
+// Com o cursor travado na mira, o Esc é do navegador: ele sai
+// do pointer lock sem entregar keydown. Perder o lock durante
+// o jogo, sem modal/menu abertos, é o Esc do jogador — abre o
+// menu (Camada 6 · v2). Abrir modal sai do lock com o modal já
+// marcado, então não cai aqui.
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement) return;
+  if (!gameStarted || mainMenuOpen || graphicsMenu.isOpen
+    || resources.modalOpen) return;
+  if (resources.placementOpen) {
+    resources.cancelPlacement();
+    schedulePointerRelock();
+    return;
+  }
+  openMainMenu();
+});
 
 // A dica de controles some depois da primeira interação (ou sozinha).
 const hint = document.getElementById('hint');

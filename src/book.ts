@@ -587,6 +587,8 @@ export class BookView {
   private loose = false;
   private turning = false;
   private onPageChange: ((page: number) => void) | null = null;
+  /** Guardou de vez (modal fechou): main relocka a mira. */
+  onClose: (() => void) | null = null;
   private activeTurn: ActiveTurn | null = null;
   /** Folha solta girando no eixo vertical central, no lugar. */
   private looseSpin = new LoosePageSpin();
@@ -802,6 +804,7 @@ export class BookView {
       this.refreshControls();
       return;
     }
+    const wasOpen = this.isOpen;
     this.root?.classList.add('hidden');
     this.root?.classList.remove('closed-book');
     this.objectEl?.classList.remove('closed');
@@ -812,6 +815,7 @@ export class BookView {
     this.drag = null;
     this.coverDrag = null;
     this.clearSheet();
+    if (wasOpen) this.onClose?.();
   }
 
   /** Botão "Abrir o livro": único caminho do fechado para as páginas. */

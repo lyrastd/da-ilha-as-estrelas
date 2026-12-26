@@ -3,7 +3,9 @@ import type { Clearing } from './density';
 import { mergeGeometries } from './geometry';
 import { terrainHeight, type CircleCollider } from './island';
 import {
-  VILLAGE_CENTER, VILLAGE_HOUSES, VILLAGE_PORT, type VillageHouse,
+  VILLAGE_CENTER, VILLAGE_HOUSES, VILLAGE_PORT,
+  villageHouseColliders, villagePortAnimalColliders,
+  type VillageHouse,
 } from './world';
 
 /**
@@ -419,20 +421,9 @@ export function* buildVillageSteps(): Generator<void, Village> {
       const p = rotateLocal(house, -5.25 + (i % 3) * 0.95, 0.05 + Math.floor(i / 3) * 1.05);
       batch.cone('leaf', 0.34 * s, 0.72 * s, p.x, terrainHeight(p.x, p.z) + 0.42 * s, p.z);
     }
-    // Colisores das paredes (vão da porta livre).
-    const wallCollider = (lx: number, lz: number, radius = 0.42): void => {
-      const p = rotateLocal(house, lx, lz);
-      colliders.push({
-        x: p.x, z: p.z, radius: radius * s,
-        topY: floorY + 2.75 * s,
-      });
-    };
-    for (let lx = -2.4; lx <= 2.41; lx += 0.8) wallCollider(lx, -2.18);
-    for (let lz = -1.8; lz <= 1.81; lz += 0.9) {
-      wallCollider(-2.58, lz);
-      wallCollider(2.58, lz);
-    }
-    for (const lx of [-2.3, -1.55, 1.55, 2.3]) wallCollider(lx, 2.18);
+    // Colisores da casa (world.ts): paredes/mobília sólidos,
+    // porta livre para o jogador e fechada só para bicho.
+    colliders.push(...villageHouseColliders(house, floorY));
     const door = rotateLocal(house, 0, 3.1);
     houseDoors.push(new THREE.Vector3(door.x, floorY + 1.25 * s, door.z));
     yield;
@@ -489,6 +480,8 @@ export function* buildVillageSteps(): Generator<void, Village> {
     batch.cyl('woodDark', 0.49, 0.49, 0.12, x, baseY + 0.88, z, 0, 0, 0, 9);
     colliders.push({ x, z, radius: 0.55, topY: baseY + 1.05 });
   }
+  // Convés/rampa fechados para bicho (jogador usa o porto).
+  colliders.push(...villagePortAnimalColliders());
   // Placa do porto.
   const signX = 3.4;
   const signZ = 66;

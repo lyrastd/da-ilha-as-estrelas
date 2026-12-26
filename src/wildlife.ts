@@ -3,7 +3,7 @@ import {
   ANIMAL_POPULATION_VERSION, DIG_MAX_STROKES, DIG_RADIUS,
   EXCAVATION_VERSION, HOLE_MAX_DEPTH, HOLE_MAX_LEVEL,
   HOLE_MIN_FLOOR_Y, HOLE_STEP, SPECIES, SPECIES_LIST, TRAP_DEPTH,
-  animalBrushFactorAt, animalGroupId, animalPathBlocked,
+  advanceAnimalBody, animalBrushFactorAt, animalGroupId, animalPathBlocked,
   animalPlacementFree, resolveAnimalSeparation,
   animalWaterState, buriedSpots, carcassPrompt, carcassStage,
   compactStrokes, diggableSoil, excavationHit, fleeCommitment,
@@ -34,7 +34,7 @@ import {
   deformTerrain, EarthContinuityShell, grassyAt, groundAlignQuaternion, terrainHeight, terrainSlope,
   type CircleCollider,
 } from './island';
-import { ITEM_META, type ItemId, type ToolKind } from './items';
+import { ITEM_META, TOOL_META, type ItemId, type ToolKind } from './items';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 import { SimScheduler } from './simtick';
 import { sounds } from './audio';
@@ -103,6 +103,9 @@ export interface Layer4Callbacks {
 export interface AimedLayer4 {
   label: string;
   action: () => void;
+  /** O que é o alvo para o golpe de clique (carcaça/soterrado/terra). */
+  hitKind?: 'carcaca' | 'soterrado' | 'terra';
+  hitPos?: { x: number; z: number };
   /** Texto do botão touch (padrão PEGAR). */
   button?: string;
   /** Desgaste na ferramenta equipada ao executar (tampar com a pá). */
@@ -2017,12 +2020,13 @@ export class Wildlife {
     toolKind: ToolKind = 'pa',
     quality = 0,
   ): {
-    ok: boolean; message: string; wear: number; cooldown: number;
+    ok: boolean; hit: boolean; message: string; wear: number; cooldown: number;
   } {
     const target = this.aimedExcavation(playerPos, camDir);
     if (!target) {
+      // Golpe no ar: anima, mas não acerta nem desgasta.
       return {
-        ok: false, message: 'Mire o chão ou a parede do buraco',
+        ok: false, hit: false, message: 'Mire o chão ou a parede do buraco',
         wear: 0, cooldown: 0.3,
       };
     }
@@ -2037,10 +2041,10 @@ export class Wildlife {
         sounds.dig(isPick ? 'picareta' : 'pa', moundInfo.material, false, target.hit);
         this.spawnDigParticles(target.hit, 0xcfd4d8, 7, true);
         return {
-          ok: false,
+          ok: false, hit: true,
           message: hard
-            ? `A pá raspa no monte de ${moundInfo.material} e não tira nada`
-            : 'A picareta só fura o monte — tire com a pá',
+            ? `${TOOL_META[toolKind].label} raspa no monte de ${moundInfo.material} e não tira nada — precisa da picareta`
+            : `${TOOL_META[toolKind].label} só fura o monte — tire com a pá`,
           wear: 0.02, cooldown: 0.45,
         };
       }
@@ -2049,7 +2053,7 @@ export class Wildlife {
         target.x, target.z, sliceVolume, 1.4,
       );
       if (taken <= 0.001) {
-        return { ok: false, message: 'Monte já retirado', wear: 0, cooldown: 0.3 };
+        return { ok: false, hit: true, message: 'Monte já retirado', wear: 0.008, cooldown: 0.3 };
       }
       const side = this.depositSide(playerPos, target.x, target.z);
       const placed = this.earth.deposit(
@@ -2066,13 +2070,17 @@ export class Wildlife {
       this.cb.excavationChanged?.(placed.x, placed.z);
       this.cb.save();
       return {
-        ok: true,
+        ok: true, hit: true,
         message: 'Terra do monte movida para o lado',
         wear: 0.004, cooldown: 0.38,
       };
     }
     const block = this.excavationBlock(target.x, target.z, target.depth);
-    if (block) return { ok: false, message: block, wear: 0, cooldown: 0.3 };
+    if (block) {
+      // Acertou o chão/base, só não escava: desgasta o acerto.
+      sounds.impact('terra', target.hit);
+      return { ok: false, hit: true, message: block, wear: 0.012, cooldown: 0.3 };
+    }
     const { layer } = target;
     const hit = excavationHit(layer, toolKind, quality);
     if (!hit.effective) {
@@ -2084,12 +2092,12 @@ export class Wildlife {
       );
       this.spawnDigParticles(target.hit, 0xcfd4d8, 7, true);
       return {
-        ok: false,
+        ok: false, hit: true,
         message: layer.tool === 'picareta'
-          ? `A pá raspa na ${layer.label} e não tira nada`
+          ? `${TOOL_META[toolKind].label} raspa na ${layer.label} e não tira nada — precisa da picareta`
           : layer.tool === 'machado'
-            ? 'A ferramenta enrosca na raiz — corte com o machado'
-            : `A picareta só fura a ${layer.label} — tire com a pá`,
+            ? `${TOOL_META[toolKind].label} enrosca na raiz — corte com o machado`
+            : `${TOOL_META[toolKind].label} só fura a ${layer.label} — tire com a pá`,
         wear: hit.wear, cooldown: hit.cooldown + 0.15,
       };
     }
@@ -2109,7 +2117,7 @@ export class Wildlife {
     if (done < hit.hitsNeeded) {
       this.updateCrackVisual();
       return {
-        ok: true,
+        ok: true, hit: true,
         message: `${layer.label} rachando (${done}/${hit.hitsNeeded})`,
         wear: hit.wear, cooldown: hit.cooldown,
       };
@@ -2187,7 +2195,7 @@ export class Wildlife {
     this.cb.excavationChanged?.(target.x, target.z);
     this.cb.save();
     return {
-      ok: true,
+      ok: true, hit: true,
       message: revealed
         ? 'Algo estava enterrado aqui!'
         : rootYielded
@@ -3626,10 +3634,28 @@ export class Wildlife {
         const heading = velocityHeading + slide * animal.avoidSide;
         const nx = pos.x + Math.sin(heading) * stepDistance;
         const nz = pos.z + Math.cos(heading) * stepDistance;
-        if (!validAt(nx, nz) || !pathClear(nx, nz)) continue;
-        pos.x = nx;
-        pos.z = nz;
-        traveled += stepDistance;
+        if (!validAt(nx, nz)) continue;
+        // Avanço varrido compartilhado com a simulação: mesmo
+        // fugindo contra casa/porto/construção, o corpo desliza
+        // ao redor e nunca entra no colisor (Camada 6 · v2).
+        const advanced = advanceAnimalBody(
+          pos, heading, stepDistance, bodyRadius, feetAt(nx, nz),
+          [
+            ...this.nearbyObstacles(
+              (pos.x + nx) / 2, (pos.z + nz) / 2, 4.2, animal.species,
+            ),
+            ...bodyObstacles,
+          ],
+          this.animalBodyHeight(animal),
+        );
+        const movedDist = Math.hypot(
+          advanced.x - pos.x, advanced.z - pos.z,
+        );
+        if (movedDist < stepDistance * 0.08) continue;
+        if (!validAt(advanced.x, advanced.z)) continue;
+        pos.x = advanced.x;
+        pos.z = advanced.z;
+        traveled += movedDist;
         moved = true;
         break;
       }
@@ -4130,7 +4156,7 @@ export class Wildlife {
     // colisores dinâmicos: grade refeita de tempos em tempos.
     this.environmentRefreshT -= dt;
     if (this.environmentRefreshT <= 0 && this.dynamicObstacles) {
-      this.environmentRefreshT = 2.5;
+      this.environmentRefreshT = 0.35;
       this.rebuildEnvironmentGrid();
     }
     for (let animalIndex = 0; animalIndex < this.animals.length; animalIndex++) {
@@ -5096,12 +5122,14 @@ export class Wildlife {
       consider(pos.x, pos.y + 0.3, pos.z, {
         label: carcassPrompt(next, animal.species),
         action: () => this.collectCarcass(animal),
+        hitKind: 'carcaca', hitPos: { x: pos.x, z: pos.z },
       });
     }
     for (const spot of this.buried) {
       if (this.buriedTaken.has(spot.id) || !this.buriedRevealed.has(spot.id)) continue;
       consider(spot.x, this.groundHeightAt(spot.x, spot.z) + 0.25, spot.z, {
         label: `Pegar ${ITEM_META[spot.loot].label.toLowerCase()} desenterrado`,
+        hitKind: 'soterrado', hitPos: { x: spot.x, z: spot.z },
         action: () => {
           sounds.collect('geral', { x: spot.x, z: spot.z });
           this.buriedTaken.add(spot.id);
@@ -5119,7 +5147,7 @@ export class Wildlife {
           score,
           aimed: {
             label: 'Tampar o buraco com terra do monte (clique cava o monte)',
-            button: 'TAMPAR',
+            button: 'TAMPAR', hitKind: 'terra',
             wear: 0.004,
             action: () => {
               if (this.fillFromMound(playerPos, camDir)) {
@@ -5137,7 +5165,7 @@ export class Wildlife {
           best = {
             score,
             aimed: {
-              label: 'Aterrar um palmo',
+              label: 'Aterrar um palmo', hitKind: 'terra',
               action: () => {
                 if (this.fill(playerPos, camDir)) {
                   this.cb.popup('Aterrado um palmo', 'pa');

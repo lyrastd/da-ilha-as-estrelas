@@ -392,3 +392,85 @@ export function insideVillageBuiltArea(x: number, z: number): boolean {
   return VILLAGE_HOUSES.some((house) => Math.hypot(x - house.x, z - house.z)
     < 5.2 * house.scale);
 }
+
+/** Colisor circular da vila (lógica pura, sem Three). */
+export interface VillageCollider {
+  x: number;
+  z: number;
+  radius: number;
+  topY?: number;
+  animalOnly?: boolean;
+}
+
+/** Ponto local da casa (antes da escala) para o mundo. */
+export function villageHouseLocalToWorld(
+  house: VillageHouse, lx: number, lz: number,
+): { x: number; z: number } {
+  const cos = Math.cos(house.rot);
+  const sin = Math.sin(house.rot);
+  return {
+    x: house.x + (lx * cos + lz * sin) * house.scale,
+    z: house.z + (-lx * sin + lz * cos) * house.scale,
+  };
+}
+
+/**
+ * Colisores de uma casa da vila (Camada 6 · v2): paredes,
+ * mobília e postes da varanda sólidos para todos; o vão da
+ * porta é livre para o jogador e fechado só para bicho
+ * (animalOnly) — fugindo, ele contorna a casa, não entra nem
+ * atravessa. A horta ao lado também é só-de-bicho.
+ */
+export function villageHouseColliders(
+  house: VillageHouse, floorY: number,
+): VillageCollider[] {
+  const s = house.scale;
+  const out: VillageCollider[] = [];
+  const push = (
+    lx: number, lz: number, radius: number, top: number,
+    animalOnly = false,
+  ): void => {
+    const p = villageHouseLocalToWorld(house, lx, lz);
+    out.push({
+      x: p.x, z: p.z, radius: radius * s,
+      topY: floorY + top * s,
+      ...(animalOnly ? { animalOnly: true } : {}),
+    });
+  };
+  // Paredes (fundo, laterais e frente fora da porta/janelas).
+  for (let lx = -2.4; lx <= 2.41; lx += 0.8) push(lx, -2.18, 0.42, 2.75);
+  for (let lz = -1.8; lz <= 1.81; lz += 0.9) {
+    push(-2.58, lz, 0.42, 2.75);
+    push(2.58, lz, 0.42, 2.75);
+  }
+  for (const lx of [-2.3, -1.55, 1.55, 2.3]) push(lx, 2.18, 0.42, 2.75);
+  // Vão da porta: jogador passa, bicho não.
+  for (const lx of [-0.78, 0, 0.78]) push(lx, 2.18, 0.5, 2.35, true);
+  // Postes da varanda.
+  for (const lx of [-2.05, 2.05]) push(lx, 3.35, 0.2, 2.6);
+  // Mobília: mesa, cama e caixote sólidos.
+  push(-1.35, -1.1, 0.78, 0.95);
+  push(1.65, -0.75, 0.85, 0.7);
+  push(1.85, 1.35, 0.55, 1.0);
+  // Horta cercada ao lado: bicho contorna, jogador atravessa.
+  for (const lx of [-5.25, -4.3, -3.35]) {
+    for (const lz of [-0.25, 0.6, 1.45]) push(lx, lz, 0.62, 0.85, true);
+  }
+  return out;
+}
+
+/**
+ * Porto fechado para bicho (Camada 6 · v2): o convés/rampa é
+ * construção — terrestre não anda por baixo nem por cima do
+ * píer atravessando postes e caixas. Jogador usa normalmente.
+ */
+export function villagePortAnimalColliders(): VillageCollider[] {
+  const out: VillageCollider[] = [];
+  for (let z = VILLAGE_PORT.landZ - 2; z <= VILLAGE_PORT.seaZ + 1; z += 1.55) {
+    out.push({
+      x: VILLAGE_PORT.x, z, radius: 1.55,
+      topY: VILLAGE_PORT.deckY + 1.25, animalOnly: true,
+    });
+  }
+  return out;
+}

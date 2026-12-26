@@ -3,7 +3,8 @@ import { CONFIG } from './config';
 import { moonState, skyPalette, sunState } from './daynight';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 import {
-  rainCoverageAt, type ClimateState, type RainCell,
+  lightningFlashScale, rainCoverageAt, rainCurtainAlphaScale,
+  rainFrontBandFactor, type ClimateState, type RainCell,
 } from './climate';
 import { BillboardInstances } from './billboard';
 
@@ -206,9 +207,13 @@ const OCEAN_FRAG = /* glsl */ `
 const CURTAIN_VERT = /* glsl */ `
   varying vec2 vUv;
   varying float vIntensity;
+  varying float vRadius;
+  varying float vDistanceScale;
   void main() {
     vUv = uv;
     vIntensity = instanceColor.r;
+    vRadius = instanceColor.g;
+    vDistanceScale = instanceColor.b;
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
@@ -217,16 +222,22 @@ const CURTAIN_FRAG = /* glsl */ `
   uniform float uTime;
   varying vec2 vUv;
   varying float vIntensity;
+  varying float vRadius;
+  varying float vDistanceScale;
   void main() {
     // Cortina de chuva sob a nuvem densa: fios verticais
     // descendo, borda do cilindro dissolvendo em cima/embaixo.
-    float streak = 0.55 + 0.45 * sin(vUv.x * 420.0
+    // O espaçamento dos fios é em metros da circunferência real
+    // da célula — cortina larga não vira grade fina, estreita
+    // não vira véu liso; longe, o alfa afina com a distância.
+    float circumference = 6.28318 * max(vRadius, 1.0);
+    float streak = 0.55 + 0.45 * sin(vUv.x * circumference * 1.9
       + sin(vUv.x * 57.0) * 3.0);
     float fall = fract(vUv.y * 3.0 + uTime * 0.55
       + fract(vUv.x * 31.0));
     float body = smoothstep(0.0, 0.16, vUv.y)
       * (1.0 - smoothstep(0.82, 1.0, vUv.y));
-    float alpha = vIntensity * body * streak
+    float alpha = vIntensity * vDistanceScale * body * streak
       * (0.045 + 0.085 * fall);
     if (alpha < 0.004) discard;
     gl_FragColor = vec4(0.72, 0.8, 0.9, alpha);
@@ -460,6 +471,8 @@ export function buildSky(): SkyRig {
     baseScale: number;
     /** Raio aproximado do aglomerado, para o teste de encostar/fundir. */
     radius: number;
+    /** Pegada visual sem escala: centro do lóbulo + meia-largura. */
+    footprintBase: number;
     yaw: number;
     /** 0 = dispersa, 1 = fundida/compacta. */
     cohesion: number;
@@ -494,6 +507,7 @@ export function buildSky(): SkyRig {
     const baseScale = 2.0 + rng() * 2.5;
     const lobes: Lobe[] = [];
     let maxReach = 0;
+    let maxFootprint = 0;
     for (let l = 0; l < LOBES_PER_CLOUD; l++) {
       // Lóbulos em camadas: base larga, topo menor (forma de cúmulo low poly).
       const layer = l === 0 ? 0 : rng();
@@ -505,6 +519,11 @@ export function buildSky(): SkyRig {
       );
       const radius = (2.4 + rng() * 3.2) * (1 - layer * 0.35);
       maxReach = Math.max(maxReach, Math.hypot(offset.x, offset.z) + radius);
+      // Billboard do lóbulo tem ~3,45× o raio de largura: a
+      // pegada que chove acompanha a nuvem que se vê.
+      maxFootprint = Math.max(
+        maxFootprint, Math.hypot(offset.x, offset.z) + radius * 1.55,
+      );
       lobes.push({ offset, radius, rotation: rng() * Math.PI * 2, side: offset.x >= 0 ? 1 : -1 });
     }
     const cloud: Cloud = {
@@ -515,6 +534,7 @@ export function buildSky(): SkyRig {
       speedFactor: lerp(1.05, 0.5, (height - 47) / 44),
       baseScale,
       radius: maxReach * baseScale,
+      footprintBase: maxFootprint,
       yaw: rng() * Math.PI * 2,
       cohesion: 0.5,
       rank: i / CLOUD_COUNT,
@@ -606,15 +626,37 @@ export function buildSky(): SkyRig {
   let strikeAt = -10;
   let nextStrikeAt = 2.5;
   let flashAmount = 0;
+  let flashScale = 1;
+  let boltOpacityScale = 1;
   const strikeRng = makeRng(CONFIG.seed ^ 0x9a10);
   const fireStrike = (focus: THREE.Vector3, nearFocus = false): boolean => {
     const cells = rainCellList.filter((cell) => cell.intensity > 0.22);
     if (cells.length === 0) return false;
-    const cell = nearFocus
-      ? cells.sort((a, b) =>
+    // Sorteio ponderado pela intensidade e pela distância real:
+    // raio longe continua possível, mas a célula densa perto é
+    // a que mais cai — sem teletransportar a tempestade.
+    let cell = cells[0];
+    if (nearFocus) {
+      cell = [...cells].sort((a, b) =>
         Math.hypot(a.x - focus.x, a.z - focus.z)
-        - Math.hypot(b.x - focus.x, b.z - focus.z))[0]
-      : cells[Math.floor(strikeRng() * cells.length)];
+        - Math.hypot(b.x - focus.x, b.z - focus.z))[0];
+    } else {
+      let totalWeight = 0;
+      const weights = cells.map((candidate) => {
+        const distance = Math.hypot(
+          candidate.x - focus.x, candidate.z - focus.z,
+        );
+        const weight = candidate.intensity
+          * (0.18 + lightningFlashScale(distance));
+        totalWeight += weight;
+        return weight;
+      });
+      let roll = strikeRng() * totalWeight;
+      for (let i = 0; i < cells.length; i++) {
+        roll -= weights[i];
+        if (roll <= 0) { cell = cells[i]; break; }
+      }
+    }
     const angle = strikeRng() * Math.PI * 2;
     const radius = cell.radius * Math.sqrt(strikeRng()) * 0.75;
     const x = cell.x + Math.cos(angle) * radius;
@@ -648,10 +690,13 @@ export function buildSky(): SkyRig {
     }
     (boltGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     flashLight.position.set(x, topY * 0.55, z);
+    const strikeDistance = Math.hypot(x - focus.x, z - focus.z);
+    flashScale = lightningFlashScale(strikeDistance);
+    boltOpacityScale = 0.3 + 0.7 * Math.sqrt(flashScale);
+    flashLight.distance = 170 + 260 * flashScale;
     strikeAt = lastElapsed;
     bolt.visible = true;
     lightningQueue.push({ x, z, height: topY });
-    void focus;
     return true;
   };
   const curtainMatrix = new THREE.Matrix4();
@@ -791,7 +836,8 @@ export function buildSky(): SkyRig {
 
     // Vento: direção gira devagar (±0,5 rad em ~4 min) e a velocidade
     // oscila entre ~2,2 e ~4,2 m/s — deriva visível sem pressa.
-    windAngle = 0.7 + Math.sin(elapsed * (Math.PI * 2) / 240) * 0.5;
+    windAngle = weather?.windAngle
+      ?? 0.7 + Math.sin(elapsed * (Math.PI * 2) / 240) * 0.5;
     windDir.set(Math.cos(windAngle), Math.sin(windAngle));
     const windSpeed = 3.2 + Math.sin(elapsed * (Math.PI * 2) / 170 + 1.3) * 1.0
       + (weather?.wind ?? 0) * 3.4;
@@ -855,47 +901,29 @@ export function buildSky(): SkyRig {
       cloud.pos.x += cloud.vel.x * dt;
       cloud.pos.z += cloud.vel.y * dt;
 
-      // Frente de chuva (v9): nuvem carregada é atraída para
-      // a faixa da frente, que atravessa a ilha com o vento
-      // conforme o progresso — célula forte longe no mar não
-      // serve; a chuva tem que passar por onde se joga.
+      // Frente ancorada no cenário (Camada 6 · v2): a nuvem
+      // NÃO é atraída para o jogador. Ela anda só com o vento
+      // dela; quem decide se chove é a faixa da frente na
+      // posição real da nuvem (rainFrontBandFactor). O campo
+      // ao redor do jogador serve só para reciclar nuvem longe,
+      // além da névoa — nunca para puxar chuva para a cabeça.
       const front = weather?.frontProgress ?? 0;
-      const frontActive = (weather?.rain ?? 0) > 0.02
-        || weather?.phase === 'fechando';
-      if (frontActive && cloud.moisture > 0.52) {
-        const slotAlong = lerp(-155, 155, front)
-          + ((cloud.phase * 37.7) % 1 - 0.5) * 95;
-        const slotLateral = ((cloud.phase * 91.3) % 1 - 0.5) * 250;
-        const targetX = focus.x + windDir.x * slotAlong
-          - windDir.y * slotLateral;
-        const targetZ = focus.z + windDir.y * slotAlong
-          + windDir.x * slotLateral;
-        const dx = targetX - cloud.pos.x;
-        const dz = targetZ - cloud.pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 8) {
-          const speed = Math.min(24, 6 + dist * 0.12);
-          const blend = Math.min(1, rawDt * 0.9);
-          cloud.vel.x += ((dx / dist) * speed - cloud.vel.x) * blend;
-          cloud.vel.y += ((dz / dist) * speed - cloud.vel.y) * blend;
-          // Deslocamento pelo tempo real: em fps baixo a
-          // frente não fica em câmera lenta atrás do relógio.
-          const step = Math.min(dist, speed * rawDt);
-          cloud.pos.x += (dx / dist) * step;
-          cloud.pos.z += (dz / dist) * step;
-        }
-      }
 
       // Dispersão: rajada forte derruba a coesão; calmaria deixa recompor.
       const shear = Math.max(0, Math.abs(gust) - 0.45) * cloud.speedFactor;
       cloud.cohesion = clamp(cloud.cohesion + dt * (0.006 - shear * 0.05), 0, 1);
 
-      // Coordenada ao longo do vento em relação ao jogador.
-      const along = (cloud.pos.x - focus.x) * windDir.x + (cloud.pos.z - focus.z) * windDir.y;
-      if (along > RECYCLE_ALONG) {
-        // Saiu pelo lado de lá, já além da névoa: renasce do lado de onde
-        // o vento vem, também além da névoa. Nunca surge na vista.
+      // Coordenadas no campo do vento em relação ao jogador:
+      // reciclagem só além da névoa, em qualquer direção.
+      let along = (cloud.pos.x - focus.x) * windDir.x
+        + (cloud.pos.z - focus.z) * windDir.y;
+      const lateral = -(cloud.pos.x - focus.x) * windDir.y
+        + (cloud.pos.z - focus.z) * windDir.x;
+      if (along > RECYCLE_ALONG || Math.abs(lateral) > FIELD_HALF_WIDTH + 260) {
+        // Saiu do campo visível: renasce do lado de onde o
+        // vento vem, também além da névoa. Nunca surge na vista.
         placeCloud(cloud, focus, -FIELD_RADIUS);
+        along = -FIELD_RADIUS;
       }
 
       // Presença pela taxa: nuvem entra conforme a
@@ -914,32 +942,23 @@ export function buildSky(): SkyRig {
       const baseHeight = Math.max(
         36, cloud.height - cloud.density * 15 - cloudiness * 4,
       );
-      // Célula de chuva: só nuvem densa, só com frente
-      // carregada; anda com a nuvem (e o vento dela).
-      const cell = rainCellList[cloudIndex];
-      cell.x = cloud.pos.x;
-      cell.z = cloud.pos.z;
-      cell.radius = cloud.radius * (0.95 + cloud.density * 0.4);
-      cell.height = baseHeight;
-      cell.intensity = rainPotential
-        * smoothstep(0.52, 0.85, cloud.density) * presence;
-      curtainPos.set(cell.x, 0, cell.z);
-      curtainScale.set(
-        cell.radius, Math.max(1, baseHeight), cell.radius,
-      );
-      curtainMatrix.compose(curtainPos, curtainQuat, curtainScale);
-      curtains.setMatrixAt(cloudIndex, curtainMatrix);
-      curtainColor.setRGB(cell.intensity, 0, 0);
-      curtains.setColorAt(cloudIndex, curtainColor);
-      cloudIndex++;
 
-      // Escala: respiração lenta + formação/dissipação fora da névoa.
-      const breathe = 0.88 + 0.14 * Math.sin(elapsed * (Math.PI * 2) / cloud.growthPeriod + cloud.phase);
+      // Escala do mundo × escala visual: a célula usa a escala
+      // do mundo (respiração, nebulosidade, densidade, presença)
+      // sem encolher porque o jogador está longe; formação/
+      // dissipação da reciclagem só desvanece a intensidade.
+      const breathe = 0.88 + 0.14 * Math.sin(
+        elapsed * (Math.PI * 2) / cloud.growthPeriod + cloud.phase,
+      );
       const form = smoothstep(-FIELD_RADIUS, -CONFIG.render.fogFar - 40, along);
-      const dissipate = 1 - smoothstep(CONFIG.render.fogFar + 40, FIELD_RADIUS, along);
-      const s = cloud.baseScale * breathe * Math.max(0.05, Math.min(form, dissipate))
+      const dissipate = 1 - smoothstep(
+        CONFIG.render.fogFar + 40, FIELD_RADIUS, along,
+      );
+      const recycleFade = Math.min(form, dissipate);
+      const worldScale = cloud.baseScale * breathe
         * (0.55 + cloudiness * 0.62 + cloud.density * 0.3)
         * Math.max(0.12, presence);
+      const s = worldScale * Math.max(0.05, recycleFade);
 
       // Coesão vira geometria: fundida = lóbulos juntos; dispersa = lóbulos
       // afastados, esticados ao longo do vento e separados em dois lados.
@@ -948,6 +967,37 @@ export function buildSky(): SkyRig {
       const split = smoothstep(0.3, 0.05, cloud.cohesion) * 7; // metros por lado
       const cosYaw = Math.cos(cloud.yaw);
       const sinYaw = Math.sin(cloud.yaw);
+
+      // Célula de chuva sob a nuvem de verdade: mesma posição,
+      // raio da pegada visual atual, intensidade pela densidade
+      // E pela faixa da frente onde ela está no cenário. A
+      // cortina anda com ela, com o vento dela.
+      const cell = rainCellList[cloudIndex];
+      cell.x = cloud.pos.x;
+      cell.z = cloud.pos.z;
+      cell.radius = Math.max(6, cloud.footprintBase * worldScale
+        * (0.8 + cloud.density * 0.22)
+        * lerp(0.86, 1.08, cloud.cohesion));
+      cell.height = baseHeight;
+      cell.intensity = rainPotential
+        * smoothstep(0.52, 0.85, cloud.density) * presence
+        * rainFrontBandFactor(cloud.pos.x, cloud.pos.z, windAngle, front)
+        * recycleFade;
+      curtainPos.set(cell.x, 0, cell.z);
+      curtainScale.set(
+        cell.radius, Math.max(1, baseHeight), cell.radius,
+      );
+      curtainMatrix.compose(curtainPos, curtainQuat, curtainScale);
+      curtains.setMatrixAt(cloudIndex, curtainMatrix);
+      curtainColor.setRGB(
+        cell.intensity,
+        cell.radius,
+        rainCurtainAlphaScale(Math.hypot(
+          cell.x - focus.x, cell.z - focus.z,
+        )),
+      );
+      curtains.setColorAt(cloudIndex, curtainColor);
+      cloudIndex++;
 
       for (const lobe of cloud.lobes) {
         // Deslocamento local rodado pelo yaw da nuvem e aberto pela dispersão.
@@ -1006,8 +1056,11 @@ export function buildSky(): SkyRig {
         * (0.72 + 0.28 * Math.sin(sinceStrike * 95)))
       : 0;
     bolt.visible = flashAmount > 0.04;
-    boltMat.opacity = Math.min(1, flashAmount * 1.6);
-    flashLight.intensity = flashAmount * 2600;
+    // Risco e clarão proporcionais à distância real do raio:
+    // longe é brilho na nuvem dele, perto clareia a ilha.
+    boltMat.opacity = Math.min(1, flashAmount * 1.6) * boltOpacityScale;
+    flashLight.intensity = flashAmount * 2600 * flashScale;
+    flashAmount *= flashScale;
     if (flashAmount > 0.01) {
       hemi.intensity += flashAmount * 1.5;
       sun.intensity += flashAmount * 1.1;

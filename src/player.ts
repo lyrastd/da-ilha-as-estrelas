@@ -104,6 +104,49 @@ export class Player {
     this.colliders = colliders;
   }
 
+  private pointerRelockTimers: number[] = [];
+
+  /**
+   * Trava o cursor na mira (desktop). Devolve false em touch
+   * ou se já está travado; recusa do navegador (cooldown após
+   * Esc) é engolida — quem chama agenda nova tentativa.
+   */
+  lockPointer(): boolean {
+    if (document.body.classList.contains('touch')) return false;
+    if (document.pointerLockElement === this.canvas) return true;
+    try {
+      const result = this.canvas.requestPointerLock?.() as
+        unknown as Promise<void> | undefined;
+      result?.catch(() => undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Ao fechar modal, trava de volta na mira (Camada 6 · v2).
+   * Tenta na hora e de novo após o cooldown que o navegador
+   * impõe depois do Esc; se outro modal abrir no meio, para.
+   */
+  schedulePointerRelock(canLock: () => boolean): void {
+    this.cancelPointerRelock();
+    if (document.body.classList.contains('touch')) return;
+    for (const delay of [0, 380, 920, 1480]) {
+      const timer = window.setTimeout(() => {
+        if (canLock()) this.lockPointer();
+      }, delay);
+      this.pointerRelockTimers.push(timer);
+    }
+  }
+
+  cancelPointerRelock(): void {
+    for (const timer of this.pointerRelockTimers) {
+      window.clearTimeout(timer);
+    }
+    this.pointerRelockTimers = [];
+  }
+
   /** Menu aberto: solta teclas/joystick para não andar sozinho. */
   clearInput(): void {
     this.keys.clear();
@@ -168,9 +211,7 @@ export class Player {
   private bindMouse(): void {
     this.canvas.addEventListener('click', () => {
       this.markInteracted();
-      if (!document.body.classList.contains('touch') && document.pointerLockElement !== this.canvas) {
-        this.canvas.requestPointerLock?.();
-      }
+      this.lockPointer();
     });
 
     document.addEventListener('mousemove', (e) => {
@@ -325,6 +366,7 @@ export class Player {
       ? [...near, ...this.dynamicColliders()]
       : near;
     for (const c of all) {
+      if (c.animalOnly) continue;
       // Parede com topo (casco/mesa/pedra): em cima da plataforma
       // não empurra — dá para pousar e ficar sobre a pedra.
       if (c.topY !== undefined && feetY >= c.topY - 0.02) continue;
