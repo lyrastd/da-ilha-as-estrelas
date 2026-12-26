@@ -68,6 +68,9 @@ import {
 } from './logs';
 import { footstepStride } from './sound-events';
 import {
+  SHELL_HAND_ENTRY, nextHandEntry, wheelSteps,
+} from './hand-cycle';
+import {
   advanceSurvival, drinkWater, eatFood, initialSurvival, isFoodId,
   normalizeSurvival, recoverFromCollapse, survivalEffects,
   type FoodId, type SurvivalEffects, type SurvivalState,
@@ -93,6 +96,14 @@ import {
   type Campfire, type CampfireKind,
 } from './campfire';
 import { creativeStockValue } from './creative';
+import {
+  BOAT_DECK_SPECS, MOTOR_CABIN, boatCoastSpeed, boatDeckContains,
+  boatDeckHeightAt, boatHelmEye, boatLocalToWorld, boatWorldToLocal,
+  type BoatKind,
+} from './boats';
+import {
+  WATCHTOWER, watchtowerRoofRotationX,
+} from './structures';
 import {
   ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, CREATIVE_MODE, CROSSING_ROUTE_HALF_WIDTH,
   ISLAND_PROFILES, ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
@@ -285,7 +296,10 @@ const PLACED_KINDS: PlacedKind[] = [
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa',
   'lampiao', 'barco', 'prensa_papel', 'jangada', 'barco_motor', 'torre_vigia',
 ];
-const BOAT_KINDS: PlacedKind[] = ['barco', 'jangada', 'barco_motor'];
+const BOAT_KINDS: BoatKind[] = ['barco', 'jangada', 'barco_motor'];
+function isBoatKind(kind: PlacedKind): kind is BoatKind {
+  return (BOAT_KINDS as PlacedKind[]).includes(kind);
+}
 function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
   return kind === 'fogueira' || kind === 'fogueira_grande';
 }
@@ -392,6 +406,8 @@ export interface TravelerState {
   /** Fome/sede viajam com o corpo, não ficam na ilha. */
   survival: SurvivalState;
   boat: PlacedStructure | null;
+  /** No leme ou livre sobre o convés ao cruzar (v4). */
+  boatControl: 'leme' | 'conves' | null;
   cargoLog: PhysicalLog | null;
   heldLog: PhysicalLog | null;
   /** Mão/braço herdados (v16): não reconstruir nem recarregar GLB. */
@@ -799,13 +815,23 @@ export class ResourceSystem {
   private fishingGroup = new THREE.Group();
   private bobber: THREE.Mesh | null = null;
   private fishingLine: THREE.Line | null = null;
-  /** Barco embarcado agora + pontes com o jogador (main liga). */
+  /** Barco no leme agora + pontes com o jogador (main liga). */
   private boatAboard: PlacedStructure | null = null;
+  /**
+   * Desembarcado SOBRE o convés (v4): largou o leme, mas continua
+   * em cima da embarcação, livre para andar/pular/sair pela
+   * borda enquanto o casco mantém força e direção.
+   */
+  private deckBoat: PlacedStructure | null = null;
+  /** Deslocamento do convés neste quadro (não é passo do jogador). */
+  private deckCarry = { x: 0, z: 0 };
   /** Travessia legada no save (v14/v15): só chegada inicial. */
   private voyage: VoyageState | null = null;
   /** Chegada de travessia: main posiciona o jogador (barco ou nado). */
   arrival: {
     x: number; z: number; rot: number; island: IslandId; swimming?: boolean;
+    /** Leme da embarcação que chegou (v4): posição/olho certos. */
+    helmZ?: number; helmEyeY?: number;
   } | null = null;
   private dockedAtPort = false;
   private openSeaSoundT = 0;
@@ -883,6 +909,8 @@ export class ResourceSystem {
   private looseParts: LoosePart[] = [];
   private discoveries = new Set<string>();
   private equippedId: string | null = null;
+  /** Resto do scroll do mouse aguardando virar passo (v4). */
+  private wheelAccumulated = 0;
   private fusionSelection: ConstructionSelection = {};
   // v13: construção com progresso, caderno e projetos.
   private craftMode: 'inventar' | 'alvo' = 'inventar';
@@ -1307,7 +1335,10 @@ export class ResourceSystem {
    * viajam saem desta ilha — salvar depois não duplica nada.
    */
   exportTravelerState(shiftZ: number): TravelerState {
-    const boat = this.boatAboard;
+    // No leme ou livre sobre o convés, o barco viaja junto (v4).
+    const boat = this.boatAboard ?? this.deckBoat;
+    const boatControl = this.boatAboard ? 'leme' as const
+      : this.deckBoat ? 'conves' as const : null;
     const cargoLog = boat?.boat?.cargoLogId
       ? this.logs.find((l) => l.id === boat.boat!.cargoLogId) ?? null
       : null;
@@ -1316,6 +1347,7 @@ export class ResourceSystem {
       boat.z += shiftZ;
       this.placed = this.placed.filter((pl) => pl !== boat);
       this.boatAboard = null;
+      this.deckBoat = null;
     }
     const traveling = new Set(
       [cargoLog?.id, heldLog?.id].filter(Boolean) as string[],
@@ -1352,6 +1384,7 @@ export class ResourceSystem {
       fusionSelection: this.fusionSelection,
       survival: { ...this.survival },
       boat,
+      boatControl,
       cargoLog,
       heldLog,
       hand: {
@@ -1415,7 +1448,9 @@ export class ResourceSystem {
     if (state.boat?.boat) {
       if (cargoLog) state.boat.boat.cargoLogId = cargoLog.id;
       this.placed.push(state.boat);
-      this.boatAboard = state.boat;
+      // Quem cruzou sobre o convés continua sobre ele (v4).
+      if (state.boatControl === 'conves') this.deckBoat = state.boat;
+      else this.boatAboard = state.boat;
     }
     if (state.hand) {
       this.handGroup = state.hand.group;
@@ -1596,9 +1631,32 @@ export class ResourceSystem {
    * distâncias que são deste sistema (fontes e bichos). O resto
    * (resolução, sombra, névoa, céu) quem aplica é o main.
    */
-  /** Jogador embarcado agora (chegada de travessia, v14). */
+  /** Jogador no leme agora (chegada de travessia, v14). */
   get isAboardBoat(): boolean {
     return this.boatAboard !== null;
+  }
+
+  /** Estado da embarcação para bancada/teste (v4). */
+  boatState(): Record<string, unknown> {
+    const pl = this.boatAboard ?? this.deckBoat;
+    const local = pl
+      ? boatWorldToLocal(pl, this.lastPlayerPos.x, this.lastPlayerPos.z)
+      : null;
+    return {
+      control: this.boatAboard ? 'leme'
+        : this.deckBoat ? 'conves' : null,
+      kind: pl?.kind ?? null,
+      speed: pl?.boat?.speed ?? 0,
+      grounded: pl?.boat?.grounded ?? false,
+      fuel: pl?.boat?.fuel ?? null,
+      x: pl?.x ?? null,
+      z: pl?.z ?? null,
+      rot: pl?.rot ?? null,
+      playerLocal: local,
+      playerY: this.lastPlayerPos.y,
+      deckY: pl && isBoatKind(pl.kind)
+        ? pl.y + BOAT_DECK_SPECS[pl.kind].deckY : null,
+    };
   }
 
   /** Grava agora (sair para o menu inicial não perde progresso). */
@@ -1931,6 +1989,14 @@ export class ResourceSystem {
         candidates.push(top);
       }
     }
+    // Convés de embarcação é plataforma móvel (v4): desembarcar
+    // mantém o jogador sobre o barco, andando pelo convés; pular
+    // de uma pedra/margem e pousar nele também apoia.
+    for (const pl of this.placed) {
+      if (!isBoatKind(pl.kind) || !pl.boat) continue;
+      const deck = boatDeckHeightAt(pl.kind, pl, x, z, feetY);
+      if (deck !== null) candidates.push(deck);
+    }
     // Tronco deitado é degrau/plataforma: sobe quem pousa em cima,
     // sem teleportar quem anda contra a lateral.
     for (const log of this.logs) {
@@ -1955,13 +2021,20 @@ export class ResourceSystem {
    */
   playerColliders(): CircleCollider[] {
     return [
-      ...this.dynamicColliders(),
+      ...this.dynamicColliders('player'),
       ...this.wildlife.animalCollidersForPlayer(),
     ];
   }
 
-  /** Colisores dinâmicos: naufrágio e cabana (somem ao colher) e mesas. */
-  dynamicColliders(): CircleCollider[] {
+  /**
+   * Colisores dinâmicos: naufrágio e cabana (somem ao colher) e
+   * mesas. Embarcação difere por audiência (v4): para o bicho o
+   * casco é parede; para o jogador o topo do casco é o convés
+   * onde ele anda, e só cabine/caldeira/mastro barram o passo.
+   */
+  dynamicColliders(
+    audience: 'animal' | 'player' = 'animal',
+  ): CircleCollider[] {
     const out = this.exploration.dynamicColliders();
     for (const pl of this.placed) {
       if (pl.kind === 'mesa' || pl.kind === 'prensa_papel') {
@@ -2023,7 +2096,8 @@ export class ResourceSystem {
           topY: pl.y + (pl.lamp?.hung ? 1.7 : 0.68),
         });
       }
-      if (BOAT_KINDS.includes(pl.kind)) {
+      if (isBoatKind(pl.kind)) {
+        const spec = BOAT_DECK_SPECS[pl.kind];
         const ax = Math.sin(pl.rot);
         const az = Math.cos(pl.rot);
         const halfLength = pl.kind === 'jangada' ? 1.7
@@ -2034,8 +2108,33 @@ export class ResourceSystem {
             x: pl.x + ax * halfLength * t,
             z: pl.z + az * halfLength * t,
             radius,
-            topY: pl.y + 0.72,
+            // Para o jogador, o topo é o convés: nadando ao lado
+            // o casco barra; sobre ele, os pés já passaram do
+            // topo e nada empurra para fora (v4).
+            topY: audience === 'player'
+              ? pl.y + spec.deckY - 0.02
+              : pl.y + 0.72,
           });
+        }
+        if (audience === 'player') {
+          const obstacle = (
+            lx: number, lz: number, r: number, top: number,
+          ): void => {
+            const at = boatLocalToWorld(pl, lx, lz);
+            out.push({ x: at.x, z: at.z, radius: r, topY: pl.y + top });
+          };
+          if (pl.kind === 'barco_motor') {
+            // Cabine baixa e caldeira: anda-se ao redor, não
+            // através; o leme atrás da cabine fica livre.
+            obstacle(0, MOTOR_CABIN.centerZ, 0.62, MOTOR_CABIN.roofY);
+            obstacle(0, -1.65, 0.48, 1.42);
+          } else if (pl.kind === 'jangada') {
+            obstacle(0, 0.7, 0.17, 3.4);
+            obstacle(0, -1.5, 0.17, 2.4);
+          } else {
+            // Banco do barco a remo: degrau baixo, dá para subir.
+            obstacle(0, -0.55, 0.42, 0.5);
+          }
         }
       }
       // Círculo de pedras é sólido: jogador e bicho contornam.
@@ -2482,7 +2581,7 @@ export class ResourceSystem {
 
   private evaluatePlacedSupport(pl: PlacedStructure, instant: boolean): void {
     // Lampião é pequeno/pendurado e barco flutua: sem apoio de estrutura.
-    if (pl.kind === 'lampiao' || BOAT_KINDS.includes(pl.kind)) return;
+    if (pl.kind === 'lampiao' || isBoatKind(pl.kind)) return;
     if (pl.collapsed) {
       this.placedPoseTarget.set(pl, {
         drop: pl.drop ?? 0.8, tiltX: pl.tiltX ?? 0, tiltZ: pl.tiltZ ?? 0,
@@ -3426,7 +3525,7 @@ export class ResourceSystem {
                 return coast.inland > 1 && terrainHeight(vx, vz) > 0.25
                   && terrainSlope(vx, vz) < 0.45;
               };
-              if (!BOAT_KINDS.includes(pl.kind) && pl.kind !== 'lampiao' && !valid(x, z)) {
+              if (!isBoatKind(pl.kind) && pl.kind !== 'lampiao' && !valid(x, z)) {
                 let found = false;
                 for (let ring = 2; ring <= 20 && !found; ring += 2) {
                   for (let step = 0; step < 16; step++) {
@@ -3472,7 +3571,7 @@ export class ResourceSystem {
                 placed.lamp.tool.fuel = portableFuelSeconds('lampiao', placed.lamp.tool.parts);
               }
             }
-            if (BOAT_KINDS.includes(pl.kind)) {
+            if (isBoatKind(pl.kind)) {
               placed.boat = {
                 speed: 0,
                 grounded: pl.boat?.grounded === true,
@@ -3663,10 +3762,10 @@ export class ResourceSystem {
       // a bordo; a nado, só o jogador (e o tronco segurado) chega,
       // nadando rumo à costa.
       if (data.voyage && data.voyage.destination === this.islandId
-        && ((data.voyage.boat && BOAT_KINDS.includes(data.voyage.boat.kind))
+        && ((data.voyage.boat && isBoatKind(data.voyage.boat.kind))
           || data.voyage.swimming === true)) {
         const voyage = data.voyage;
-        if (voyage.boat && BOAT_KINDS.includes(voyage.boat.kind)) {
+        if (voyage.boat && isBoatKind(voyage.boat.kind)) {
           const boat: PlacedStructure = {
             ...voyage.boat,
             x: voyage.x,
@@ -3686,6 +3785,10 @@ export class ResourceSystem {
         this.arrival = {
           x: voyage.x, z: voyage.z, rot: voyage.rot, island: this.islandId,
           swimming: voyage.swimming === true && !this.boatAboard,
+          helmZ: this.boatAboard && isBoatKind(this.boatAboard.kind)
+            ? BOAT_DECK_SPECS[this.boatAboard.kind].helmZ : undefined,
+          helmEyeY: this.boatAboard && isBoatKind(this.boatAboard.kind)
+            ? BOAT_DECK_SPECS[this.boatAboard.kind].helmEyeY : undefined,
         };
         const addLog = (log: PhysicalLog | null): void => {
           if (!log || typeof log.id !== 'string') return;
@@ -4195,7 +4298,7 @@ export class ResourceSystem {
           const isFire = id === 'fogueira' || id === 'fogueira_grande';
           placeBtn.textContent = isFire ? 'Armar no chão…'
             : id === 'tripe' ? 'Montar na fogueira mirada'
-              : BOAT_KINDS.includes(id as PlacedKind)
+              : isBoatKind(id as PlacedKind)
                 ? 'Colocar na água…' : 'Colocar aqui';
           placeBtn.addEventListener('click', () => {
             if (isFire) this.startCampfirePlacement(id as CampfireKind);
@@ -5560,15 +5663,25 @@ export class ResourceSystem {
     this.showTextPopup(`+1 ${META[type].label}`, type);
   }
 
-  private showTextPopup(text: string, iconKey?: string): void {
+  private showTextPopup(
+    text: string,
+    iconKey?: string,
+    options?: { durationMs?: number; replaceKey?: string },
+  ): void {
     if (!this.popupsEl) return;
+    if (options?.replaceKey) {
+      this.popupsEl
+        .querySelectorAll(`[data-replace-key="${options.replaceKey}"]`)
+        .forEach((old) => old.remove());
+    }
     const el = document.createElement('div');
     el.className = 'popup';
+    if (options?.replaceKey) el.dataset.replaceKey = options.replaceKey;
     if (iconKey) el.innerHTML = `${iconSvg(iconKey, 22)}<span></span>`;
     (el.lastElementChild ?? el).textContent = text;
     this.popupsEl.appendChild(el);
     while (this.popupsEl.children.length > 4) this.popupsEl.firstChild?.remove();
-    window.setTimeout(() => el.remove(), 1700);
+    window.setTimeout(() => el.remove(), options?.durationMs ?? 1700);
   }
 
   // --- Livro de receitas ----------------------------------------------------
@@ -5678,6 +5791,24 @@ export class ResourceSystem {
       }
       this.useTool();
     }, { signal });
+    // Scroll do mouse troca a ferramenta da mão (v4): para
+    // baixo avança, para cima volta, mão vazia no ciclo. Com
+    // modal/menu/livro abertos, o scroll é deles — não troca.
+    window.addEventListener('wheel', (e) => {
+      if (!this.active || this.bookView.isOpen || this.modalOpen) return;
+      if (document.body.classList.contains('menu-open')) return;
+      if (document.body.classList.contains('touch')) return;
+      const result = wheelSteps(
+        this.wheelAccumulated, e.deltaY, e.deltaMode,
+      );
+      this.wheelAccumulated = result.accumulated;
+      if (result.steps === 0) return;
+      e.preventDefault();
+      const direction = result.steps > 0 ? 1 : -1;
+      for (let i = 0; i < Math.abs(result.steps); i++) {
+        this.cycleHand(direction as 1 | -1);
+      }
+    }, { signal, passive: false });
     window.addEventListener('mouseup', () => this.stopRoastHold(), { signal });
     window.addEventListener('blur', () => this.stopRoastHold(), { signal });
     window.addEventListener('keyup', (e) => {
@@ -5773,6 +5904,7 @@ export class ResourceSystem {
     this.aimedPress = null;
     this.placed = [];
     this.boatAboard = null;
+    this.deckBoat = null;
     this.onBoatMode?.(false);
     this.fishing = null;
     this.fishingGroup.visible = false;
@@ -6458,12 +6590,17 @@ export class ResourceSystem {
     else if (this.boatAboard) {
       action = 'nenhum';
       label = this.boatAboard.kind === 'barco_motor'
-        ? `Motor a lenha (${formatBurnTime(this.boatAboard.boat?.fuel ?? 0)}) — W acelera, A/D vira, S freia, E desembarca`
+        ? `Motor a lenha (${formatBurnTime(this.boatAboard.boat?.fuel ?? 0)}) — W acelera, A/D vira, S freia, E larga o leme`
         : this.boatAboard.kind === 'jangada'
-          ? 'Jangada a vela — W avança, A/D vira, S freia, E desembarca'
+          ? 'Jangada a vela — W avança, A/D vira, S freia, E larga o leme'
           : this.boatAboard.boat?.grounded
-            ? 'Barco encalhado — S rema para trás, E desembarca'
-            : 'Remando — W rema, A/D vira, S freia, E desembarca';
+            ? 'Barco encalhado — S rema para trás, E larga o leme'
+            : 'Remando — W rema, A/D vira, S freia, E larga o leme';
+    }
+    else if (this.deckBoat) {
+      label = Math.abs(this.deckBoat.boat?.speed ?? 0) > 0.35
+        ? 'Sobre o convés — o barco segue andando; E volta ao leme, pule ou saia pela borda'
+        : 'Sobre o convés — ande livre; E volta ao leme, pule ou saia pela borda';
     }
     else if (this.fishing?.state === 'beliscando') {
       action = 'nenhum';
@@ -6600,7 +6737,9 @@ export class ResourceSystem {
         ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
         : null;
       const btnText = this.boatAboard
-        ? 'DESEMBARCAR'
+        ? 'CONVÉS'
+        : this.deckBoat
+          ? 'LEME'
         : this.fishing?.state === 'beliscando'
           ? 'FISGAR'
           : this.aimedBoat
@@ -6801,6 +6940,7 @@ export class ResourceSystem {
   /** E / botão COLETAR: recurso, exploração, pedra, árvore ou água. */
   private interact(): void {
     if (this.boatAboard) this.disembarkBoat(this.currentPlayerPos ?? this.lastPlayerPos);
+    else if (this.deckBoat) this.boardBoat(this.deckBoat);
     else if (this.fishing?.state === 'beliscando'
       && this.equipped()?.kind === 'vara_pesca') {
       this.reelFishing(this.equipped()!);
@@ -7020,6 +7160,62 @@ export class ResourceSystem {
     this.refreshPanel();
     this.refreshPrompt();
     this.save();
+  }
+
+  /**
+   * Scroll do mouse (v4): cicla pelas ferramentas equipáveis
+   * da mochila — e pela concha-recipiente quando existe — com
+   * a mão vazia no ciclo. Nome breve no HUD e som da troca no
+   * evento; rolar para baixo avança, para cima volta.
+   */
+  cycleHand(direction: 1 | -1): string {
+    if (this.heldLog()) {
+      this.showTextPopup(
+        'Mãos ocupadas com o tronco — pouse antes de trocar',
+        'madeira',
+        { durationMs: 1100, replaceKey: 'troca-ferramenta' },
+      );
+      return 'ocupada';
+    }
+    const entries = this.crafted.map((tool) => tool.id);
+    if (this.inventory.concha > 0 || this.inventory.concha_agua > 0) {
+      entries.push(SHELL_HAND_ENTRY);
+    }
+    const current = this.shellEquipped
+      ? SHELL_HAND_ENTRY : this.equippedId;
+    const next = nextHandEntry(entries, current, direction);
+    this.stopRoastHold();
+    this.shellAnim = null;
+    let name: string;
+    let icon: string;
+    if (next === SHELL_HAND_ENTRY) {
+      this.shellEquipped = true;
+      this.equippedId = null;
+      name = this.inventory.concha_agua > 0
+        ? 'Concha com água' : 'Concha';
+      icon = this.inventory.concha_agua > 0 ? 'concha_agua' : 'concha';
+    } else if (next === null) {
+      this.shellEquipped = false;
+      this.equippedId = null;
+      name = 'Mão vazia';
+      icon = 'mao';
+    } else {
+      const tool = this.crafted.find((c) => c.id === next)!;
+      this.shellEquipped = false;
+      this.equippedId = tool.id;
+      name = toolDisplayName(tool);
+      icon = tool.kind;
+    }
+    sounds.equip();
+    this.showTextPopup(name, icon, {
+      durationMs: 1150, replaceKey: 'troca-ferramenta',
+    });
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshCraftedUi();
+    this.refreshPrompt();
+    this.save();
+    return name;
   }
 
   /** Desmonta devolvendo todas as partes COM o desgaste atual. */
@@ -7480,6 +7676,7 @@ export class ResourceSystem {
       boat: { speed: 3.4, grounded: false, cargoLogId: null },
     };
     this.placed.push(boat);
+    this.deckBoat = null;
     this.boatAboard = boat;
     this.onBoatMode?.(true);
     this.inventory.pedra = Math.max(this.inventory.pedra, 7);
@@ -7499,6 +7696,7 @@ export class ResourceSystem {
   benchSwimVoyage(): Record<string, unknown> {
     const toVillage = this.islandId === 'origem';
     this.boatAboard = null;
+    this.deckBoat = null;
     this.onBoatMode?.(false);
     this.inventory.pedra = Math.max(this.inventory.pedra, 7);
     this.save();
@@ -7507,6 +7705,101 @@ export class ResourceSystem {
       rot: toVillage ? Math.PI : 0, pedra: this.inventory.pedra,
       swimming: true,
     };
+  }
+
+  /** Estado da mão para bancada/teste (v4, scroll). */
+  handState(): Record<string, unknown> {
+    const tool = this.equipped();
+    return {
+      name: this.shellEquipped
+        ? (this.inventory.concha_agua > 0 ? 'Concha com água' : 'Concha')
+        : tool ? toolDisplayName(tool) : 'Mão vazia',
+      equippedId: this.equippedId,
+      shellEquipped: this.shellEquipped,
+      tools: this.crafted.map((c) => toolDisplayName(c)),
+    };
+  }
+
+  /**
+   * Bancada das correções v4: torre de vigia em chão firme,
+   * barco a motor em água funda já no leme e andando — para
+   * close do telhado, da vista à frente e do desembarque
+   * sobre o convés mantendo o movimento.
+   */
+  benchCorrections(): Record<string, unknown> {
+    const p = this.lastPlayerPos;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    this.placed = this.placed.filter(
+      (pl) => pl.kind !== 'torre_vigia' && pl.kind !== 'barco_motor',
+    );
+    const towerX = p.x + dir.x * 7;
+    const towerZ = p.z + dir.z * 7;
+    const tower: PlacedStructure = {
+      kind: 'torre_vigia',
+      x: towerX,
+      y: this.groundHeightAt(towerX, towerZ),
+      z: towerZ,
+      rot: Math.atan2(dir.x, dir.z),
+      integrity: 2,
+    };
+    this.placed.push(tower);
+    let boatSpot: { x: number; z: number } | null = null;
+    for (let r = 6; r < 110 && !boatSpot; r += 3) {
+      for (let i = 0; i < 32; i++) {
+        const a = (i / 32) * Math.PI * 2;
+        const x = p.x + Math.cos(a) * r;
+        const z = p.z + Math.sin(a) * r;
+        if (this.groundHeightAt(x, z) < -1.2) {
+          boatSpot = { x, z };
+          break;
+        }
+      }
+    }
+    let boat: PlacedStructure | null = null;
+    if (boatSpot) {
+      boat = {
+        kind: 'barco_motor',
+        x: boatSpot.x, y: -0.04, z: boatSpot.z,
+        // Proa para longe da ilha: vista à frente é mar/horizonte.
+        rot: Math.atan2(boatSpot.x, boatSpot.z),
+        boat: {
+          speed: 6, grounded: false, cargoLogId: null,
+          fuel: MOTOR_INITIAL_FUEL,
+        },
+      };
+      this.placed.push(boat);
+      this.deckBoat = null;
+      this.boatAboard = boat;
+      this.onBoatMode?.(true);
+    }
+    this.rebuildPlaced();
+    this.refreshPrompt();
+    this.save();
+    return {
+      tower: { x: tower.x, y: tower.y, z: tower.z, rot: tower.rot },
+      boat: boat ? {
+        x: boat.x, y: boat.y, z: boat.z, rot: boat.rot,
+        speed: boat.boat?.speed,
+        helmEye: boatHelmEye('barco_motor', boat),
+      } : null,
+      boatState: this.boatState(),
+      hand: this.handState(),
+    };
+  }
+
+  /** Bancada v4: fixa a velocidade do casco para close parado. */
+  benchBoatSpeed(speed: number): Record<string, unknown> {
+    const pl = this.boatAboard ?? this.deckBoat;
+    if (pl?.boat) pl.boat.speed = speed;
+    return this.boatState();
+  }
+
+  /** Bancada v4: desembarca sobre o convés na posição real. */
+  benchDisembark(playerPos: THREE.Vector3): Record<string, unknown> {
+    this.disembarkBoat(playerPos);
+    return this.boatState();
   }
 
   benchLote(): Record<string, unknown> {
@@ -7550,7 +7843,7 @@ export class ResourceSystem {
       lamp: { tool: { ...lamp, id: 'bench-lamp-placed', lit: true }, hung: false },
     };
     this.placed = this.placed.filter((pl) => pl.kind !== 'lampiao'
-      && !BOAT_KINDS.includes(pl.kind)
+      && !isBoatKind(pl.kind)
       && pl.kind !== 'mesa' && pl.kind !== 'prensa_papel');
     this.placed.push(lampPl);
     // v13: mesa guardando itens com alvo e progresso parcial,
@@ -8257,24 +8550,32 @@ export class ResourceSystem {
 
   private boardBoat(pl: PlacedStructure): void {
     if (!pl.boat || this.boatAboard) return;
-    const held = this.heldLog();
-    if (held) {
-      // Tronco segurado vai de carga no casco.
-      held.state = 'barco';
-      pl.boat.cargoLogId = held.id;
-      this.heldLogId = null;
-      this.showTextPopup('Tronco acomodado no casco', 'madeira');
+    // Voltar ao leme estando sobre o convés (v4): o casco não
+    // freia nem muda de direção por isso.
+    const fromDeck = this.deckBoat === pl;
+    if (!fromDeck) {
+      const held = this.heldLog();
+      if (held) {
+        // Tronco segurado vai de carga no casco.
+        held.state = 'barco';
+        pl.boat.cargoLogId = held.id;
+        this.heldLogId = null;
+        this.showTextPopup('Tronco acomodado no casco', 'madeira');
+      }
     }
+    this.deckBoat = null;
     this.boatAboard = pl;
     this.aimedBoat = null;
     this.onBoatMode?.(true);
     sounds.boat('casco', pl, 0.7);
     this.showTextPopup(
-      pl.kind === 'barco_motor'
-        ? `Embarcado — W acelera o motor, A/D vira, S freia, E desembarca (lenha: ${formatBurnTime(pl.boat.fuel ?? 0)})`
-        : pl.kind === 'jangada'
-          ? 'Embarcado — a vela empurra: W avança, A/D vira, S freia, E desembarca'
-          : 'Embarcado — W rema, A/D vira, S freia, E desembarca',
+      fromDeck
+        ? 'De volta ao leme'
+        : pl.kind === 'barco_motor'
+          ? `Embarcado — W acelera o motor, A/D vira, S freia, E larga o leme (lenha: ${formatBurnTime(pl.boat.fuel ?? 0)})`
+          : pl.kind === 'jangada'
+            ? 'Embarcado — a vela empurra: W avança, A/D vira, S freia, E larga o leme'
+            : 'Embarcado — W rema, A/D vira, S freia, E larga o leme',
       pl.kind,
     );
     this.refreshHand();
@@ -8282,40 +8583,35 @@ export class ResourceSystem {
     this.save();
   }
 
+  /**
+   * Desembarcar (v4, pedido do Thiago): larga o leme e fica
+   * SOBRE a embarcação, livre para andar pelo convés, pular ou
+   * sair pela borda. Força e direção do movimento ficam no
+   * casco — nada é zerado, ninguém é teleportado para a margem
+   * nem para o píer; sair é gesto do jogador.
+   */
   private disembarkBoat(playerPos: THREE.Vector3): void {
     const pl = this.boatAboard;
-    if (!pl?.boat) return;
-    // Desembarca para o lado mais raso (margem).
-    const sideX = Math.cos(pl.rot);
-    const sideZ = -Math.sin(pl.rot);
-    const left = this.groundHeightAt(pl.x + sideX * 2.2, pl.z + sideZ * 2.2);
-    const right = this.groundHeightAt(pl.x - sideX * 2.2, pl.z - sideZ * 2.2);
-    const sign = left >= right ? 1 : -1;
-    let x = pl.x + sideX * 2.2 * sign;
-    let z = pl.z + sideZ * 2.2 * sign;
-    let feetY = Math.max(this.groundHeightAt(x, z), -0.6);
-    // Atracado no porto da vila, desembarca no convés do píer.
-    if (this.islandId === 'vila'
-      && Math.abs(pl.x - VILLAGE_PORT.x) <= VILLAGE_PORT.halfWidth + 3
-      && pl.z > 72 && pl.z < VILLAGE_PORT.seaZ + 3) {
-      x = VILLAGE_PORT.x;
-      z = Math.max(74, Math.min(VILLAGE_PORT.seaZ - 1, pl.z));
-      feetY = VILLAGE_PORT.deckY + 0.1;
-    }
-    playerPos.set(x, feetY + CONFIG.player.eyeHeight, z);
-    const cargo = pl.boat.cargoLogId
-      ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
-    if (cargo) {
-      cargo.state = LOG_SPECS[cargo.size].carry === 'arrastar'
-        ? 'arrastando' : 'carregando';
-      this.heldLogId = cargo.id;
-      pl.boat.cargoLogId = null;
-    }
-    pl.boat.speed = 0;
+    if (!pl?.boat || !isBoatKind(pl.kind)) return;
+    const spec = BOAT_DECK_SPECS[pl.kind];
+    const at = boatLocalToWorld(pl, 0, spec.helmZ);
+    playerPos.set(
+      at.x,
+      pl.y + spec.deckY + CONFIG.player.eyeHeight,
+      at.z,
+    );
+    this.lastPlayerPos.copy(playerPos);
+    this.prevPlayerPos.copy(playerPos);
+    this.hasPrevPos = true;
     this.boatAboard = null;
+    this.deckBoat = pl;
+    this.aimedBoat = null;
     this.onBoatMode?.(false);
-    sounds.boat('casco', pl, 0.5);
-    this.showTextPopup('Desembarcou', pl.kind);
+    sounds.boat('desembarcar', pl, 0.8);
+    this.showTextPopup(
+      'Sobre o convés — ande livre, E volta ao leme, pule ou saia pela borda',
+      pl.kind,
+    );
     this.refreshHand();
     this.refreshPrompt();
     this.save();
@@ -8357,7 +8653,7 @@ export class ResourceSystem {
    * empurra de volta (sem prender: sempre dá para contornar).
    */
   private updateSwimCrossing(dt: number, playerPos: THREE.Vector3): void {
-    if (this.boatAboard) return;
+    if (this.boatAboard || this.deckBoat) return;
     const ground = this.groundHeightAt(playerPos.x, playerPos.z);
     const swimming = ground < -CONFIG.player.swimDepth
       && playerPos.y <= CONFIG.player.swimEyeHeight + 0.3;
@@ -8471,194 +8767,295 @@ export class ResourceSystem {
     ctx.fillText('mapa de teste', 5, h - 6);
   }
 
+  /**
+   * Física de TODAS as embarcações (v4): casco com velocidade
+   * avança sempre — no leme, com o jogador sobre o convés ou
+   * solto. O leme só acelera/freia/vira; desembarcar não zera
+   * força nem direção, só a inércia/água/encalhe dissipam.
+   */
   private updateBoat(dt: number, playerPos: THREE.Vector3): void {
-    // Barcos soltos boiam parados; só o embarcado se move.
-    for (const pl of this.placed) {
-      if (!BOAT_KINDS.includes(pl.kind) || !pl.boat) continue;
-      const group = this.placedGroups.get(pl);
-      const now = performance.now() * 0.001;
+    this.deckCarry.x = 0;
+    this.deckCarry.z = 0;
+    const input = this.boatInput?.() ?? { x: 0, z: 0, run: false };
+    const forward = -input.z; // W = -1
+    let motorRunning = false;
+    for (const pl of [...this.placed]) {
+      if (!isBoatKind(pl.kind) || !pl.boat) continue;
+      const boat = pl.boat;
+      const spec = BOAT_DECK_SPECS[pl.kind];
+      const atHelm = this.boatAboard === pl;
+      const onDeck = this.deckBoat === pl;
+      const isMotor = pl.kind === 'barco_motor';
+      const isRaft = pl.kind === 'jangada';
+      // Pose anterior: quem está sobre o convés é carregado
+      // pela diferença, preservando a posição relativa.
+      const prevPose = { x: pl.x, y: pl.y, z: pl.z, rot: pl.rot };
+      const prevDeckLocal = onDeck
+        ? boatWorldToLocal(pl, playerPos.x, playerPos.z) : null;
+
+      if (atHelm) {
+        const accel = isMotor ? 2.4 : isRaft ? 0.85 : 1.55;
+        if (forward > 0.05) {
+          if (isMotor) {
+            // Motor rudimentar: sem lenha na caldeira, não
+            // acelera; consumo cresce com a velocidade.
+            if (CREATIVE_MODE || (boat.fuel ?? 0) > 0) {
+              motorRunning = true;
+              if (!CREATIVE_MODE) {
+                boat.fuel = Math.max(0, (boat.fuel ?? 0)
+                  - dt * (0.55
+                    + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 1.15));
+              }
+              boat.speed += (boat.grounded ? 0.3 : accel) * forward * dt;
+              if (!CREATIVE_MODE && (boat.fuel ?? 0) <= 0) {
+                this.showTextPopup(
+                  'A lenha da caldeira acabou — abasteça pela mochila',
+                  'barco_motor',
+                );
+              }
+            } else if (!this.motorWasRunning) {
+              this.showTextPopup(
+                'Caldeira sem lenha — abasteça pela mochila (galho seco/madeira)',
+                'barco_motor',
+              );
+            }
+          } else {
+            boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
+          }
+        } else if (forward < -0.05) {
+          if (isMotor && (CREATIVE_MODE || (boat.fuel ?? 0) > 0)
+            && boat.speed <= 0.1) {
+            motorRunning = true;
+            if (!CREATIVE_MODE) {
+              boat.fuel = Math.max(0, (boat.fuel ?? 0) - dt * 0.5);
+            }
+          }
+          boat.speed += (isMotor ? 1.6 : 1.1) * forward * dt; // freio e ré
+        }
+        // Virar: mais velocidade, mais resposta; parado, devagar.
+        const turnRate = 0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16;
+        pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
+      } else if (isMotor && Math.abs(boat.speed) > 0.25
+        && (CREATIVE_MODE || (boat.fuel ?? 0) > 0)) {
+        // Motor desembarcado continua girando e queimando lenha
+        // enquanto o casco anda — largar o leme não desliga nada.
+        motorRunning = true;
+        if (!CREATIVE_MODE) {
+          boat.fuel = Math.max(0, (boat.fuel ?? 0)
+            - dt * (0.4
+              + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 0.9));
+        }
+      }
+
+      // Inércia: o casco desliza e perde velocidade devagar.
+      boat.speed = boatCoastSpeed(boat.speed, dt, boat.grounded);
+      const maxSpeed = pl.kind === 'barco' && atHelm && !input.run
+        ? 4.2 : spec.maxSpeed;
+      boat.speed = Math.max(
+        -spec.maxReverseSpeed, Math.min(maxSpeed, boat.speed),
+      );
+
+      const fx = Math.sin(pl.rot);
+      const fz = Math.cos(pl.rot);
+      const bowGround = this.groundHeightAt(
+        pl.x + fx * spec.bowDistance * Math.sign(boat.speed || 1),
+        pl.z + fz * spec.bowDistance * Math.sign(boat.speed || 1),
+      );
+      if (bowGround > -0.28 && Math.abs(boat.speed) > 0.45) {
+        if (!boat.grounded) {
+          sounds.boat('encalhar', pl, 1);
+          if (atHelm || onDeck) {
+            this.showTextPopup(
+              'Encalhou na areia — volte de ré (S) ou saia pelo convés',
+              pl.kind,
+            );
+          }
+        }
+        boat.grounded = true;
+        boat.speed *= 0.25;
+      } else if (boat.grounded && bowGround < -0.45) {
+        boat.grounded = false;
+      }
+      pl.x += fx * boat.speed * dt;
+      pl.z += fz * boat.speed * dt;
+
+      // Travessia contínua (v16): só cruza com o jogador junto —
+      // no leme ou sobre o convés. Casco sozinho não troca a
+      // ilha nem some para o outro save.
+      if (atHelm || onDeck) {
+        const destination = crossingDestination(this.islandId, pl.x, pl.z);
+        if (destination && Math.abs(pl.x) <= CROSSING_ROUTE_HALF_WIDTH) {
+          if (this.requestCrossing(destination, pl)) return;
+        }
+      }
+      // Fora da rota, a corrente do mar aberto segura o casco:
+      // navegar a perder de vista só entre as duas ilhas.
+      const fromCenter = Math.hypot(pl.x, pl.z);
+      if (fromCenter > 305 && !this.crossingPending) {
+        const back = 305 / fromCenter;
+        pl.x *= back;
+        pl.z *= back;
+        boat.speed *= 0.4;
+        if (atHelm || onDeck) {
+          this.currentWarnT -= dt;
+          if (this.currentWarnT <= 0) {
+            this.currentWarnT = 6;
+            sounds.openSea(pl);
+            this.showTextPopup(
+              this.islandId === 'origem'
+                ? 'A corrente segura o barco — a outra ilha fica ao norte'
+                : 'A corrente segura o barco — a ilha de origem fica ao sul',
+              pl.kind,
+            );
+          }
+        }
+      }
+      // Porto da vila: casco encostando no píer atraca de verdade
+      // (também desembarcado, deslizando pelo convés).
+      if (this.islandId === 'vila') {
+        const nearPier = Math.abs(pl.x - VILLAGE_PORT.x)
+          <= VILLAGE_PORT.halfWidth + 2.1
+          && pl.z > 74 && pl.z < VILLAGE_PORT.seaZ + 3;
+        if (nearPier && !this.dockedAtPort && (atHelm || onDeck)) {
+          this.dockedAtPort = true;
+          sounds.dock(pl);
+          this.showTextPopup(
+            'Atracou no porto da vila — saia pelo convés para o píer',
+            pl.kind,
+          );
+          this.save();
+        } else if (!nearPier && Math.hypot(pl.x, pl.z - 88) > 22) {
+          this.dockedAtPort = false;
+        }
+        // O píer é sólido: o casco não atravessa o convés.
+        if (Math.abs(pl.x - VILLAGE_PORT.x)
+            < VILLAGE_PORT.halfWidth + 1.15
+          && pl.z > 70 && pl.z < VILLAGE_PORT.seaZ + 1) {
+          pl.x = VILLAGE_PORT.x
+            + Math.sign(pl.x - VILLAGE_PORT.x || 1)
+            * (VILLAGE_PORT.halfWidth + 1.15);
+          boat.speed *= 0.35;
+        }
+      }
+
+      // Flutuação/balanço e visual acompanhando a pose nova.
       const ground = this.groundHeightAt(pl.x, pl.z);
+      const now = performance.now() * 0.001;
       pl.y = Math.max(ground + 0.08, -0.04)
         + (ground < -0.4 ? Math.sin(now * 1.4 + pl.x) * 0.035 : 0);
+      const group = this.placedGroups.get(pl);
       if (group) {
         group.position.set(pl.x, pl.y, pl.z);
         group.rotation.order = 'YXZ';
         group.rotation.y = pl.rot;
         group.rotation.x = ground < -0.4
           ? Math.sin(now * 1.1 + pl.z) * 0.02
-            - (pl.boat.speed ?? 0) * 0.012 : 0;
+            - (boat.speed ?? 0) * 0.012 : 0;
         group.rotation.z = ground < -0.4
           ? Math.sin(now * 0.9 + pl.x * 0.7) * 0.025 : 0;
       }
-      const cargo = pl.boat.cargoLogId
-        ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
+      const cargo = boat.cargoLogId
+        ? this.logs.find((l) => l.id === boat.cargoLogId) : null;
       if (cargo) {
-        cargo.x = pl.x + Math.sin(pl.rot) * 0.9;
-        cargo.z = pl.z + Math.cos(pl.rot) * 0.9;
+        // Carga na lateral da proa: não fecha a passagem do convés.
+        const at = boatLocalToWorld(
+          pl, spec.halfWidth * 0.55, spec.halfLength * 0.55,
+        );
+        cargo.x = at.x;
+        cargo.z = at.z;
         cargo.y = pl.y + 0.42;
         cargo.rot = pl.rot;
         this.syncLogVisual(cargo);
       }
-    }
-    const pl = this.boatAboard;
-    if (!pl?.boat) return;
-    const input = this.boatInput?.() ?? { x: 0, z: 0, run: false };
-    const boat = pl.boat;
-    const forward = -input.z; // W = -1
-    // Cada veículo com o seu ritmo: remo, vela e motor a lenha.
-    const isMotor = pl.kind === 'barco_motor';
-    const isRaft = pl.kind === 'jangada';
-    const maxSpeed = isMotor ? MOTOR_MAX_SPEED
-      : isRaft ? 6.2 : input.run ? 5.0 : 4.2;
-    const accel = isMotor ? 2.4 : isRaft ? 0.85 : 1.55;
-    let motorRunning = false;
-    if (forward > 0.05) {
-      if (isMotor) {
-        // Motor rudimentar: sem lenha na caldeira, não acelera;
-        // consumo cresce com a velocidade (fundo queima mais).
-        if (CREATIVE_MODE || (boat.fuel ?? 0) > 0) {
-          motorRunning = true;
-          if (!CREATIVE_MODE) {
-            boat.fuel = Math.max(0, (boat.fuel ?? 0)
-              - dt * (0.55 + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 1.15));
-          }
-          boat.speed += (boat.grounded ? 0.3 : accel) * forward * dt;
-          if (!CREATIVE_MODE && (boat.fuel ?? 0) <= 0) {
-            this.showTextPopup(
-              'A lenha da caldeira acabou — abasteça pela mochila',
-              'barco_motor',
-            );
-          }
-        } else if (!this.motorWasRunning) {
-          this.showTextPopup(
-            'Caldeira sem lenha — abasteça pela mochila (galho seco/madeira)',
-            'barco_motor',
+
+      // Sons do gesto e do casco deslizando (perto do jogador).
+      const nearPlayer = Math.hypot(
+        pl.x - playerPos.x, pl.z - playerPos.z,
+      ) < 42;
+      if (nearPlayer) {
+        this.rowSoundT -= dt;
+        if (atHelm && pl.kind === 'barco' && forward > 0.05
+          && this.rowSoundT <= 0) {
+          this.rowSoundT = input.run ? 0.85 : 1.15;
+          sounds.boat(
+            'remar', pl, Math.min(1, Math.abs(boat.speed) / 3 + 0.3),
           );
         }
-      } else {
-        boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
-      }
-    } else if (forward < -0.05) {
-      if (isMotor && (CREATIVE_MODE || (boat.fuel ?? 0) > 0)
-        && boat.speed <= 0.1) {
-        motorRunning = true;
-        if (!CREATIVE_MODE) {
-          boat.fuel = Math.max(0, (boat.fuel ?? 0) - dt * 0.5);
+        this.hullSoundT -= dt;
+        if (Math.abs(boat.speed) > 0.7 && this.hullSoundT <= 0) {
+          this.hullSoundT = 1.6;
+          sounds.boat('casco', pl, Math.min(1, Math.abs(boat.speed) / 4));
         }
       }
-      boat.speed += (isMotor ? 1.6 : 1.1) * forward * dt; // freio e ré
+
+      if (atHelm) {
+        // Corpo no leme acompanhando o casco; no motor, em pé
+        // atrás da cabine baixa, enxergando à frente (v4).
+        const eye = boatHelmEye(pl.kind, pl);
+        playerPos.set(eye.x, eye.y, eye.z);
+        this.lastPlayerPos.copy(playerPos);
+      } else if (onDeck && prevDeckLocal) {
+        const feetY = playerPos.y - CONFIG.player.eyeHeight;
+        const deckTop = pl.y + spec.deckY;
+        const stillOnDeck = boatDeckContains(
+          pl.kind, prevDeckLocal.x, prevDeckLocal.z, 0.32,
+        ) && feetY > deckTop - 0.85 && feetY < deckTop + 1.55;
+        if (stillOnDeck) {
+          // Carrega junto: mesma posição relativa ao casco,
+          // mesmo pulando reto sobre o convés.
+          const carried = boatLocalToWorld(
+            pl, prevDeckLocal.x, prevDeckLocal.z,
+          );
+          this.deckCarry.x = carried.x - playerPos.x;
+          this.deckCarry.z = carried.z - playerPos.z;
+          playerPos.x = carried.x;
+          playerPos.z = carried.z;
+          playerPos.y += pl.y - prevPose.y;
+          this.lastPlayerPos.copy(playerPos);
+        } else {
+          // Saiu pela borda/pulou para fora: solta o vínculo e
+          // cai na água/terra com o movimento que já tinha.
+          this.deckBoat = null;
+          this.refreshPrompt();
+        }
+      }
     }
-    if (isMotor && motorRunning && !this.motorWasRunning) {
-      sounds.motor('ligar', pl);
+
+    if (motorRunning && !this.motorWasRunning) {
+      const pl = this.boatAboard ?? this.deckBoat;
+      if (pl) sounds.motor('ligar', pl);
     }
     this.motorWasRunning = motorRunning;
     this.motorSoundT -= dt;
-    if (isMotor && motorRunning && this.motorSoundT <= 0) {
-      this.motorSoundT = 0.55;
-      sounds.motor(
-        'andando', pl, Math.abs(boat.speed) / MOTOR_MAX_SPEED,
+    if (motorRunning && this.motorSoundT <= 0) {
+      const pl = this.placed.find(
+        (candidate) => candidate.kind === 'barco_motor'
+          && Math.abs(candidate.boat?.speed ?? 0) > 0.2,
       );
-    }
-    // Inércia: o casco desliza e perde velocidade devagar.
-    boat.speed *= Math.exp(-dt * (boat.grounded ? 1.6 : 0.32));
-    boat.speed = Math.max(isMotor ? -2.0 : -1.3, Math.min(maxSpeed, boat.speed));
-    // Virar remando: mais velocidade, mais resposta; parado, gira devagar.
-    const turnRate = 0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16;
-    pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
-    const fx = Math.sin(pl.rot);
-    const fz = Math.cos(pl.rot);
-    const bowDist = pl.kind === 'barco_motor' ? 3.4
-      : pl.kind === 'jangada' ? 2.9 : 2.5;
-    const bowGround = this.groundHeightAt(
-      pl.x + fx * bowDist * Math.sign(boat.speed || 1),
-      pl.z + fz * bowDist * Math.sign(boat.speed || 1),
-    );
-    if (bowGround > -0.28 && Math.abs(boat.speed) > 0.45) {
-      if (!boat.grounded) {
-        sounds.boat('encalhar', pl, 1);
-        this.showTextPopup(
-          'Encalhou na areia — volte de ré (S) ou desembarque (E)',
-          pl.kind,
-        );
-      }
-      boat.grounded = true;
-      boat.speed *= 0.25;
-    } else if (boat.grounded && bowGround < -0.45) {
-      boat.grounded = false;
-    }
-    pl.x += fx * boat.speed * dt;
-    pl.z += fz * boat.speed * dt;
-    // Travessia contínua (v16): cruzar o meio do caminho pede
-    // o rebasing; se aconteceu, esta instância saiu de cena e
-    // o resto do quadro é da ilha de destino.
-    const destination = crossingDestination(this.islandId, pl.x, pl.z);
-    if (destination && Math.abs(pl.x) <= CROSSING_ROUTE_HALF_WIDTH) {
-      if (this.requestCrossing(destination, pl)) return;
-    }
-    // Fora da rota, a corrente do mar aberto segura o barco:
-    // navegar a perder de vista só entre as duas ilhas.
-    const fromCenter = Math.hypot(pl.x, pl.z);
-    // Com travessia pendente no canal, o limite não prende o
-    // barco de volta enquanto o destino termina de montar.
-    if (fromCenter > 305 && !this.crossingPending) {
-      const back = 305 / fromCenter;
-      pl.x *= back;
-      pl.z *= back;
-      boat.speed *= 0.4;
-      this.currentWarnT -= dt;
-      if (this.currentWarnT <= 0) {
-        this.currentWarnT = 6;
-        sounds.openSea(pl);
-        this.showTextPopup(
-          this.islandId === 'origem'
-            ? 'A corrente segura o barco — a outra ilha fica ao norte'
-            : 'A corrente segura o barco — a ilha de origem fica ao sul',
-          pl.kind,
+      if (pl?.boat) {
+        this.motorSoundT = 0.55;
+        sounds.motor(
+          'andando', pl, Math.abs(pl.boat.speed) / MOTOR_MAX_SPEED,
         );
       }
     }
-    // Porto da vila: casco encostando no píer atraca de verdade.
-    if (this.islandId === 'vila') {
-      const nearPier = Math.abs(pl.x - VILLAGE_PORT.x)
-        <= VILLAGE_PORT.halfWidth + 2.1
-        && pl.z > 74 && pl.z < VILLAGE_PORT.seaZ + 3;
-      if (nearPier && !this.dockedAtPort) {
-        this.dockedAtPort = true;
-        sounds.dock(pl);
-        this.showTextPopup(
-          'Atracou no porto da vila — E desembarca no píer', pl.kind,
+    // Pousou sobre um convés (pulando da margem/pedra ou de
+    // volta): adota a embarcação e o passo vira madeira.
+    if (!this.boatAboard && !this.deckBoat) {
+      const feetY = playerPos.y - CONFIG.player.eyeHeight;
+      for (const pl of this.placed) {
+        if (!isBoatKind(pl.kind) || !pl.boat) continue;
+        const deck = boatDeckHeightAt(
+          pl.kind, pl, playerPos.x, playerPos.z, feetY,
         );
-        this.save();
-      } else if (!nearPier && Math.hypot(pl.x, pl.z - 88) > 22) {
-        this.dockedAtPort = false;
-      }
-      // O píer é sólido: o casco não atravessa o convés.
-      if (Math.abs(pl.x - VILLAGE_PORT.x) < VILLAGE_PORT.halfWidth + 1.15
-        && pl.z > 70 && pl.z < VILLAGE_PORT.seaZ + 1) {
-        pl.x = VILLAGE_PORT.x
-          + Math.sign(pl.x - VILLAGE_PORT.x || 1)
-          * (VILLAGE_PORT.halfWidth + 1.15);
-        boat.speed *= 0.35;
+        if (deck !== null && Math.abs(feetY - deck) < 0.22) {
+          this.deckBoat = pl;
+          sounds.boat('desembarcar', pl, 0.55);
+          this.refreshPrompt();
+          break;
+        }
       }
     }
-    // Sons do gesto: remada ritmada e casco deslizando.
-    this.rowSoundT -= dt;
-    if (pl.kind === 'barco' && forward > 0.05 && this.rowSoundT <= 0) {
-      this.rowSoundT = input.run ? 0.85 : 1.15;
-      sounds.boat('remar', pl, Math.min(1, Math.abs(boat.speed) / 3 + 0.3));
-    }
-    this.hullSoundT -= dt;
-    if (Math.abs(boat.speed) > 0.7 && this.hullSoundT <= 0) {
-      this.hullSoundT = 1.6;
-      sounds.boat('casco', pl, Math.min(1, Math.abs(boat.speed) / 4));
-    }
-    // Corpo sentado no banco, acompanhando o casco.
-    playerPos.set(
-      pl.x - fx * 0.55,
-      pl.y + 1.28,
-      pl.z - fz * 0.55,
-    );
-    this.lastPlayerPos.copy(playerPos);
   }
 
   // --- Fogueira / abrigo colocáveis ----------------------------------------
@@ -9450,28 +9847,35 @@ export class ResourceSystem {
             tip.castShadow = true;
             g.add(tip);
           }
+          // Cabine baixa e para a proa (v4): o leme em pé atrás
+          // dela enxerga por cima do teto até a proa/horizonte,
+          // e sobra passagem lateral pelo convés.
           const cabin = new THREE.Mesh(
-            new THREE.BoxGeometry(1.5, 0.85, 1.5), darkMat,
+            new THREE.BoxGeometry(
+              MOTOR_CABIN.width, MOTOR_CABIN.height, MOTOR_CABIN.depth,
+            ), darkMat,
           );
-          cabin.position.set(0, 0.85, 0.9);
+          cabin.position.set(0, MOTOR_CABIN.centerY, MOTOR_CABIN.centerZ);
           cabin.castShadow = true;
           g.add(cabin);
           const cabinRoof = new THREE.Mesh(
-            new THREE.BoxGeometry(1.75, 0.1, 1.75), hullMat,
+            new THREE.BoxGeometry(
+              MOTOR_CABIN.roofWidth, 0.1, MOTOR_CABIN.roofDepth,
+            ), hullMat,
           );
-          cabinRoof.position.set(0, 1.32, 0.9);
+          cabinRoof.position.set(0, MOTOR_CABIN.roofY, MOTOR_CABIN.centerZ);
           cabinRoof.castShadow = true;
           g.add(cabinRoof);
           const boiler = new THREE.Mesh(
             new THREE.CylinderGeometry(0.42, 0.46, 1.05, 12), metalMat,
           );
-          boiler.position.set(0, 0.85, -1.35);
+          boiler.position.set(0, 0.85, -1.65);
           boiler.castShadow = true;
           g.add(boiler);
           const stack = new THREE.Mesh(
             new THREE.CylinderGeometry(0.13, 0.17, 1.15, 9), metalMat,
           );
-          stack.position.set(0, 1.85, -1.35);
+          stack.position.set(0, 1.85, -1.65);
           stack.castShadow = true;
           g.add(stack);
           const firebox = new THREE.Mesh(
@@ -9482,7 +9886,7 @@ export class ResourceSystem {
               emissiveIntensity: 0.8,
             }),
           );
-          firebox.position.set(0, 0.55, -0.86);
+          firebox.position.set(0, 0.55, -1.16);
           g.add(firebox);
           const shaft = new THREE.Mesh(
             new THREE.CylinderGeometry(0.045, 0.045, 1.1, 7), metalMat,
@@ -9499,10 +9903,12 @@ export class ResourceSystem {
             blade.rotation.y = 0.5;
             g.add(blade);
           }
+          // Banco do leme atrás da cabine; quem pilota fica em
+          // pé nele/atrás dele, olho acima do teto (v4).
           const seat = new THREE.Mesh(
             new THREE.BoxGeometry(1.6, 0.1, 0.45), darkMat,
           );
-          seat.position.set(0, 0.55, -0.35);
+          seat.position.set(0, 0.55, -0.95);
           seat.castShadow = true;
           g.add(seat);
         }
@@ -9684,20 +10090,36 @@ export class ResourceSystem {
         }
         beam(new THREE.Vector3(-1.08, 4.0, -1.08),
           new THREE.Vector3(1.08, 4.0, -1.08), 0.04);
-        for (const side of [-1, 1]) {
+        // Telhado alto de duas águas (v4): cumeeira no meio,
+        // águas descendo para os beirais — sinal da rotação
+        // levanta o lado da cumeeira, nunca forma calha.
+        for (const side of [-1, 1] as const) {
           const roof = new THREE.Mesh(
-            new THREE.BoxGeometry(2.9, 0.09, 1.75), leafMat,
+            new THREE.BoxGeometry(
+              WATCHTOWER.roofWidth,
+              WATCHTOWER.roofThickness,
+              WATCHTOWER.roofDepth,
+            ), leafMat,
           );
-          roof.position.set(0, 4.48, side * 0.72);
-          roof.rotation.x = side * -0.36;
+          roof.position.set(
+            0, WATCHTOWER.roofCenterY, side * WATCHTOWER.roofCenterZ,
+          );
+          roof.rotation.x = watchtowerRoofRotationX(side);
           roof.castShadow = true;
           roof.receiveShadow = true;
           g.add(roof);
           beam(new THREE.Vector3(side * 0.92, 3.2, -0.92),
-            new THREE.Vector3(side * 0.92, 4.28, 0), 0.05);
+            new THREE.Vector3(side * 0.92, WATCHTOWER.ridgeSupportY, 0), 0.05);
           beam(new THREE.Vector3(side * 0.92, 3.2, 0.92),
-            new THREE.Vector3(side * 0.92, 4.28, 0), 0.05);
+            new THREE.Vector3(side * 0.92, WATCHTOWER.ridgeSupportY, 0), 0.05);
         }
+        const ridgeBeam = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.055, 0.055, 3.15, 7), woodMat,
+        );
+        ridgeBeam.rotation.z = Math.PI / 2;
+        ridgeBeam.position.set(0, WATCHTOWER.ridgeSupportY + 0.04, 0);
+        ridgeBeam.castShadow = true;
+        g.add(ridgeBeam);
         // Escada: dois montantes e degraus que a plataforma lê.
         beam(new THREE.Vector3(-0.48, 0.12, 1.86),
           new THREE.Vector3(-0.48, 3.05, 0.92), 0.05);
@@ -9753,7 +10175,7 @@ export class ResourceSystem {
     // Impostor de cada estrutura colocada (v7): longe vira a
     // imagem dela; perto, modelo de verdade com pose e fogo.
     for (const pl of this.placed) {
-      if (pl.kind === 'lampiao' || BOAT_KINDS.includes(pl.kind)) continue;
+      if (pl.kind === 'lampiao' || isBoatKind(pl.kind)) continue;
       const kind: BillboardKind = isCampfireKind(pl.kind)
         ? 'fogueira'
         : pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 'mesa' : 'abrigo';
@@ -9764,7 +10186,7 @@ export class ResourceSystem {
         width: tower ? 3.4
           : (pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 2.4 : isCampfireKind(pl.kind) ? 2.2 : 3.6)
             * (big ? 1.22 : 1),
-        height: tower ? 4.9
+        height: tower ? WATCHTOWER.billboardHeight
           : (pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 1.15 : isCampfireKind(pl.kind) ? 1.7 : 2.5)
             * (big ? 1.22 : 1),
       }, `estrutura-billboard-${pl.kind}`);
@@ -11219,7 +11641,7 @@ export class ResourceSystem {
     this.aimedPress = null;
     if (!this.boatAboard) {
       for (const pl of this.placed) {
-        const isBoat = BOAT_KINDS.includes(pl.kind);
+        const isBoat = isBoatKind(pl.kind);
         if (pl.kind !== 'lampiao' && !isBoat
           && !(pl.kind === 'prensa_papel' && !pl.collapsed)) continue;
         tmpVec.set(pl.x, pl.y + (isBoat ? 0.5 : 0.55), pl.z)
@@ -11262,7 +11684,8 @@ export class ResourceSystem {
     // sem concha vazia, beber. Prompt só sem alvo mirado.
     const inWater = this.groundHeightAt(playerPos.x, playerPos.z) < -0.05;
     const rainingHere = this.rainHere(playerPos.x, playerPos.z) > 0.35;
-    const nextWater = rainingHere && !inWater && this.inventory.concha > 0
+    const nextWater = this.boatAboard || this.deckBoat ? null
+      : rainingHere && !inWater && this.inventory.concha > 0
       ? 'encher-chuva'
       : inWater && this.inventory.concha > 0
         ? 'encher'
@@ -11271,7 +11694,7 @@ export class ResourceSystem {
           : null;
     if (nextWater !== this.waterAction) this.waterAction = nextWater;
     // Fonte de água doce: poço da praça da vila, mirado ou bem perto.
-    if (this.islandId === 'vila' && !this.boatAboard) {
+    if (this.islandId === 'vila' && !this.boatAboard && !this.deckBoat) {
       tmpVec.set(
         VILLAGE_CENTER.x,
         this.groundHeightAt(VILLAGE_CENTER.x, VILLAGE_CENTER.z) + 1.1,
@@ -11312,8 +11735,16 @@ export class ResourceSystem {
       const rideNow = this.wildlife.rideState;
       this.lastSpeed = rideNow
         ? Math.hypot(speed, rideNow.speed) : speed;
+      // Sobre o convés, ser carregado pelo casco não balança a
+      // mão: só o passo relativo ao barco conta (v4).
+      const relativeSpeed = this.deckBoat && dt > 0
+        ? Math.hypot(
+          playerPos.x - this.prevPlayerPos.x - this.deckCarry.x,
+          playerPos.z - this.prevPlayerPos.z - this.deckCarry.z,
+        ) / dt
+        : speed;
       const target = Math.min(
-        1, (rideNow ? rideNow.speed : speed) / 4.6,
+        1, (rideNow ? rideNow.speed : relativeSpeed) / 4.6,
       );
       this.bobAmount += (target - this.bobAmount) * Math.min(1, dt * 6);
       // A fase do balanço avança pela distância do passo, no
@@ -11363,15 +11794,24 @@ export class ResourceSystem {
       // Passo por distância real, superfície pelo chão real.
       const moved = this.hasPrevPos
         ? Math.hypot(
-          playerPos.x - this.prevPlayerPos.x,
-          playerPos.z - this.prevPlayerPos.z,
+          playerPos.x - this.prevPlayerPos.x - this.deckCarry.x,
+          playerPos.z - this.prevPlayerPos.z - this.deckCarry.z,
         ) : 0;
-      const inWater = ground < -0.35;
+      const stepSpeed = dt > 0 ? moved / dt : 0;
+      const onDeck = this.deckBoat !== null;
+      const atHelm = this.boatAboard !== null;
+      const deckTop = this.deckBoat && isBoatKind(this.deckBoat.kind)
+        ? this.deckBoat.y + BOAT_DECK_SPECS[this.deckBoat.kind].deckY
+        : ground;
+      const inWater = !onDeck && !atHelm && ground < -0.35;
       const ride = this.wildlife.rideState;
-      // Em cima do dorso não é voo: sem passo fantasma, sem
-      // aterrissagem genérica — subir/cair têm som próprio.
-      const airborne = !ride && !inWater && feetY - ground > 0.32;
-      const surface = ground < 0.12 ? 'agua' as const
+      // Em cima do dorso/convés não é voo: sem passo fantasma,
+      // sem aterrissagem genérica — subir/cair têm som próprio.
+      const supportY = onDeck ? deckTop : ground;
+      const airborne = !ride && !atHelm && !inWater
+        && feetY - supportY > 0.32;
+      const surface = onDeck ? 'madeira' as const
+        : ground < 0.12 ? 'agua' as const
         : this.wildlife.depressionAt(playerPos.x, playerPos.z) > 0.12
           ? 'terra' as const
           : terrainSlope(playerPos.x, playerPos.z) > 0.55 ? 'pedra' as const
@@ -11409,7 +11849,7 @@ export class ResourceSystem {
         // altura real da queda (ápice → toque) e pelo solo.
         const fallHeight = Math.max(0, this.airApexY - feetY);
         if (fallHeight > 0.28) {
-          sounds.land(surface, fallHeight, this.lastSpeed);
+          sounds.land(surface, fallHeight, stepSpeed);
         }
         this.stepAcc = 0;
         this.landingSuppressT = 0.16;
@@ -11419,7 +11859,7 @@ export class ResourceSystem {
       this.wasAirborne = airborne;
       this.wasRiding = !!ride;
       this.prevFeetY = feetY;
-      if (!ride && !airborne && moved > 0 && this.lastSpeed > 0.4) {
+      if (!ride && !atHelm && !airborne && moved > 0 && stepSpeed > 0.4) {
         const stride = footstepStride(inWater);
         this.stepAcc += moved;
         // Balanço da mão no mesmo ciclo do passo: π de fase por
@@ -11433,12 +11873,12 @@ export class ResourceSystem {
           let guard = 0;
           while (this.stepAcc >= stride && guard++ < 2) {
             this.stepAcc -= stride;
-            if (inWater) sounds.swimStroke(this.lastSpeed);
-            else sounds.step(surface, this.lastSpeed, this.stepFoot++);
+            if (inWater) sounds.swimStroke(stepSpeed);
+            else sounds.step(surface, stepSpeed, this.stepFoot++);
           }
           if (this.stepAcc >= stride) this.stepAcc = stride * 0.5;
         }
-      } else if (!ride && !airborne && this.lastSpeed <= 0.4) {
+      } else if (!ride && !atHelm && !airborne && stepSpeed <= 0.4) {
         // Parou: próximo arranque começa o ciclo, sem passo herdado.
         this.stepAcc = Math.min(this.stepAcc, footstepStride(inWater) * 0.35);
       }

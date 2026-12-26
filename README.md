@@ -1559,3 +1559,37 @@ pelo canal entre as ilhas cruza igual ao barco e ao nado, com
 a travessia contínua pré-montando a ilha de destino. Selo no
 HUD mostra o modo e o estado do voo; sons de ligar, desligar e
 pousar nascem do evento real do voo.
+
+Na Camada 6 · v4, correções apontadas pelo Thiago. A torre de
+vigia ganhou telhado alto de duas águas na orientação certa:
+cumeeira no meio (cerca de 5,5 m), águas descendo para os
+beirais acima do guarda-corpo, apoios até a cumeeira e impostor
+de longe acompanhando a altura nova.
+
+No barco a motor, o leme é em pé atrás de uma cabine mais baixa
+e mais para a proa: o olho fica acima do teto dela e enxerga a
+proa e o horizonte, sem a cabine tampando a frente. Sobram
+passagens laterais pelo convés ao redor da cabine.
+
+Desembarcar de qualquer embarcação (barco, jangada ou barco a
+motor) agora larga o leme e mantém o jogador SOBRE o barco,
+livre para andar pelo convés, pular ou sair pela borda. A
+embarcação mantém força e direção do movimento de antes do
+desembarque e só perde velocidade pela inércia da água, pelo
+encalhe ou pelo píer; o motor desembarcado continua girando e
+queimando lenha enquanto anda. E sobre o convés volta ao leme;
+pousar sobre um convés pulando da margem/pedra também adota a
+embarcação. Travessia entre ilhas sobre o convés leva barco,
+carga, combustível e velocidade junto; casco sozinho não cruza.
+Sons novos no evento: largar o leme/pousar no convés e passo em
+madeira andando sobre ele (ser carregado pelo casco não vira
+passo fantasma).
+
+Scroll do mouse troca a ferramenta da mão: rolar para baixo
+avança e para cima volta, ciclando pelas ferramentas equipáveis
+da mochila e pela concha-recipiente quando existe, com a mão
+vazia no ciclo. O nome aparece breve no HUD, a barra acompanha
+e o som de troca nasce do evento. Com modal, menu ou livro
+abertos o scroll é da interface, não troca ferramenta; entalhe
+do mouse é um passo e trackpad soma deltas pequenos até um
+passo, sem pular ferramentas.

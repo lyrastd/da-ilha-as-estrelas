@@ -14,7 +14,7 @@
 export const SOUND_EVENTS = [
   // Movimento
   'passo-areia', 'passo-grama', 'passo-terra', 'passo-pedra',
-  'passo-agua', 'pulo', 'aterrissagem', 'mergulho', 'emersao',
+  'passo-agua', 'passo-madeira', 'pulo', 'aterrissagem', 'mergulho', 'emersao',
   'bracada', 'escorregao',
   // Ferramenta e coleta
   'vento-golpe', 'impacto-madeira', 'impacto-pedra', 'impacto-terra',
@@ -55,6 +55,7 @@ export const SOUND_EVENTS = [
   'lampiao-acender', 'lampiao-apagar',
   'pesca-lancar', 'pesca-belisca', 'pesca-fisgar', 'pesca-recolher',
   'barco-remar', 'barco-casco', 'barco-encalhar',
+  'barco-desembarcar-conves',
   // v13: progresso, prensa de papel, caderno e projetos
   'construir-progresso', 'construir-completo', 'prensa-prensar',
   'papel-pronto', 'caderno-anotar', 'caderno-pagina',

@@ -586,16 +586,16 @@ class SoundEngine {
    * macio. Pés alternam um fio de panorama.
    */
   step(
-    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua',
+    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua' | 'madeira',
     speed: number, foot = 0,
   ): void {
     const v = this.variant(`passo-${surface}`, 4);
-    const base = { areia: 900, grama: 1500, terra: 700, pedra: 2400, agua: 1100 }[surface];
+    const base = { areia: 900, grama: 1500, terra: 700, pedra: 2400, agua: 1100, madeira: 620 }[surface];
     const intensity = footstepIntensity(speed);
     this.noise(`passo-${surface}` as SoundEvent, {
       dur: (surface === 'agua' ? 0.24 : 0.13) * (1 - intensity * 0.34),
       freq: base * (0.85 + v * 0.12) * (0.92 + intensity * 0.38),
-      q: surface === 'pedra' ? 2.2 : 0.8,
+      q: surface === 'pedra' ? 2.2 : surface === 'madeira' ? 1.6 : 0.8,
       type: surface === 'terra' || surface === 'areia' ? 'lowpass' : 'bandpass',
       gain: 0.065 + intensity * 0.125,
       rate: 0.92 + intensity * 0.5,
@@ -621,7 +621,7 @@ class SoundEngine {
    * passo do toque; aqui altura da queda + solo mandam na força.
    */
   land(
-    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua',
+    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua' | 'madeira',
     fallHeight: number, speed: number,
   ): void {
     const intensity = landingIntensity(fallHeight, speed);
@@ -631,6 +631,7 @@ class SoundEngine {
       terra: { freq: 420, type: 'lowpass' as const, gain: 1 },
       pedra: { freq: 2100, type: 'bandpass' as const, gain: 0.9 },
       agua: { freq: 1300, type: 'bandpass' as const, gain: 1.05 },
+      madeira: { freq: 560, type: 'bandpass' as const, gain: 0.95 },
     }[surface];
     this.noise('aterrissagem', {
       dur: 0.14 + intensity * 0.2,
@@ -1344,7 +1345,7 @@ class SoundEngine {
   }
 
   boat(
-    action: 'remar' | 'casco' | 'encalhar',
+    action: 'remar' | 'casco' | 'encalhar' | 'desembarcar',
     pos?: SoundPos,
     strength = 1,
   ): void {
@@ -1362,6 +1363,17 @@ class SoundEngine {
       this.tone('barco-casco', {
         freq: 110, dur: 0.4, gain: 0.04 + strength * 0.04,
         type: 'triangle', pos, range: 35,
+      });
+    } else if (action === 'desembarcar') {
+      // Largar o leme e pisar no convés: baque de madeira oca
+      // + água batendo no casco que segue andando.
+      this.noise('barco-desembarcar-conves', {
+        dur: 0.32, freq: 520, sweepTo: 210, type: 'bandpass',
+        gain: 0.1 + strength * 0.14, pos, range: 30,
+      });
+      this.tone('barco-desembarcar-conves', {
+        freq: 132, dur: 0.42, gain: 0.05 + strength * 0.05,
+        type: 'triangle', pos, range: 30,
       });
     } else {
       this.noise('barco-encalhar', {

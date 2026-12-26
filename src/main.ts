@@ -446,9 +446,11 @@ bindResourcesUiCallbacks();
 if (resources.arrival && resources.isAboardBoat) {
   player.boatMode = true;
   player.placeForBench(
-    resources.arrival.x - Math.sin(resources.arrival.rot) * 0.55,
-    1.24,
-    resources.arrival.z - Math.cos(resources.arrival.rot) * 0.55,
+    resources.arrival.x
+      + Math.sin(resources.arrival.rot) * (resources.arrival.helmZ ?? -0.55),
+    -0.04 + (resources.arrival.helmEyeY ?? 1.3),
+    resources.arrival.z
+      + Math.cos(resources.arrival.rot) * (resources.arrival.helmZ ?? -0.55),
     resources.arrival.rot - Math.PI,
     -0.04,
   );
@@ -1160,7 +1162,7 @@ function animate(): void {
   startIncoming(otherIsland(ACTIVE_ISLAND));
   player.boatMode = true;
   player.placeForBench(
-    info.x - Math.sin(info.rot) * 0.55, 1.24,
+    info.x - Math.sin(info.rot) * 0.55, 1.26,
     info.z - Math.cos(info.rot) * 0.55, info.rot - Math.PI, -0.04,
   );
   return info;
@@ -1178,6 +1180,24 @@ function animate(): void {
   );
   return info;
 };
+(window as unknown as {
+  __ilhaCorrecoesV4?: () => unknown;
+}).__ilhaCorrecoesV4 = () => resources.benchCorrections();
+(window as unknown as {
+  __ilhaDesembarcarConves?: () => unknown;
+}).__ilhaDesembarcarConves = () => resources.benchDisembark(player.position);
+(window as unknown as {
+  __ilhaScroll?: (direction: 1 | -1) => unknown;
+}).__ilhaScroll = (direction) => ({
+  name: resources.cycleHand(direction),
+  hand: resources.handState(),
+});
+(window as unknown as {
+  __ilhaBarco?: () => unknown;
+}).__ilhaBarco = () => resources.boatState();
+(window as unknown as {
+  __ilhaBarcoVelocidade?: (speed: number) => unknown;
+}).__ilhaBarcoVelocidade = (speed) => resources.benchBoatSpeed(speed);
 (window as unknown as {
   __ilhaView?: (
     view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,

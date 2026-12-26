@@ -178,6 +178,8 @@ const PATHS: Record<string, string> = {
     '<circle cx="23" cy="39" r="14" fill="#c93b2e"/><path d="M23 26 C23 20 26 16 31 14" stroke="#7a5230" stroke-width="3.6" fill="none"/><path d="M45 8 C45 8 34 24 34 32 A11 10 0 0 0 56 32 C56 24 45 8 45 8 Z" fill="#5aa7c9"/>',
   aparato:
     '<path d="M12 58 L24 18 M52 58 L40 18 M18 40 L46 40 M21 29 L43 29" stroke="#7a5230" stroke-width="5"/><circle cx="32" cy="16" r="8" fill="none" stroke="#8d8578" stroke-width="4"/><path d="M32 24 L32 42" stroke="#c2a878" stroke-width="3.4"/><path d="M8 12 L32 4 L56 12" stroke="#557f3a" stroke-width="5" fill="none"/>',
+  mao:
+    '<path d="M22 58 L22 34 C22 30 17 29 15 33 L13 40 C12 46 16 58 24 58 L42 58 C50 58 54 50 54 42 L54 24 C54 20 48 19 47 24 L47 16 C47 12 41 11 40 16 L40 13 C40 9 34 8 33 13 L33 15 C33 11 27 10 26 15 L24 28" fill="#d9a066" stroke="#a9763f" stroke-width="2.6"/>',
   opcoes:
     '<path d="M32 7 L37 15 L47 11 L48 22 L58 25 L54 34 L60 42 L51 47 L50 58 L40 55 L34 63 L27 56 L17 59 L16 48 L6 45 L11 36 L5 28 L15 24 L16 13 L26 16 Z" fill="#d8e2ea"/><circle cx="32" cy="35" r="11" fill="#42566a"/><circle cx="32" cy="35" r="5" fill="#ffd97a"/>',
 };
