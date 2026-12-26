@@ -4,6 +4,7 @@ import { coastMetrics } from './density';
 import { terrainHeight, terrainSlope, type CircleCollider } from './island';
 import { drawBookSpot, type BookSpot, type ItemId, type ToolKind } from './items';
 import { makeRng } from './noise';
+import { mergeGeometries } from './geometry';
 import { footprintSamples, rotatedPoint } from './support';
 
 /**
@@ -326,6 +327,10 @@ export class Exploration {
   /** Quintal (cerca + fogueira-ruína): não tomba junto com a casa. */
   private cabinYardGroup = new THREE.Group();
   private cabinRoofGroup = new THREE.Group();
+  private caveGroup = new THREE.Group();
+  /** Lotes estáticos por material (v16): malhas mescladas por raiz. */
+  private batchMeshes = new Map<THREE.Group, THREE.Mesh[]>();
+  private detachedPieces = new Map<THREE.Group, THREE.Object3D[]>();
   /** Pose atual/alvo da cabana (inclinação e queda do piso). */
   private cabinPose = { drop: 0, tiltX: 0, tiltZ: 0 };
   private cabinPoseTarget = { drop: 0, tiltX: 0, tiltZ: 0 };
@@ -898,6 +903,20 @@ export class Exploration {
     }
   }
 
+  /**
+   * Jogador em interior (cabana ou boca da caverna): portal para
+   * apertar o desenho do exterior longe sem sumiço (v16).
+   */
+  insideInterior(x: number, z: number): boolean {
+    if (!this.cabinGone) {
+      const { lx, lz } = this.cabinToLocal(x, z);
+      if (Math.abs(lx) < CABIN.width / 2 + 0.4
+        && Math.abs(lz) < CABIN.depth / 2 + 0.4) return true;
+    }
+    const cave = this.spots.caverna;
+    return Math.hypot(x - cave.x, z - cave.z) < 3.2;
+  }
+
   /** Mundo -> local da cabana (x/z). */
   private cabinToLocal(x: number, z: number): { lx: number; lz: number } {
     const spot = this.spots.cabana;
@@ -1054,7 +1073,7 @@ export class Exploration {
   }
 
   private buildCave(spot: { x: number; z: number }): void {
-    const g = new THREE.Group();
+    const g = this.caveGroup;
     const y = terrainHeight(spot.x, spot.z);
     g.position.set(spot.x, y - 0.4, spot.z);
     // Boca virada para fora da colina (longe do centro).
@@ -1183,6 +1202,100 @@ export class Exploration {
     });
   }
 
+  /**
+   * Lote estático (v16): as ~155 pecinhas do naufrágio/cabana/
+   * caverna viram uma malha mesclada por material em cada raiz —
+   * eram 173 chamadas de desenho para 4,6 mil triângulos. As
+   * peças originais saem da cena mas continuam existindo como
+   * estado (visibilidade/escala que o refresh decide); o lote é
+   * reconstruído a cada refresh, que só acontece ao coletar/
+   * carregar. Telhado é raiz própria porque cede com a demolição.
+   */
+  private rebuildBatches(): void {
+    const roots: Array<{ root: THREE.Group; exclude?: THREE.Group }> = [
+      { root: this.wreckGroup },
+      { root: this.cabinGroup, exclude: this.cabinRoofGroup },
+      { root: this.cabinRoofGroup },
+      { root: this.cabinYardGroup },
+      { root: this.caveGroup },
+    ];
+    for (const { root, exclude } of roots) {
+      for (const old of this.batchMeshes.get(root) ?? []) {
+        root.remove(old);
+        old.geometry.dispose();
+      }
+      root.updateMatrixWorld(true);
+      const rootInverse = new THREE.Matrix4().copy(root.matrixWorld).invert();
+      const byKey = new Map<string, {
+        material: THREE.Material; cast: boolean; receive: boolean;
+        geos: THREE.BufferGeometry[];
+      }>();
+      const collect = (obj: THREE.Object3D, ancestorsVisible: boolean, inverse: THREE.Matrix4): void => {
+        if (obj === exclude) return;
+        const visible = ancestorsVisible && obj.visible;
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh && visible && !obj.userData.batchMesh) {
+          const material = mesh.material as THREE.Material;
+          const key = `${material.uuid}|${mesh.castShadow}|${mesh.receiveShadow}`;
+          const entry = byKey.get(key) ?? {
+            material, cast: mesh.castShadow, receive: mesh.receiveShadow, geos: [],
+          };
+          const geo = (mesh.geometry as THREE.BufferGeometry).clone();
+          geo.applyMatrix4(
+            new THREE.Matrix4().multiplyMatrices(inverse, mesh.matrixWorld),
+          );
+          entry.geos.push(geo);
+          byKey.set(key, entry);
+        }
+        for (const child of [...obj.children]) collect(child, visible, inverse);
+      };
+      // Peças já retiradas da cena em lotes anteriores voltam só
+      // como estado: o refresh decidiu a visibilidade delas.
+      for (const child of [...root.children]) collect(child, true, rootInverse);
+      for (const detached of this.detachedPieces.get(root) ?? []) {
+        // Fora da cena, a matriz do mundo da peça é a local dela em
+        // relação à raiz (era filha direta): inversa é identidade.
+        detached.updateMatrixWorld(true);
+        collect(detached, true, new THREE.Matrix4());
+      }
+      const meshes: THREE.Mesh[] = [];
+      for (const entry of byKey.values()) {
+        if (entry.geos.length === 0) continue;
+        const merged = mergeGeometries(entry.geos);
+        // Oclusão de contato assada (v16): vértice perto da base
+        // da estrutura escurece — interior da cabana e pé de
+        // parede ganham profundidade sem luz nova nem custo por
+        // quadro. O sol não é assado: ele anda com dia/noite.
+        const mpos = merged.attributes.position as THREE.BufferAttribute;
+        const mcol = merged.attributes.color as THREE.BufferAttribute;
+        for (let i = 0; i < mpos.count; i++) {
+          const k = 0.62 + 0.38 * Math.min(1, Math.max(0, mpos.getY(i) / 1.1));
+          mcol.setXYZ(i, mcol.getX(i) * k, mcol.getY(i) * k, mcol.getZ(i) * k);
+        }
+        const baked = (entry.material as THREE.MeshStandardMaterial).clone();
+        if ('vertexColors' in baked) baked.vertexColors = true;
+        const mesh = new THREE.Mesh(merged, baked);
+        mesh.castShadow = entry.cast;
+        mesh.receiveShadow = entry.receive;
+        mesh.name = 'exploracao-lote';
+        mesh.userData.batchMesh = true;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        root.add(mesh);
+        meshes.push(mesh);
+      }
+      this.batchMeshes.set(root, meshes);
+      // Retira as pecinhas originais da cena (ficam como estado).
+      const detached = this.detachedPieces.get(root) ?? [];
+      for (const child of [...root.children]) {
+        if (child === exclude || child.userData.batchMesh) continue;
+        root.remove(child);
+        if (!detached.includes(child)) detached.push(child);
+      }
+      this.detachedPieces.set(root, detached);
+    }
+  }
+
   /** Atualiza visibilidade/escala conforme o estado (save/coletas). */
   refresh(): void {
     for (const [spot, mesh] of this.bookMeshes) {
@@ -1257,6 +1370,7 @@ export class Exploration {
       const spot = id === 'livro' ? this.bookSpot : (id.replace('pagina-', '') as BookSpot);
       item.position.copy(this.keepsakePos(spot));
     }
+    this.rebuildBatches();
   }
 
   /** Interagíveis para o sistema de mira/coletas. */

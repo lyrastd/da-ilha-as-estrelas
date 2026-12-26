@@ -728,7 +728,7 @@ export class Wildlife {
   private buriedTaken = new Set<number>();
   private buriedRevealed = new Set<number>();
   private buriedGroup = new THREE.Group();
-  private terrain: THREE.Mesh | null = null;
+  private terrain: THREE.Object3D | null = null;
   private elapsed = 0;
   /** Save antigo ganhou a população redistribuída ao carregar. */
   populationMigrated = false;
@@ -771,7 +771,7 @@ export class Wildlife {
 
   // --- Terreno / buracos ---------------------------------------------------
 
-  attachTerrain(mesh: THREE.Mesh): void {
+  attachTerrain(mesh: THREE.Object3D): void {
     this.terrain = mesh;
     this.deform();
   }
@@ -2919,9 +2919,16 @@ export class Wildlife {
       const detailVisible = distPlayer < 55;
       for (const [name, part] of Object.entries(animal.parts)) {
         if (name.startsWith('leg') || name.startsWith('claw') || name.startsWith('fin')
-          || name.startsWith('wingTip')) {
+          || name.startsWith('wingTip') || name.startsWith('eye')
+          || name.startsWith('ear') || name === 'tail') {
           part.visible = detailVisible;
         }
+      }
+      // Bicho terrestre longe demais (v16): além de 125 m é meia
+      // dúzia de pixels na névoa — o grupo inteiro sai do desenho
+      // (a simulação continua; ave voando fica, é silhueta no céu).
+      if (animal.state !== 'voar') {
+        animal.group.visible = distPlayer < 125;
       }
       // Rede de segurança do peixe: se algo o colocou raso demais
       // (save antigo, empurrão), volta para água funda perto.

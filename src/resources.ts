@@ -15,6 +15,7 @@ import {
   migrateLegacyWreck, wreckSpec,
   type CabinComponentId, type Interactable, type WreckComponentId, type WreckResource,
 } from './exploration';
+import { ChunkedInstances } from './culling';
 import { mergeGeometries } from './geometry';
 import {
   brushSlowFactorAt, groundAlignQuaternion, pushOutOfRocks, rockClass,
@@ -562,9 +563,9 @@ export class ResourceSystem {
   /** Colisores dos pontos de exploração (main soma aos da vegetação). */
   readonly colliders: CircleCollider[];
   private items: ResourceItem[] = [];
-  private meshes = new Map<ResourceType, THREE.InstancedMesh>();
+  private meshes = new Map<ResourceType, ChunkedInstances>();
   /** Instâncias das porções coletáveis (frutinhas / lâminas). */
-  private portionMeshes = new Map<ResourceType, THREE.InstancedMesh>();
+  private portionMeshes = new Map<ResourceType, ChunkedInstances>();
   private inventory: Inventory = emptyInventory();
   private aimed: ResourceItem | null = null;
   private aimedExtra: Interactable | null = null;
@@ -877,8 +878,13 @@ export class ResourceSystem {
   }
 
   /** Liga a malha do terreno (buracos deformam a malha). */
-  attachTerrain(mesh: THREE.Mesh): void {
+  attachTerrain(mesh: THREE.Object3D): void {
     this.wildlife.attachTerrain(mesh);
+  }
+
+  /** Jogador em interior (portal de desenho, v16). */
+  insideInterior(x: number, z: number): boolean {
+    return this.exploration.insideInterior(x, z);
   }
 
   /** Chão com buracos: apoio do jogador lê a mesma depressão. */
@@ -1735,18 +1741,25 @@ export class ResourceSystem {
     }
   }
 
+  /** Alcance de desenho do recurso (m) — corte por blocos, v16. */
+  private drawDistance(type: ResourceType): number {
+    if (type === 'bambu') return 130;
+    if (type === 'fruta' || type === 'fruta_dourada') return 105;
+    return 92;
+  }
+
   private buildMeshes(): void {
     for (const type of TYPES) {
       const items = this.items.filter((i) => i.type === type);
       if (type === 'concha') {
         // Uma instância por concha: conjunto variado por ponto,
         // cada uma com tamanho e cor próprios.
-        const total = items.reduce((sum, i) => sum + (i.shells?.length ?? 1), 0);
-        const mesh = new THREE.InstancedMesh(
-          buildGeometry(type), buildMaterial(type), total,
+        const positions = items.flatMap((i) =>
+          Array.from({ length: i.shells?.length ?? 1 }, () => i));
+        const mesh = new ChunkedInstances(
+          buildGeometry(type), buildMaterial(type), positions,
+          { name: 'recurso-concha', receiveShadow: true, maxDistance: this.drawDistance(type) },
         );
-        mesh.receiveShadow = true;
-        mesh.name = 'recurso-concha';
         let cursor = 0;
         for (const item of items) {
           item.shellStart = cursor;
@@ -1757,19 +1770,19 @@ export class ResourceSystem {
             cursor++;
           }
         }
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         this.meshes.set(type, mesh);
-        this.group.add(mesh);
+        this.group.add(mesh.group);
         continue;
       }
-      const mesh = new THREE.InstancedMesh(buildGeometry(type), buildMaterial(type), items.length);
-      mesh.castShadow = type === 'fruta' || type === 'fruta_dourada' || type === 'bambu';
-      mesh.receiveShadow = true;
-      mesh.name = `recurso-${type}`;
+      const mesh = new ChunkedInstances(buildGeometry(type), buildMaterial(type), items, {
+        name: `recurso-${type}`,
+        castShadow: type === 'fruta' || type === 'fruta_dourada' || type === 'bambu',
+        receiveShadow: true,
+        maxDistance: this.drawDistance(type),
+      });
       items.forEach((item, i) => mesh.setColorAt(i, instanceColor(type, item.tint)));
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       this.meshes.set(type, mesh);
-      this.group.add(mesh);
+      this.group.add(mesh.group);
     }
     // Porções coletáveis de cada fonte (uma instância por porção;
     // a base permanente é a geometria principal do tipo).
@@ -1832,8 +1845,11 @@ export class ResourceSystem {
       if (!isSource(type)) continue;
       const sources = this.items.filter((i) => i.type === type);
       const n = PORTIONS[type]!;
-      const mesh = new THREE.InstancedMesh(portionGeo(type), portionMaterial(type), sources.length * n);
-      mesh.name = `porcoes-${type}`;
+      const mesh = new ChunkedInstances(
+        portionGeo(type), portionMaterial(type),
+        sources.flatMap((item) => Array.from({ length: n }, () => item)),
+        { name: `porcoes-${type}`, maxDistance: this.drawDistance(type) },
+      );
       if (type === 'fibra' || type === 'erva' || type === 'bambu' || type === 'flor') {
         sources.forEach((item) => {
           for (let b = 0; b < n; b++) {
@@ -1843,10 +1859,9 @@ export class ResourceSystem {
             mesh.setColorAt(item.index * n + b, color);
           }
         });
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
       this.portionMeshes.set(type, mesh);
-      this.group.add(mesh);
+      this.group.add(mesh.group);
     }
   }
 
@@ -1887,7 +1902,6 @@ export class ResourceSystem {
         dummy.updateMatrix();
         mesh.setMatrixAt(item.shellStart! + i, dummy.matrix);
       });
-      mesh.instanceMatrix.needsUpdate = true;
       return;
     }
     const visible = isSource(item.type) || item.available;
@@ -1913,7 +1927,6 @@ export class ResourceSystem {
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
     mesh.setMatrixAt(item.index, dummy.matrix);
-    mesh.instanceMatrix.needsUpdate = true;
 
     const portionMesh = this.portionMeshes.get(item.type);
     if (!portionMesh || !item.portionPresent) return;
@@ -1947,7 +1960,6 @@ export class ResourceSystem {
       dummy.updateMatrix();
       portionMesh.setMatrixAt(item.index * n + b, dummy.matrix);
     }
-    portionMesh.instanceMatrix.needsUpdate = true;
   }
 
   /** Recalcula `available` de uma fonte a partir das porções. */
@@ -2689,7 +2701,7 @@ export class ResourceSystem {
     } else {
       text = 'Cace, cave e continue explorando a ilha';
     }
-    this.objectiveEl.textContent = text;
+    if (this.objectiveEl.textContent !== text) this.objectiveEl.textContent = text;
   }
 
   private showPopup(type: ResourceType): void {
@@ -3527,7 +3539,7 @@ export class ResourceSystem {
       const rockCls = this.aimedRock !== null
         ? rockClass(this.vegetation.rockSpots[this.aimedRock].scale)
         : null;
-      this.collectBtn.textContent = this.placement
+      const btnText = this.placement
         ? 'ARMAR'
         : this.aimedLayer4
         ? 'PEGAR'
@@ -3553,10 +3565,14 @@ export class ResourceSystem {
           : this.waterAction
             ? (this.waterAction === 'encher' ? 'ENCHER' : 'BEBER')
             : 'COLETAR';
+      if (this.collectBtn.textContent !== btnText) {
+        this.collectBtn.textContent = btnText;
+      }
     }
     this.useBtn?.classList.toggle('visible', this.equipped() !== null || (this.shellEquipped && this.waterAction !== null));
     if (this.useBtn) {
-      this.useBtn.textContent = this.canRoastHold() || this.roastHold ? 'ASSAR' : 'USAR';
+      const useText = this.canRoastHold() || this.roastHold ? 'ASSAR' : 'USAR';
+      if (this.useBtn.textContent !== useText) this.useBtn.textContent = useText;
     }
   }
 
@@ -4734,6 +4750,8 @@ export class ResourceSystem {
         this.clockEl.textContent = text;
       }
     }
+    for (const set of this.meshes.values()) set.updateVisibility(camera.position);
+    for (const set of this.portionMeshes.values()) set.updateVisibility(camera.position);
     camera.getWorldDirection(tmpDir);
     this.currentPlayerPos = playerPos;
     this.lastPlayerPos.copy(playerPos);

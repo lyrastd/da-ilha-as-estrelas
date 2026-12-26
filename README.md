@@ -233,6 +233,38 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v16, o desenho só desenha o que alguém vê — medido na
+bancada v40 antes/depois, ficando só o que ganhou de verdade.
+Antes: cada tipo de vegetação/recurso era um InstancedMesh da
+ilha inteira e o terreno uma malha só, então o corte pelo
+enquadramento nunca descartava nada (~483 mil triângulos e 360
+chamadas no spawn, ~475 mil até dentro da cabana). Agora as
+instâncias vivem em blocos espaciais de 58 m (`src/culling.ts`,
+índice global intacto) com distância máxima por tipo (raiz
+enterrada 48 m e sem sombra — eram ~89 mil triângulos de raiz
+sob o solo; grama 78 m, mato 68 m, flor 85 m, recurso pequeno
+92 m; árvore/pedra/bambu são marco e não somem), o terreno é
+4×4 pedaços da mesma malha, grama/mato encolhem na GPU entre
+52–72 m, as ~155 pecinhas de naufrágio/cabana/caverna viram
+lote estático mesclado por material (173 → ~30 chamadas),
+detalhe de bicho some além de 55 m e bicho terrestre além de
+125 m. Portal suave: dentro da cabana/caverna a faixa da grama
+aperta gradual para 22–38 m, sem piscada na porta. Baking do
+que é fixo: oclusão de contato assada na cor do vértice (base
+de tronco/pedra, pé de parede e interior das estruturas), sem
+assar o sol, que anda com dia/noite. Dirty flags: mapa de
+sombra só redesenha quando suja (âncora de 18 m, sol andou,
+1 s), matrizes de objetos parados congeladas, visibilidade em
+cache entre quadros próximos e HUD só reescreve quando muda.
+Resultado no spawn: 483 → 377 mil triângulos e 360 → 393
+chamadas; com a sombra em cache, 280 chamadas e 326 mil
+triângulos nos quadros sem redesenhar sombra. Olhando para o
+mar: 310 → 125 mil triângulos. Occlusion culling clássico e
+PVS rígido foram descartados medindo: nesta ilha aberta, o que
+sobra atrás de morro/parede já sai por bloco/distância, e a
+consulta custaria mais que o desenho economizado. Closes em
+`preview-mao/v40-*.png` / `v40.ts`.
+
 Na v15, terra é conservada e o jogo ganhou relógio. Cavar uma
 fatia mede o volume realmente removido e deposita o mesmo
 volume num MONTE ao lado do buraco (mesma curva de queda, sinal

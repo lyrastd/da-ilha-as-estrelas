@@ -4,6 +4,7 @@ import {
   brushDensity, clearingFactor, coastMetrics, coastRadiusAtAngle,
   coastSandinessAtAngle, treeDensity, type Clearing,
 } from './density';
+import { ChunkedInstances } from './culling';
 import { mergeGeometries } from './geometry';
 import { clamp, fbm, lerp, makeRng, smoothstep } from './noise';
 import {
@@ -211,7 +212,13 @@ function terrainColor(
   return c;
 }
 
-export function buildTerrain(): THREE.Mesh {
+/**
+ * Terreno em 4×4 pedaços (v16): a mesma malha facetada de sempre,
+ * só partida por região para o corte pelo enquadramento descartar
+ * o que está atrás da câmera — eram 72 mil triângulos desenhados
+ * olhando para qualquer lado. Altura, cor e deformação idênticas.
+ */
+export function buildTerrain(): THREE.Group {
   const { terrainSize, terrainSegments } = CONFIG.island;
   const geo = new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegments, terrainSegments);
   geo.rotateX(-Math.PI / 2);
@@ -243,10 +250,50 @@ export function buildTerrain(): THREE.Mesh {
   flat.computeVertexNormals();
 
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 });
-  const mesh = new THREE.Mesh(flat, mat);
-  mesh.receiveShadow = true;
-  mesh.name = 'terreno';
-  return mesh;
+  const group = new THREE.Group();
+  group.name = 'terreno';
+  const TILES = 4;
+  const tileSize = terrainSize / TILES;
+  const normals = flat.attributes.normal as THREE.BufferAttribute;
+  for (let tx = 0; tx < TILES; tx++) {
+    for (let tz = 0; tz < TILES; tz++) {
+      const minX = -terrainSize / 2 + tx * tileSize;
+      const minZ = -terrainSize / 2 + tz * tileSize;
+      const posArr: number[] = [];
+      const colArr: number[] = [];
+      const norArr: number[] = [];
+      for (let f = 0; f < fpos.count; f += 3) {
+        const cx = (fpos.getX(f) + fpos.getX(f + 1) + fpos.getX(f + 2)) / 3;
+        const cz = (fpos.getZ(f) + fpos.getZ(f + 1) + fpos.getZ(f + 2)) / 3;
+        if (cx < minX || cx >= minX + tileSize
+          || cz < minZ || cz >= minZ + tileSize) continue;
+        for (let v = 0; v < 3; v++) {
+          posArr.push(fpos.getX(f + v), fpos.getY(f + v), fpos.getZ(f + v));
+          colArr.push(colors[(f + v) * 3], colors[(f + v) * 3 + 1], colors[(f + v) * 3 + 2]);
+          norArr.push(normals.getX(f + v), normals.getY(f + v), normals.getZ(f + v));
+        }
+      }
+      if (posArr.length === 0) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(norArr, 3));
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      mesh.name = 'terreno';
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      // Limites do pedaço: deformar só toca quem cruza a região.
+      mesh.userData.tileBounds = {
+        minX: minX - 2, maxX: minX + tileSize + 2,
+        minZ: minZ - 2, maxZ: minZ + tileSize + 2,
+      };
+      group.add(mesh);
+    }
+  }
+  flat.dispose();
+  return group;
 }
 
 /**
@@ -278,7 +325,7 @@ interface DeformVertex {
 }
 
 export function deformTerrain(
-  mesh: THREE.Mesh,
+  terrain: THREE.Object3D,
   // Deslocamento assinado do campo de alturas (v15): negativo =
   // buraco escavado, positivo = monte depositado (terra conservada).
   offsetAt: (x: number, z: number) => number,
@@ -287,6 +334,22 @@ export function deformTerrain(
     x: number, z: number, depth: number, mound: number,
   ) => { color: THREE.Color; amount: number } | null,
 ): void {
+  // Pedaços do terreno (v16): deforma só quem cruza a região do
+  // golpe; sem região (carregar save), deforma todos uma vez.
+  if (!(terrain as THREE.Mesh).isMesh) {
+    for (const child of terrain.children) {
+      const bounds = child.userData.tileBounds as
+        { minX: number; maxX: number; minZ: number; maxZ: number } | undefined;
+      if (region && bounds
+        && (region.x + region.radius < bounds.minX
+          || region.x - region.radius > bounds.maxX
+          || region.z + region.radius < bounds.minZ
+          || region.z - region.radius > bounds.maxZ)) continue;
+      deformTerrain(child, offsetAt, region, exposedColorAt);
+    }
+    return;
+  }
+  const mesh = terrain as THREE.Mesh;
   const geo = mesh.geometry as THREE.BufferGeometry;
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = geo.attributes.color as THREE.BufferAttribute;
@@ -619,6 +682,10 @@ export interface Vegetation {
    * 0 = esgotada/escondida). O colisor acompanha o encolhimento.
    */
   setRockFraction: (index: number, fraction: number) => void;
+  /** Corte de desenho por blocos (v16): liga/desliga pela distância. */
+  updateCulling: (camPos: THREE.Vector3) => void;
+  /** Portal (v16): faixa de encolhimento da grama/mato por distância. */
+  setGrassRange: (near: number, far: number) => void;
   /** Grama maleável: dobra perto do jogador (uniform do shader). */
   updateGrass: (playerPos: THREE.Vector3, time: number) => void;
   /**
@@ -707,7 +774,7 @@ const dummy = new THREE.Object3D();
 const tmpColor = new THREE.Color();
 
 function fillInstances(
-  mesh: THREE.InstancedMesh,
+  mesh: ChunkedInstances,
   placements: Placement[],
   compose: (p: Placement) => void,
   colorOf?: (p: Placement) => THREE.Color,
@@ -718,9 +785,7 @@ function fillInstances(
     mesh.setMatrixAt(i, dummy.matrix);
     if (colorOf) mesh.setColorAt(i, colorOf(p));
   });
-  mesh.count = placements.length;
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  // setMatrixAt/setColorAt já marcam o bloco tocado para subir.
 }
 
 /** Variantes de tufo: lâminas, altura, largura e inclinação. */
@@ -752,6 +817,20 @@ export function grassColor(height: number, tint: number): THREE.Color {
 export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation {
   const group = new THREE.Group();
   group.name = 'vegetacao';
+  // Conjuntos instanciados em blocos espaciais (v16): cada tipo
+  // entra aqui para o corte por distância/enquadramento.
+  const chunkedSets: ChunkedInstances[] = [];
+  const chunked = (
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    positions: ReadonlyArray<{ x: number; z: number }>,
+    options: ConstructorParameters<typeof ChunkedInstances>[3],
+  ): ChunkedInstances => {
+    const set = new ChunkedInstances(geo, mat, positions, options);
+    chunkedSets.push(set);
+    group.add(set.group);
+    return set;
+  };
   const colliders: CircleCollider[] = [];
   const rng = makeRng(CONFIG.seed ^ 0x9e37);
   const { trees, rocks, grassTufts } = CONFIG.island;
@@ -781,15 +860,30 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
   // Troncos com cor por instância: madeiras diferentes (marrom,
   // avermelhada, clara, escura) sem instância nova.
-  const trunkInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkInstMat, treeSpots.length);
+  // Oclusão de contato assada (v16): base do tronco escurece na
+  // cor do vértice — custo zero por quadro, sem assar o sol (que
+  // anda com o dia/noite). Multiplica a cor da instância.
+  {
+    const pos = trunkGeo.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const k = 0.55 + 0.45 * Math.min(1, Math.max(0, pos.getY(i) / 0.9));
+      cols[i * 3] = k; cols[i * 3 + 1] = k; cols[i * 3 + 2] = k;
+    }
+    trunkGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  }
+  const trunkInstMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
+  });
+  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true });
   const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
   canopyGeo.scale(1, 1.05, 1);
   canopyGeo.translate(0, 2.75, 0);
-  const canopies = new THREE.InstancedMesh(
+  const canopies = chunked(
     canopyGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
-    treeSpots.length,
+    treeSpots,
+    { name: 'copas', castShadow: true },
   );
   const composeTree = (p: Placement) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
@@ -811,16 +905,17 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     if (p.tint < 0.92) return tmpColor.setHSL(0.16, 0.55, 0.36).clone();
     return tmpColor.setHSL(0.05, 0.6, 0.36).clone();
   });
-  trunks.castShadow = true;
-  canopies.castShadow = true;
-  group.add(trunks, canopies);
 
   // Galhos: 3 por árvore, saindo do tronco (~1,7) inclinados para dentro
   // da copa — a ligação visual tronco→copa fica explícita de qualquer ângulo.
   const BRANCHES_PER_TREE = 3;
   const branchGeo = new THREE.CylinderGeometry(0.045, 0.09, 1.35, 5);
   branchGeo.translate(0, 0.675, 0);
-  const branches = new THREE.InstancedMesh(branchGeo, trunkMat, treeSpots.length * BRANCHES_PER_TREE);
+  const branches = chunked(
+    branchGeo, trunkMat,
+    treeSpots.flatMap((p) => Array.from({ length: BRANCHES_PER_TREE }, () => p)),
+    { name: 'galhos-arvore', castShadow: true },
+  );
   const branchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   treeSpots.forEach((p, i) => {
     for (let b = 0; b < BRANCHES_PER_TREE; b++) {
@@ -833,16 +928,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       branches.setMatrixAt(i * BRANCHES_PER_TREE + b, dummy.matrix);
     }
   });
-  branches.instanceMatrix.needsUpdate = true;
-  branches.castShadow = true;
-  group.add(branches);
   dummy.quaternion.identity();
 
   // Toco que fica quando a árvore é derrubada (Camada 3), escondido
   // até lá. Fonte permanece no ciclo: toco -> árvore de novo.
   const stumpGeo = new THREE.CylinderGeometry(0.3, 0.38, 0.55, 7);
   stumpGeo.translate(0, 0.27, 0);
-  const stumps = new THREE.InstancedMesh(stumpGeo, trunkMat, treeSpots.length);
+  const stumps = chunked(stumpGeo, trunkMat, treeSpots, { name: 'tocos', castShadow: true, maxDistance: 110 });
   treeSpots.forEach((p, i) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
     dummy.rotation.set(0, p.rotation, 0);
@@ -850,9 +942,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     dummy.updateMatrix();
     stumps.setMatrixAt(i, dummy.matrix);
   });
-  stumps.instanceMatrix.needsUpdate = true;
-  stumps.castShadow = true;
-  group.add(stumps);
   dummy.quaternion.identity();
 
   // Raiz em CONE (v13): coroa que abre conforme desce — raio
@@ -866,22 +955,17 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const rootMat = new THREE.MeshStandardMaterial({
     color: 0x5d4126, flatShading: true, roughness: 1,
   });
-  const rootCrowns = new THREE.InstancedMesh(
-    rootCrownGeo, rootMat, treeSpots.length,
-  );
-  rootCrowns.name = 'coroas-de-raiz';
-  rootCrowns.castShadow = true;
-  rootCrowns.receiveShadow = true;
-  group.add(rootCrowns);
+  const rootCrowns = chunked(rootCrownGeo, rootMat, treeSpots, {
+    name: 'coroas-de-raiz', receiveShadow: true, maxDistance: 48,
+  });
   const ROOTS_PER_TREE = 5;
   const rootSpokeGeo = new THREE.CylinderGeometry(0.035, 0.095, 1.28, 5);
   rootSpokeGeo.translate(0, 0.64, 0);
-  const rootSpokes = new THREE.InstancedMesh(
-    rootSpokeGeo, rootMat, treeSpots.length * ROOTS_PER_TREE,
+  const rootSpokes = chunked(
+    rootSpokeGeo, rootMat,
+    treeSpots.flatMap((p) => Array.from({ length: ROOTS_PER_TREE }, () => p)),
+    { name: 'raizes-radiais', maxDistance: 48 },
   );
-  rootSpokes.name = 'raizes-radiais';
-  rootSpokes.castShadow = true;
-  group.add(rootSpokes);
   const writeRoots = (index: number, felled: boolean, shake = 0): void => {
     const p = treeSpots[index];
     if (!p) return;
@@ -911,8 +995,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       rootSpokes.setMatrixAt(index * ROOTS_PER_TREE + r, dummy.matrix);
     }
     dummy.quaternion.identity();
-    rootCrowns.instanceMatrix.needsUpdate = true;
-    rootSpokes.instanceMatrix.needsUpdate = true;
   };
   treeSpots.forEach((_, i) => writeRoots(i, false));
 
@@ -942,10 +1024,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       branches.setMatrixAt(index * BRANCHES_PER_TREE + b, dummy.matrix);
     }
     dummy.quaternion.identity();
-    trunks.instanceMatrix.needsUpdate = true;
-    canopies.instanceMatrix.needsUpdate = true;
-    branches.instanceMatrix.needsUpdate = true;
-    stumps.instanceMatrix.needsUpdate = true;
     writeRoots(index, felled, shake);
     const collider = colliders[index];
     if (collider) collider.radius = (felled ? 0.34 : 0.28) * p.scale;
@@ -1016,10 +1094,23 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     return collider;
   });
   const rockGeo = new THREE.DodecahedronGeometry(0.8, 0);
-  const rockMesh = new THREE.InstancedMesh(
+  // Contato assado na pedra: face de baixo escurece (v16).
+  {
+    const pos = rockGeo.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const k = 0.6 + 0.4 * Math.min(1, Math.max(0, (pos.getY(i) + 0.8) / 1.1));
+      cols[i * 3] = k; cols[i * 3 + 1] = k; cols[i * 3 + 2] = k;
+    }
+    rockGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  }
+  const rockMesh = chunked(
     rockGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
-    rockSpots.length,
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
+    }),
+    rockSpots,
+    { name: 'pedras', castShadow: true, receiveShadow: true },
   );
   fillInstances(
     rockMesh,
@@ -1032,9 +1123,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     },
     (p) => tmpColor.setHSL(0.09, 0.08 + p.tint * 0.06, 0.42 + p.tint * 0.16).clone(),
   );
-  rockMesh.castShadow = true;
-  rockMesh.receiveShadow = true;
-  group.add(rockMesh);
 
   // Encolhimento da pedra-fonte: rende aos poucos, perde pedaços e
   // só some ao esgotar; o colisor encolhe junto (fonte ≠ rendimento).
@@ -1053,7 +1141,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     dummy.scale.set(visual, visual * (0.65 + p.tint * 0.4), visual);
     dummy.updateMatrix();
     rockMesh.setMatrixAt(index, dummy.matrix);
-    rockMesh.instanceMatrix.needsUpdate = true;
     const collider = rockColliders[index];
     if (collider) {
       collider.x = p.x;
@@ -1122,15 +1209,20 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const grassUniforms = {
     uPlayerPos: { value: new THREE.Vector3(0, -100, 0) },
     uTime: { value: 0 },
+    uShrinkNear: { value: 52 },
+    uShrinkFar: { value: 72 },
   };
   const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 });
   grassMat.onBeforeCompile = (shader) => {
     shader.uniforms.uPlayerPos = grassUniforms.uPlayerPos;
     shader.uniforms.uTime = grassUniforms.uTime;
+    shader.uniforms.uShrinkNear = grassUniforms.uShrinkNear;
+    shader.uniforms.uShrinkFar = grassUniforms.uShrinkFar;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform vec3 uPlayerPos;\nuniform float uTime;',
+        '#include <common>\nuniform vec3 uPlayerPos;\nuniform float uTime;'
+        + '\nuniform float uShrinkNear;\nuniform float uShrinkFar;',
       )
       .replace(
         '#include <begin_vertex>',
@@ -1146,11 +1238,16 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
           transformed.y -= grassBend * 0.16;
           transformed.x += sin(uTime * 1.7 + grassWorld.x * 0.8 + grassWorld.z * 0.6)
             * 0.02 * clamp(position.y / 0.85, 0.0, 1.0);
+          // Corte por distância na GPU (v16): tufo longe encolhe
+          // até sumir na base entre 52 e 72 m — sem piscada, sem
+          // custo de CPU, e o bloco espacial nem desenha além disso.
+          float grassCamDist = distance(grassWorld.xz, cameraPosition.xz);
+          transformed *= 1.0 - smoothstep(uShrinkNear, uShrinkFar, grassCamDist);
         #endif`,
       );
   };
   const grassMeshes: Array<{
-    mesh: THREE.InstancedMesh;
+    mesh: ChunkedInstances;
     entries: Array<{ spot: Placement; instance: number }>;
   }> = [];
   GRASS_VARIANTS.forEach((_, variant) => {
@@ -1159,8 +1256,9 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       .filter(({ i }) => grassVariant(i) === variant)
       .map(({ spot }, instance) => ({ spot, instance }));
     const spots = entries.map((e) => e.spot);
-    const mesh = new THREE.InstancedMesh(grassGeos[variant], grassMat, spots.length);
-    mesh.name = `grama-${variant}`;
+    const mesh = chunked(grassGeos[variant], grassMat, spots, {
+      name: `grama-${variant}`, maxDistance: 78,
+    });
     grassMeshes.push({ mesh, entries });
     fillInstances(
       mesh,
@@ -1181,7 +1279,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       },
       (p) => grassColor(p.y, p.tint),
     );
-    group.add(mesh);
   });
 
   // Mato baixo rasteiro: camada esparsa (3.000, reduzida a pedido
@@ -1215,12 +1312,9 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     blade.applyMatrix4(m);
     coverGeos.push(blade);
   }
-  const coverMesh = new THREE.InstancedMesh(
-    mergeGeometries(coverGeos),
-    grassMat,
-    coverSpots.length,
-  );
-  coverMesh.name = 'mato-baixo';
+  const coverMesh = chunked(mergeGeometries(coverGeos), grassMat, coverSpots, {
+    name: 'mato-baixo', maxDistance: 68,
+  });
   fillInstances(
     coverMesh,
     coverSpots,
@@ -1231,7 +1325,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     },
     (p) => grassColor(p.y, p.tint).multiplyScalar(0.92),
   );
-  group.add(coverMesh);
 
   // Flores decorativas (não coletáveis): caule verde + cabeça
   // colorida, dois InstancedMesh. Cores variadas por instância —
@@ -1254,12 +1347,12 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   });
   const stemGeo = new THREE.CylinderGeometry(0.016, 0.024, 0.34, 4);
   stemGeo.translate(0, 0.17, 0);
-  const stems = new THREE.InstancedMesh(
+  const stems = chunked(
     stemGeo,
     new THREE.MeshStandardMaterial({ color: 0x4c7a38, flatShading: true, roughness: 1 }),
-    flowerSpots.length,
+    flowerSpots,
+    { name: 'flores-caules', maxDistance: 85 },
   );
-  stems.name = 'flores-caules';
   fillInstances(stems, flowerSpots, (p) => {
     dummy.position.set(p.x, p.y - 0.02, p.z);
     dummy.quaternion.copy(groundAlignQuaternion(p.x, p.z, 0.55, p.rotation))
@@ -1271,12 +1364,12 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const headGeo = new THREE.IcosahedronGeometry(0.085, 0);
   headGeo.scale(1, 0.72, 1);
   headGeo.translate(0, 0.37, 0);
-  const heads = new THREE.InstancedMesh(
+  const heads = chunked(
     headGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 0.8 }),
-    flowerSpots.length,
+    flowerSpots,
+    { name: 'flores-decorativas', maxDistance: 85 },
   );
-  heads.name = 'flores-decorativas';
   const FLOWER_HUES = [0.13, 0.92, 0.78, 0.05, 0.0];
   fillInstances(
     heads,
@@ -1297,7 +1390,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         : tmpColor.setHSL(hue, 0.72, 0.62).clone();
     },
   );
-  group.add(stems, heads);
 
   // --- Objetos pequenos sem apoio caem (v13) -------------------------
   // Grama, mato baixo, flor decorativa e pedra do cenário são
@@ -1339,7 +1431,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
           );
           dummy.updateMatrix();
           mesh.setMatrixAt(instance, dummy.matrix);
-          mesh.instanceMatrix.needsUpdate = true;
         },
       };
       looseEntries.push(entry);
@@ -1357,7 +1448,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         dummy.scale.setScalar(spot.scale);
         dummy.updateMatrix();
         coverMesh.setMatrixAt(instance, dummy.matrix);
-        coverMesh.instanceMatrix.needsUpdate = true;
       },
     };
     looseEntries.push(entry);
@@ -1379,8 +1469,6 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
         dummy.updateMatrix();
         stems.setMatrixAt(instance, dummy.matrix);
         heads.setMatrixAt(instance, dummy.matrix);
-        stems.instanceMatrix.needsUpdate = true;
-        heads.instanceMatrix.needsUpdate = true;
       },
     };
     looseEntries.push(entry);
@@ -1538,6 +1626,13 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     rockSpots,
     rockColliders,
     setRockFraction,
+    updateCulling: (camPos: THREE.Vector3): void => {
+      for (const set of chunkedSets) set.updateVisibility(camPos);
+    },
+    setGrassRange: (near: number, far: number): void => {
+      grassUniforms.uShrinkNear.value = near;
+      grassUniforms.uShrinkFar.value = far;
+    },
     updateGrass: (playerPos: THREE.Vector3, time: number): void => {
       grassUniforms.uPlayerPos.value.copy(playerPos);
       grassUniforms.uTime.value = time;

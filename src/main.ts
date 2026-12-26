@@ -26,6 +26,10 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, CONFIG.render.maxPixelR
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// Sombra só redesenha quando suja (v16): o mapa é ancorado no
+// mundo, então parado ele continua certo sem custo por quadro.
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
@@ -81,6 +85,10 @@ window.addEventListener('resize', () => {
 
 const clock = new THREE.Clock();
 let elapsed = 0;
+const shadowAnchor = new THREE.Vector3(Infinity, 0, Infinity);
+let shadowHour = -Infinity;
+let shadowAt = -Infinity;
+let grassRange = 0;
 
 // Névoa acima e abaixo d'água; a submersão do jogador mistura as duas.
 const fogAbove = { color: new THREE.Color(0xcfe0ea), near: CONFIG.render.fogNear, far: CONFIG.render.fogFar };
@@ -92,8 +100,26 @@ function animate(): void {
   elapsed += dt;
   player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
+  vegetation.updateCulling(camera.position);
+  // Portal suave (v16): dentro da cabana/caverna, grama e mato
+  // longe encolhem gradual (52–72 m fora, 22–38 m dentro) — o
+  // exterior distante sai do desenho sem piscada na porta.
+  const interior = resources.insideInterior(player.position.x, player.position.z);
+  grassRange += ((interior ? 1 : 0) - grassRange) * Math.min(1, dt * 2.2);
+  vegetation.setGrassRange(
+    52 + (22 - 52) * grassRange,
+    72 + (38 - 72) * grassRange,
+  );
   resources.update(dt, camera, player.position);
   sky.update(elapsed, player.position, resources.hour);
+  if (player.position.distanceTo(shadowAnchor) > 18
+    || Math.abs(resources.hour - shadowHour) > 0.03
+    || elapsed - shadowAt > 1) {
+    renderer.shadowMap.needsUpdate = true;
+    shadowAnchor.copy(player.position);
+    shadowHour = resources.hour;
+    shadowAt = elapsed;
+  }
   sky.setUnderwater(player.submersion);
   const fog = scene.fog as THREE.Fog;
   // Névoa acompanha a paleta da hora (dia claro, crepúsculo, noite).
