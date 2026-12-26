@@ -39,18 +39,18 @@ interface CoastControl {
 }
 
 const COAST_CONTROLS: CoastControl[] = [
-  { angle: -180, radius: 124, sandiness: 0.75 }, // enseada oeste
-  { angle: -150, radius: 164, sandiness: 0.25 }, // lóbulo noroeste
-  { angle: -120, radius: 172, sandiness: 0.45 },
-  { angle: -90, radius: 156, sandiness: 0.8 }, // praia do norte
-  { angle: -60, radius: 180, sandiness: 0.05 }, // ponta nordeste rochosa
-  { angle: -30, radius: 168, sandiness: 0.15 },
-  { angle: 0, radius: 144, sandiness: 0.55 }, // leste misto
-  { angle: 30, radius: 132, sandiness: 0.95 }, // baía sudeste
-  { angle: 60, radius: 152, sandiness: 1 },
-  { angle: 90, radius: 148, sandiness: 1 }, // praia larga do spawn
-  { angle: 120, radius: 164, sandiness: 0.35 },
-  { angle: 150, radius: 152, sandiness: 0.1 }, // sudoeste rochoso
+  { angle: -180, radius: 104, sandiness: 0.75 }, // enseada oeste
+  { angle: -150, radius: 138, sandiness: 0.25 }, // lóbulo noroeste
+  { angle: -120, radius: 145, sandiness: 0.45 },
+  { angle: -90, radius: 131, sandiness: 0.8 }, // praia do norte
+  { angle: -60, radius: 152, sandiness: 0.05 }, // ponta nordeste rochosa
+  { angle: -30, radius: 141, sandiness: 0.15 },
+  { angle: 0, radius: 121, sandiness: 0.55 }, // leste misto
+  { angle: 30, radius: 111, sandiness: 0.95 }, // baía sudeste
+  { angle: 60, radius: 128, sandiness: 1 },
+  { angle: 90, radius: 125, sandiness: 1 }, // praia larga do spawn
+  { angle: 120, radius: 138, sandiness: 0.35 },
+  { angle: 150, radius: 128, sandiness: 0.1 }, // sudoeste rochoso
 ];
 
 /** Interpola um campo dos controles da costa (Catmull-Rom periódico). */
@@ -194,13 +194,13 @@ export function clearOfTrees(
  * lerem como regiões, não como salpico uniforme.
  */
 export function forestPatch(x: number, z: number): number {
-  const n = fbm(x * 0.0116 + 13.7, z * 0.0116 - 4.2, CONFIG.seed ^ 0xde51, 3);
+  const n = fbm(x * 0.0138 + 13.7, z * 0.0138 - 4.2, CONFIG.seed ^ 0xde51, 3);
   return smoothstep(0.34, 0.68, n);
 }
 
 /** Mancha de mato: ruído próprio, deslocado do das árvores. */
 export function brushPatch(x: number, z: number): number {
-  const n = fbm(x * 0.0143 - 8.4, z * 0.0143 + 11.9, CONFIG.seed ^ 0xb705, 3);
+  const n = fbm(x * 0.017 - 8.4, z * 0.017 + 11.9, CONFIG.seed ^ 0xb705, 3);
   return smoothstep(0.3, 0.7, n);
 }
 
@@ -229,7 +229,7 @@ export function treeDensity(
   // Perto do pico a mata afina um pouco (alto e seco), sem zerar.
   const peakThin = 1 - 0.3 * smoothstep(13, 17, height);
   const density = shoreFactor(height, x, z) * interiorFactor(x, z)
-    * (0.05 + 0.95 * patch * patch) * peakThin;
+    * (0.03 + 0.97 * Math.pow(patch, 2.2)) * peakThin;
   return clamp(density, 0, 1) * clearingFactor(x, z, clearings);
 }
 
@@ -247,7 +247,7 @@ export function brushDensity(
   const patch = brushPatch(x, z);
   const underForest = 0.75 + 0.25 * forestPatch(x, z);
   const density = shoreFactor(height, x, z) * interiorFactor(x, z)
-    * (0.04 + 0.96 * patch) * underForest;
+    * (0.025 + 0.975 * Math.pow(patch, 1.6)) * underForest;
   return clamp(density, 0, 1) * clearingFactor(x, z, clearings);
 }
 
@@ -265,6 +265,6 @@ export function sourceDensity(
   // O piso vale só para a mancha: orla e clareira forçada continuam
   // valendo inteiras (fonte não nasce na praia nem dentro da cabana).
   const patch = brushPatch(x, z);
-  const density = shoreFactor(height, x, z) * interiorFactor(x, z) * (0.22 + 0.78 * patch);
+  const density = shoreFactor(height, x, z) * interiorFactor(x, z) * (0.16 + 0.84 * patch * patch);
   return clamp(density, 0, 1) * clearingFactor(x, z, clearings);
 }

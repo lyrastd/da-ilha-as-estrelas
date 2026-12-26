@@ -43,6 +43,7 @@ import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
 import { sounds } from './audio';
+import type { ClimateState } from './climate';
 import {
   LOG_SPECS, STACK_CAPACITY, YARD_RADIUS, cutLog, distanceToLogAxis,
   heldSpeedFactor, insideYard, logRestPose, normalizeLayer5,
@@ -131,10 +132,11 @@ const OLD_SAVE_KEY = 'da-ilha-as-estrelas-camada2-v1';
  * que o jogador colheu. Inventário, itens construídos, livro,
  * naufrágio, cabana e estruturas colocadas são preservados.
  * 5 = ilha triplicada (v25). 6 = ilha no dobro + streaming
- * (Camada 5 · v2): posições do layout 5 acompanham ×2/3 e as
- * de layout anterior ×2, mesmo lugar relativo.
+ * (Camada 5 · v2). 7 = ilha de 160 m e densidade menor
+ * (Camada 5 · v3): posições acompanham a razão dos raios,
+ * mesmo lugar relativo, sem perder alteração do jogador.
  */
-const WORLD_LAYOUT_VERSION = 6;
+const WORLD_LAYOUT_VERSION = 7;
 /** Distância mínima do jogador para um recurso reaparecer. */
 const RESPAWN_MIN_PLAYER_DIST = 25;
 
@@ -574,6 +576,11 @@ export class ResourceSystem {
   graphicsSettings: GraphicsSettings;
   /** Relógio do jogo: horas acumuladas (dia = 12 min reais). */
   gameHours = START_HOUR;
+  /** Clima vigente (main calcula; fogueira/ambiente reagem). */
+  private weatherRain = 0;
+  private weatherWind = 0;
+  private weatherStreamScale = 1;
+  private rainDousing = new Map<PlacedStructure, number>();
   private clockSaveT = 0;
   private clockEl: HTMLElement | null = null;
   private lastClockText = '';
@@ -994,16 +1001,30 @@ export class ResourceSystem {
    * distâncias que são deste sistema (fontes e bichos). O resto
    * (resolução, sombra, névoa, céu) quem aplica é o main.
    */
+  /** Clima do quadro: chuva na fogueira/ambiente, streaming curto. */
+  setWeather(climate: ClimateState): void {
+    this.weatherRain = climate.rain;
+    this.weatherWind = climate.wind;
+    if (Math.abs(climate.streamScale - this.weatherStreamScale) > 0.02) {
+      this.weatherStreamScale = climate.streamScale;
+      const scale = this.graphicsSettings.vegetationDistance
+        * this.weatherStreamScale;
+      for (const set of this.meshes.values()) set.setDistanceScale(scale);
+      for (const set of this.portionMeshes.values()) set.setDistanceScale(scale);
+      this.wildlife.setWeatherStreamScale(climate.streamScale);
+    }
+  }
+
   setGraphicsSettings(settings: GraphicsSettings, persist = true): void {
     this.graphicsSettings = normalizeGraphicsSettings(
       settings,
       Math.min(window.innerWidth, window.innerHeight) < 700,
     );
-    for (const set of this.meshes.values()) {
-      set.setDistanceScale(this.graphicsSettings.vegetationDistance);
-    }
+    const streamScale = this.graphicsSettings.vegetationDistance
+      * this.weatherStreamScale;
+    for (const set of this.meshes.values()) set.setDistanceScale(streamScale);
     for (const set of this.portionMeshes.values()) {
-      set.setDistanceScale(this.graphicsSettings.vegetationDistance);
+      set.setDistanceScale(streamScale);
     }
     sounds.setSettings(
       this.graphicsSettings.soundEnabled, this.graphicsSettings.soundVolume,
@@ -2146,16 +2167,17 @@ export class ResourceSystem {
       // esgotamento por índice/id não corresponde mais às posições
       // novas — descarta só isso, preservando o resto do save.
       const sameLayout = data.layoutVersion === WORLD_LAYOUT_VERSION;
-      // Ilha no dobro (Camada 5 · v2): save da triplicada
-      // (layout 5) acompanha ×2/3; save da ilha original
-      // (layout < 5) acompanha ×2. Construções, terra mexida,
+      // Ilha de 160 m (Camada 5 · v3): layout 6 acompanha
+      // ×16/19, triplicada ×32/57 e original ×32/19.
+      // Construções, terra mexida,
       // carcaças, troncos e pátio vão ao mesmo lugar relativo,
       // reassentados na altura nova; inventário, ferramentas,
       // livro, páginas e componentes preservados. Estado por
       // índice (fonte/árvore/pedra/soterrado) e objetos
       // deslocados resetam: índices são do layout novo.
       const positionScale = sameLayout ? 1
-        : data.layoutVersion === 5 ? 2 / 3 : 2;
+        : data.layoutVersion === 6 ? 16 / 19
+        : data.layoutVersion === 5 ? 32 / 57 : 32 / 19;
       if (data.inventory) {
         for (const id of ITEM_IDS) {
           const v = data.inventory[id];
@@ -3501,7 +3523,8 @@ export class ResourceSystem {
 
   private startFireGesture(kind: 'acender' | 'abafar', pl: PlacedStructure): void {
     if (this.fireGesture) return;
-    const duration = kind === 'acender' ? igniteSeconds(pl.fire!) : 1.6;
+    const duration = kind === 'acender'
+      ? igniteSeconds(pl.fire!) * (1 + this.weatherRain * 1.4) : 1.6;
     if (!Number.isFinite(duration)) return;
     this.fireGesture = { kind, fire: pl, t: 0, duration };
     const progress = document.getElementById('campfire-progress');
@@ -3517,7 +3540,12 @@ export class ResourceSystem {
     if (progress) progress.style.display = 'none';
     const pl = gesture.fire;
     if (!this.placed.includes(pl)) return;
-    if (gesture.kind === 'acender') {
+    if (gesture.kind === 'acender' && this.weatherRain > 0.78) {
+      sounds.rainOnFire(pl);
+      this.showTextPopup(
+        'Chuva forte demais para acender por fricção agora', pl.kind,
+      );
+    } else if (gesture.kind === 'acender') {
       sounds.ignite(pl);
       pl.fire = igniteCampfire(pl.fire!);
       this.showTextPopup('O fogo pegou!', pl.kind);
@@ -5951,8 +5979,34 @@ export class ResourceSystem {
       if (!isCampfireKind(pl.kind) || !pl.fire) continue;
       const visual = this.fireVisuals.get(pl);
       if (pl.fire.state === 'acesa') {
-        const intensity = fireIntensity(pl.kind, pl.fire);
-        const advanced = advanceCampfire(pl.fire, dt);
+        const rawIntensity = fireIntensity(pl.kind, pl.fire);
+        // Chuva esfria a chama e consome um fio mais rápido;
+        // fogo fraco sob chuva forte apaga preservando o resto.
+        const intensity = rawIntensity * (1 - this.weatherRain * 0.55);
+        const advanced = advanceCampfire(
+          pl.fire, dt * (1 + this.weatherRain * 0.3),
+        );
+        if (this.weatherRain > 0.68 && rawIntensity < 0.68
+          && advanced.fire.state === 'acesa') {
+          const exposure = (this.rainDousing.get(pl) ?? 0)
+            + dt * (this.weatherRain - 0.5)
+              * (pl.kind === 'fogueira_grande' ? 0.45 : 1);
+          this.rainDousing.set(pl, exposure);
+          if (exposure > 7) {
+            advanced.fire.state = 'apagada';
+            advanced.fire.lastBurnAt = undefined;
+            this.rainDousing.set(pl, 0);
+            sounds.rainOnFire(pl);
+            sounds.smother(pl);
+            campfireChanged = true;
+            this.showTextPopup(
+              'A chuva apagou a fogueira — o combustível ficou guardado',
+              pl.kind,
+            );
+          }
+        } else {
+          this.rainDousing.set(pl, 0);
+        }
         pl.fire = advanced.fire;
         if (pl.fire.state === 'acesa') pl.fire.lastBurnAt = Date.now();
         if (advanced.burnedOut) {
@@ -6022,7 +6076,8 @@ export class ResourceSystem {
       && this.aimedCampfire?.fire?.state === 'acesa') {
       roastingActive = true;
       const pl = this.aimedCampfire;
-      const intensity = fireIntensity(pl.kind as CampfireKind, pl.fire!);
+      const intensity = fireIntensity(pl.kind as CampfireKind, pl.fire!)
+        * (1 - this.weatherRain * 0.55);
       const result = advanceRoast(
         this.skewerMeat.roast, dt, heatRate(intensity),
       );
@@ -6268,7 +6323,8 @@ export class ResourceSystem {
       const wind = Math.min(1, Math.max(0,
         (Math.max(0, ground) - 3) / 14
         + (coast.inland < 12 ? 0.25 : 0)));
-      sounds.ambient(sea, forest, wind);
+      sounds.ambient(sea, forest,
+        Math.min(1, wind + this.weatherWind * 0.55));
       let nearestFire: PlacedStructure | null = null;
       let nearestDist = Infinity;
       let nearestIntensity = 0;
@@ -6448,7 +6504,8 @@ export class ResourceSystem {
       const gesturing = this.fireGesture?.fire === pl;
       const gestureFrac = gesturing
         ? Math.min(1, this.fireGesture!.t / this.fireGesture!.duration) : 0;
-      let intensity = fireIntensity(kind, pl.fire);
+      let intensity = fireIntensity(kind, pl.fire)
+        * (1 - this.weatherRain * 0.55);
       if (gesturing && this.fireGesture!.kind === 'acender') {
         intensity = Math.max(intensity, gestureFrac * 0.45);
       }
@@ -6488,7 +6545,7 @@ export class ResourceSystem {
       visual.light.position.z = Math.cos(t * 7.3) * 0.08 * scale;
       // Fumaça: sobe, abre e deriva com o vento; abafando/acendendo
       // fumega mais do que queimando limpo.
-      const smokeBoost = gesturing ? 1.8 : 1;
+      const smokeBoost = gesturing ? 1.8 : 1 + this.weatherRain * 1.3;
       const smokePos = visual.smoke.geometry.getAttribute('position') as THREE.BufferAttribute;
       visual.smokeData.forEach((particle, i) => {
         const life = (t * 0.14 * particle.speed * smokeBoost + particle.phase) % 1;

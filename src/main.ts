@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import { explorationSpots } from './exploration';
 import { iconSvg } from './icons';
-import { buildTerrain, buildVegetation } from './island';
+import {
+  buildTerrain, buildVegetation, setTerrainWetness, terrainHeight,
+} from './island';
 import { buildSky } from './sky';
 import { skyPalette } from './daynight';
 import { Player } from './player';
@@ -15,6 +17,9 @@ import {
 } from './graphics';
 import { GraphicsMenu } from './graphics-menu';
 import { sounds } from './audio';
+import { climateAt, humidityAt, type ClimateState } from './climate';
+import { coastMetrics, sourceDensity } from './density';
+import { WeatherVisual } from './weather';
 
 /**
  * Ponto de entrada: monta a ilha, o céu/oceano, os recursos coletáveis
@@ -90,6 +95,8 @@ const vegetation = buildVegetation([
 scene.add(vegetation.group);
 const sky = buildSky();
 scene.add(sky.group);
+const weatherVisual = new WeatherVisual();
+scene.add(weatherVisual.group);
 
 const resources = new ResourceSystem(vegetation, camera, graphics);
 graphics = resources.graphicsSettings;
@@ -117,6 +124,8 @@ const fogAbove = {
 const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
 
 let graphicsSaveTimer = 0;
+let climate: ClimateState = climateAt(9.5, { humidity: 0.7 });
+let climateHourOverride: number | null = null;
 function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
   sounds.setSettings(settings.soundEnabled, settings.soundVolume);
   const previous = graphics;
@@ -158,7 +167,9 @@ function applyGraphics(settings: GraphicsSettings, persist: boolean): void {
   sky.setCloudAmount(graphics.cloudAmount);
   sky.setStarBrightness(graphics.starBrightness);
   sky.setOceanShine(graphics.oceanShine);
-  vegetation.setDrawDistanceScale(graphics.vegetationDistance);
+  vegetation.setDrawDistanceScale(
+    graphics.vegetationDistance * climate.streamScale,
+  );
   vegetation.updateCulling(camera.position);
   // Fontes e bichos: distância guardada/aplicada pelo ResourceSystem.
   resources.setGraphicsSettings(graphics, false);
@@ -245,8 +256,34 @@ function animate(): void {
     (52 + (22 - 52) * grassRange) * graphics.vegetationDistance,
     (72 + (38 - 72) * grassRange) * graphics.vegetationDistance,
   );
+  {
+    const coast = coastMetrics(player.position.x, player.position.z);
+    const ground = terrainHeight(player.position.x, player.position.z);
+    const forest = sourceDensity(player.position.x, player.position.z, ground);
+    const nextClimate = climateAt(
+      climateHourOverride ?? resources.gameHours,
+      { humidity: humidityAt(coast.inland, ground, forest) },
+    );
+    if (Math.abs(nextClimate.streamScale - climate.streamScale) > 0.02) {
+      vegetation.setDrawDistanceScale(
+        graphics.vegetationDistance * nextClimate.streamScale,
+      );
+    }
+    climate = nextClimate;
+    resources.setWeather(climate);
+    sky.setWeather(climate);
+    sounds.weather(climate.rain, climate.wind, climate.thunder);
+    setTerrainWetness(terrain, climate.wetness);
+  }
   resources.update(dt, camera, player.position);
-  sky.update(elapsed, player.position, resources.hour);
+  weatherVisual.update(
+    dt, elapsed, climate, player.position,
+    (x, z) => resources.groundHeightAt(x, z),
+  );
+  sky.update(
+    elapsed, player.position,
+    climateHourOverride === null ? resources.hour : climateHourOverride % 24,
+  );
   if (player.position.distanceTo(shadowAnchor) > 18
     || Math.abs(resources.hour - shadowHour) > 0.03
     || elapsed - shadowAt > 1) {
@@ -258,8 +295,20 @@ function animate(): void {
   sky.setUnderwater(player.submersion);
   const fog = scene.fog as THREE.Fog;
   // Névoa acompanha a paleta da hora (dia claro, crepúsculo, noite).
-  const palette = skyPalette(resources.hour);
+  const palette = skyPalette(
+    climateHourOverride === null ? resources.hour : climateHourOverride % 24,
+  );
   fogAbove.color.setRGB(...palette.fog);
+  // Clima manda na causa da névoa; o menu continua teto do jogador.
+  fogAbove.near = graphics.fogNear * (climate.fogNear / 160);
+  fogAbove.far = graphics.fogFar * (climate.fogFar / 460);
+  if (climate.rain > 0.03) {
+    fogAbove.color.lerp(new THREE.Color(0x8fa3b0), climate.rain * 0.55);
+  } else if (climate.heat > 0.03) {
+    fogAbove.color.lerp(new THREE.Color(0xe8d9b8), climate.heat * 0.38);
+  } else if (climate.duskDust > 0.03) {
+    fogAbove.color.lerp(new THREE.Color(0xd9a06a), climate.duskDust * 0.34);
+  }
   fog.color.copy(fogAbove.color).lerp(fogBelow.color, player.submersion);
   fog.near = fogAbove.near + (fogBelow.near - fogAbove.near) * player.submersion;
   fog.far = fogAbove.far + (fogBelow.far - fogAbove.far) * player.submersion;
@@ -278,5 +327,16 @@ function animate(): void {
   fog: [graphics.fogNear, graphics.fogFar],
   spawn: CONFIG.player.spawn,
   radius: CONFIG.island.radius,
+  counts: {
+    trees: CONFIG.island.trees, rocks: CONFIG.island.rocks,
+    grass: CONFIG.island.grassTufts + CONFIG.island.groundCover,
+    flowers: CONFIG.island.decorativeFlowers,
+    sources: Object.values(CONFIG.resources.counts)
+      .reduce((sum, n) => sum + n, 0),
+  },
+  climate,
 });
+(window as unknown as {
+  __ilhaClima?: (totalHours: number | null) => void;
+}).__ilhaClima = (totalHours) => { climateHourOverride = totalHours; };
 animate();

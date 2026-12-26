@@ -33,6 +33,7 @@ export const SOUND_EVENTS = [
   // Ambiente (camadas reais, cruzam conforme o lugar)
   'ambiente-mar', 'ambiente-mata', 'ambiente-vento', 'ambiente-onda',
   'ambiente-folhas', 'ambiente-rajada', 'ambiente-bicho-distante',
+  'ambiente-chuva', 'trovao-distante', 'fogueira-chuva',
   'fogo-crepitar',
   // Bichos (só em mudança de estado, pela posição)
   'bicho-porco', 'bicho-cabra', 'bicho-gaivota', 'bicho-garca',

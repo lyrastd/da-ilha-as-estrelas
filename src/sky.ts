@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import { skyPalette, sunState } from './daynight';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
+import type { ClimateState } from './climate';
 
 /**
  * Céu, oceano, nuvens e luz — dia e noite pela hora do jogo
@@ -23,6 +24,8 @@ export interface SkyRig {
   setStarBrightness: (amount: number) => void;
   /** Brilho/espuma do oceano do menu (v18); 1 é o atual. */
   setOceanShine: (amount: number) => void;
+  /** Clima (v3): céu fecha, calor treme no horizonte, vento aperta. */
+  setWeather: (climate: ClimateState) => void;
 }
 
 const SKY_VERT = /* glsl */ `
@@ -43,8 +46,15 @@ const SKY_FRAG = /* glsl */ `
   uniform vec3 uZenith;
   uniform vec3 uSunColor;
   uniform float uSunGlow;
+  uniform float uHeat;
+  uniform float uTime;
   void main() {
     float h = clamp(vDir.y, -0.08, 1.0);
+    // Ondas de calor: o horizonte treme em faixas finas sobre
+    // areia/pedra quentes, sem virar neblina.
+    float shimmer = sin(vDir.x * 90.0 + uTime * 7.0)
+      * sin(vDir.z * 74.0 - uTime * 5.3);
+    h += shimmer * 0.006 * uHeat * (1.0 - smoothstep(0.0, 0.16, h));
     vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.22, h));
     col = mix(col, uZenith, smoothstep(0.18, 0.75, h));
     float sunAmount = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
@@ -109,7 +119,7 @@ export function buildSky(): SkyRig {
       uMid: { value: new THREE.Color(0.55, 0.75, 0.92) },
       uZenith: { value: new THREE.Color(0.24, 0.5, 0.85) },
       uSunColor: { value: new THREE.Color(1, 0.88, 0.66) },
-      uSunGlow: { value: 1 },
+      uSunGlow: { value: 1 }, uHeat: { value: 0 }, uTime: { value: 0 },
     },
     side: THREE.BackSide,
     depthWrite: false,
@@ -298,12 +308,15 @@ export function buildSky(): SkyRig {
   let shadowEnabled = true;
   let cloudAmount = 1;
   let starBrightness = 1;
+  let weather: ClimateState | null = null;
 
   let lastElapsed = 0;
   const update = (elapsed: number, focus: THREE.Vector3, hour: number) => {
     const dt = clamp(elapsed - lastElapsed, 0, 0.05);
     lastElapsed = elapsed;
     oceanMat.uniforms.uTime.value = elapsed;
+    skyMat.uniforms.uTime.value = elapsed;
+    skyMat.uniforms.uHeat.value = weather?.heat ?? 0;
 
     // Dia e noite pela hora do jogo: sol, paleta, névoa (main),
     // estrelas e luar acompanham o mesmo relógio.
@@ -315,16 +328,32 @@ export function buildSky(): SkyRig {
     skyMat.uniforms.uMid.value.setRGB(...palette.mid);
     skyMat.uniforms.uZenith.value.setRGB(...palette.zenith);
     skyMat.uniforms.uSunColor.value.setRGB(...palette.sunColor);
-    skyMat.uniforms.uSunGlow.value = sunNow.night ? 0.25 : 1;
+    if (weather && weather.cloudCover > 0) {
+      const grey = 1 - weather.cloudCover * 0.48;
+      for (const key of ['uHorizon', 'uMid', 'uZenith'] as const) {
+        const c = skyMat.uniforms[key].value as THREE.Color;
+        const lum = (c.r + c.g + c.b) / 3;
+        c.setRGB(
+          (c.r * 0.45 + lum * 0.55) * grey,
+          (c.g * 0.45 + lum * 0.55) * grey,
+          (c.b * 0.45 + lum * 0.55) * grey,
+        );
+      }
+    }
+    skyMat.uniforms.uSunGlow.value = (sunNow.night ? 0.25 : 1)
+      * (1 - (weather?.cloudCover ?? 0) * 0.88);
     oceanMat.uniforms.uDaylight.value = sunNow.daylight;
-    starMat.opacity = Math.min(1, palette.starOpacity * starBrightness);
-    hemi.intensity = palette.hemiIntensity;
+    starMat.opacity = Math.min(1, palette.starOpacity * starBrightness)
+      * (1 - (weather?.cloudCover ?? 0) * 0.92);
+    hemi.intensity = palette.hemiIntensity * (1 - (weather?.cloudCover ?? 0) * 0.34);
     hemi.color.setRGB(...palette.mid);
-    sun.intensity = sunNow.lightIntensity;
+    sun.intensity = sunNow.lightIntensity * (1 - (weather?.cloudCover ?? 0) * 0.58);
     sun.color.setRGB(...palette.sunColor);
     sun.castShadow = shadowEnabled && !sunNow.night;
-    cloudMat.color.setScalar(lerp(0.16, 1, sunNow.daylight));
-    cloudMat.opacity = lerp(0.55, 0.9, sunNow.daylight) * cloudAmount;
+    cloudMat.color.setScalar(lerp(0.16, 1, sunNow.daylight)
+      * (1 - (weather?.cloudCover ?? 0) * 0.42));
+    cloudMat.opacity = Math.min(1, lerp(0.55, 0.9, sunNow.daylight)
+      + (weather?.cloudCover ?? 0) * 0.18) * cloudAmount;
 
     // Sombra acompanha o jogador para manter resolução onde importa.
     sun.position.copy(focus).addScaledVector(sunDir, 150);
@@ -339,7 +368,8 @@ export function buildSky(): SkyRig {
     // oscila entre ~2,2 e ~4,2 m/s — deriva visível sem pressa.
     windAngle = 0.7 + Math.sin(elapsed * (Math.PI * 2) / 240) * 0.5;
     windDir.set(Math.cos(windAngle), Math.sin(windAngle));
-    const windSpeed = 3.2 + Math.sin(elapsed * (Math.PI * 2) / 170 + 1.3) * 1.0;
+    const windSpeed = 3.2 + Math.sin(elapsed * (Math.PI * 2) / 170 + 1.3) * 1.0
+      + (weather?.wind ?? 0) * 3.4;
 
     // Rajada global: variação lenta que cisalha as camadas e dispersa.
     const gust = Math.sin(elapsed * (Math.PI * 2) / 95) * 0.5 + Math.sin(elapsed * (Math.PI * 2) / 37 + 2.1) * 0.5;
@@ -406,7 +436,8 @@ export function buildSky(): SkyRig {
       const breathe = 0.88 + 0.14 * Math.sin(elapsed * (Math.PI * 2) / cloud.growthPeriod + cloud.phase);
       const form = smoothstep(-FIELD_RADIUS, -CONFIG.render.fogFar - 40, along);
       const dissipate = 1 - smoothstep(CONFIG.render.fogFar + 40, FIELD_RADIUS, along);
-      const s = cloud.baseScale * breathe * Math.max(0.05, Math.min(form, dissipate));
+      const s = cloud.baseScale * breathe * Math.max(0.05, Math.min(form, dissipate))
+        * (1 + (weather?.cloudCover ?? 0) * 0.38);
 
       // Coesão vira geometria: fundida = lóbulos juntos; dispersa = lóbulos
       // afastados, esticados ao longo do vento e separados em dois lados.
@@ -481,8 +512,13 @@ export function buildSky(): SkyRig {
     oceanMat.uniforms.uShine.value = clamp(amount, 0, 2);
   };
 
+  const setWeather = (climate: ClimateState) => {
+    weather = climate;
+  };
+
   return {
     group, sun, update, setUnderwater,
     setShadowSettings, setCloudAmount, setStarBrightness, setOceanShine,
+    setWeather,
   };
 }

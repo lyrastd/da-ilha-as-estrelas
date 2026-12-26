@@ -7,26 +7,25 @@ export const CONFIG = {
   seed: 20261223,
   island: {
     /**
-     * Ilha no dobro (Camada 5 · v2): dimensões lineares ×2 em
-     * relação à original (costa de 62–90 m para 124–180 m; área
-     * ~×4). A triplicada da v25 travava no aparelho do Thiago;
-     * o dobro + streaming por raio mantém ilha grande com folga.
-     * Contagens proporcionais à área da triplicada (×4/9), mesma
-     * densidade local legível.
+     * Camada 5 · v3: desempenho pela densidade primeiro e ilha um
+     * pouco menor (raio 190 → 160 m, costa ~104–152 m). As
+     * contagens caem mais que a área: mata continua mata nas
+     * manchas densas, mas clareira/orla respiram e o raio ao
+     * redor do jogador desenha bem menos instância.
      */
-    radius: 190,
+    radius: 160,
     /** Tamanho do plano de terreno gerado. */
-    terrainSize: 520,
-    /** Resolução da malha (segmentos por lado; passo ~2,03 m). */
+    terrainSize: 440,
+    /** Resolução da malha (segmentos por lado; passo ~1,72 m). */
     terrainSegments: 256,
-    trees: 688,
-    rocks: 373,
+    trees: 430,
+    rocks: 235,
     /** Tufos de grama instanciados, em streaming por raio. */
-    grassTufts: 3987,
+    grassTufts: 2100,
     /** Mato baixo rasteiro instanciado, em streaming por raio. */
-    groundCover: 4533,
+    groundCover: 2400,
     /** Flores decorativas não coletáveis (caule + cabeça, instanciadas). */
-    decorativeFlowers: 640,
+    decorativeFlowers: 340,
   },
   player: {
     eyeHeight: 1.7,
@@ -43,17 +42,17 @@ export const CONFIG = {
     /** Velocidade vertical ao subir/mergulhar. */
     diveSpeed: 2.4,
     /** Raio onde a corrente do mar aberto começa a empurrar de volta. */
-    seaCurrentRadius: 270,
+    seaCurrentRadius: 228,
     /** Limite absoluto no mar (a corrente impede chegar seco aqui). */
-    seaLimitRadius: 320,
+    seaLimitRadius: 270,
     /** Nasce na praia sul, olhando para o centro da ilha (-Z). */
-    spawn: { x: 8, z: 136 },
+    spawn: { x: 7, z: 115 },
   },
   resources: {
     /** Quantidade por tipo espalhada pela ilha. */
     counts: {
-      galho: 80, pedra: 76, fibra: 84, fruta: 67, concha: 71,
-      fruta_dourada: 31, erva: 49, bambu: 27, flor: 40, galho_seco: 58,
+      galho: 54, pedra: 52, fibra: 56, fruta: 45, concha: 48,
+      fruta_dourada: 21, erva: 33, bambu: 18, flor: 27, galho_seco: 39,
     },
     /** Alcance da coleta (m). Diminuído de 3,4 para 2,7 (mira precisa). */
     interactRadius: 2.7,

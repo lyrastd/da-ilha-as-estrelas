@@ -66,6 +66,7 @@ class SoundEngine {
   private nextAmbientEventAt = 0;
   private lastAmbientAt = 0;
   private lastAmbientKind: AmbientKind | '' = '';
+  private nextThunderAt = 0;
   /** Registro de disparos para a bancada conferir evento × órfão. */
   readonly log: Array<{ event: SoundEvent; at: number }> = [];
 
@@ -352,6 +353,19 @@ class SoundEngine {
       src.connect(filter).connect(layer.gain);
       src.start();
       layer.source = src;
+    } else if (name === 'chuva' && this.noiseBuffer) {
+      // Chuva gerada: ruído largo filtrado, sem loop de gravação.
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      src.playbackRate.value = 0.82;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1450;
+      filter.Q.value = 0.42;
+      src.connect(filter).connect(layer.gain);
+      src.start();
+      layer.source = src;
     } else if (name === 'chiado' && this.noiseBuffer) {
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -488,6 +502,42 @@ class SoundEngine {
         dur: dur || undefined, fade: dur ? 0.35 : undefined,
       });
     }
+  }
+
+  /** Chuva/vento do clima; trovão só em frente forte, irregular. */
+  weather(rain: number, wind: number, thunder: boolean): void {
+    if (!this.ctx) return;
+    this.setLayer('chuva', 'ambiente-chuva', Math.min(1, rain) * 0.34);
+    if (wind > 0.62) {
+      // Rajada do clima soma à camada de vento do lugar.
+      const layer = this.layers.get('vento');
+      if (layer) {
+        layer.gain.gain.setTargetAtTime(
+          Math.max(layer.target, (wind - 0.55) * 0.22),
+          this.ctx.currentTime, 0.8,
+        );
+      }
+    }
+    const now = this.ctx.currentTime;
+    if (!thunder || !this.ready() || now < this.nextThunderAt) return;
+    this.nextThunderAt = now + 14 + Math.random() * 26;
+    const pan = (Math.random() * 2 - 1) * 0.7;
+    this.noise('trovao-distante', {
+      dur: 2.8 + Math.random() * 2.2, freq: 120, sweepTo: 48,
+      type: 'lowpass', gain: 0.16 + rain * 0.14, pan,
+    });
+    this.noise('trovao-distante', {
+      dur: 1.4, freq: 260, sweepTo: 90, type: 'lowpass',
+      gain: 0.05, pan, delay: 0.35,
+    });
+  }
+
+  /** Chiado da chuva apagando/fumegando a fogueira. */
+  rainOnFire(pos?: SoundPos): void {
+    this.noise('fogueira-chuva', {
+      dur: 0.8, freq: 3400, sweepTo: 1900, type: 'highpass',
+      gain: 0.11, pos, range: 24,
+    });
   }
 
   /** Fogo aceso mais próximo: crepitar real pela distância. */

@@ -1093,11 +1093,16 @@ export class Wildlife {
   private animalDetailDistance = 55;
   /** Bicho terrestre desenhado até aqui (m); menu de opções, v18. */
   private animalDrawDistance = 125;
+  private weatherStreamScale = 1;
 
   /** Distâncias de desenho do bicho vindas do menu (v18). */
   setAnimalDrawDistances(detailDistance: number, drawDistance: number): void {
     this.animalDetailDistance = detailDistance;
     this.animalDrawDistance = drawDistance;
+  }
+  /** Chuva/calor encurtam a leitura: bicho dorme mais cedo. */
+  setWeatherStreamScale(scale: number): void {
+    this.weatherStreamScale = Math.min(1, Math.max(0.45, scale));
   }
   /** Tick por distância (v17): longe pensa em câmera lenta. */
   private simScheduler: SimScheduler | null = null;
@@ -2173,7 +2178,7 @@ export class Wildlife {
         return true;
       case 'lagarto':
         // Pedra quente e borda seca: costa rochosa ou interior.
-        return coast.inland > -3 && coast.inland < 120;
+        return coast.inland > -3 && coast.inland < 101;
       case 'cabra':
         return coast.inland > 9;
       case 'garca':
@@ -2218,7 +2223,7 @@ export class Wildlife {
     for (let i = 0; i < 90; i++) {
       const angle = rng() * Math.PI * 2;
       const radius = species === 'porco' || species === 'cabra' || species === 'borboleta'
-        ? rng() * 136 : species === 'lagarto' ? 48 + rng() * 144 : 84 + rng() * 128;
+        ? rng() * 115 : species === 'lagarto' ? 40 + rng() * 121 : 71 + rng() * 108;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       if (!this.habitatOk(species, x, z)) continue;
@@ -3436,19 +3441,19 @@ export class Wildlife {
         }
         continue;
       }
-      // Streaming do bicho (Camada 5 · v2): fora do raio ele
-      // dorme — sem simulação, sem desenho, posição guardada no
-      // registro; acorda a 165 m, já dentro da névoa leve e
-      // além da distância de desenho, sem nascimento visível.
-      // Histerese 165/175 evita acordar/dormir na fronteira.
+      // Streaming do bicho: fora do raio ele dorme — sem
+      // simulação, sem desenho, posição guardada no registro.
+      // O raio acompanha o clima (165/175 m limpo, menos na
+      // chuva), sempre além do que a condição deixa ler.
       // Preso no fosso e carcaça nunca dormem: são alteração do
       // jogador e voltam exatamente como ficaram.
       if (animal.state !== 'preso') {
-        if (animal.streamAwake === false && distPlayer > 165) {
+        if (animal.streamAwake === false
+          && distPlayer > 165 * this.weatherStreamScale) {
           animal.group.visible = false;
           continue;
         }
-        if (distPlayer > 175) {
+        if (distPlayer > 175 * this.weatherStreamScale) {
           animal.streamAwake = false;
           animal.group.visible = false;
           continue;
@@ -3457,7 +3462,7 @@ export class Wildlife {
       }
       // Longe demais de verdade: recicla para habitat fora da
       // vista (como nuvem), sem exilar a população.
-      if (distPlayer > 240 && animal.state !== 'preso') {
+      if (distPlayer > 205 && animal.state !== 'preso') {
         this.recycle(animal, playerPos, camDir);
         continue;
       }

@@ -279,6 +279,29 @@ spawn olhando a mata (relativa): 0,72 → 0,88 fps; depois,
 241.070 triângulos/953 chamadas no quadro medido. Close em
 `preview-mao/v54-depois.png`; bancada `preview-mao/v54.mjs`.
 
+Na Camada 5 · v3, desempenho pela densidade primeiro: ilha de
+190 → 160 m de raio (costa ~104–152 m) e contagens caindo mais
+que a área — árvores 688 → 430, pedras 373 → 235, grama+mato
+8.520 → 4.500, flores 640 → 340, fontes 583 → 393 e fauna
+62 → 48; manchas densas preservadas, clareira/orla mais limpas.
+Save migra por layout 7 (×16/19 do dobro, ×32/57 da triplicada,
+×32/19 da original), preservando construções, terra mexida,
+troncos e pátio no lugar relativo. Entra clima estrategicamente
+leve: névoa vira tempo por hora/lugar — ondas de calor distantes
+ao meio-dia limpo, poeira dourada no entardecer, névoa baixa
+noturna mais fechada perto do mar/mata que no alto seco — e
+chuva determinística pelas horas do jogo que fecha, aperta,
+alivia e passa, com gotas/respingos baratos só ao redor do
+jogador, cortina limitando a visão, céu fechando, vento, terra
+molhada escurecendo e secando, fogueira fraca apagando sob chuva
+forte (combustível guardado) e sons de chuva/trovão distante/
+vento amarrados ao evento real. O streaming acompanha a
+visibilidade: marcos de 500 m ficam sempre além do que a
+condição deixa ler; calor/chuva encurtam o raio e aliviam junto.
+Bancada SwiftShader no mesmo spawn: 241.070 → 217.720
+triângulos, 953 → 872 chamadas, 0,91 → 1,12 fps relativos.
+Closes em `preview-mao/v55-*.png`; bancada `preview-mao/v55.mjs`.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,
@@ -937,6 +960,11 @@ cisalhamento/rajadas.
 - `src/icons.ts` — ícones desenhados da interface (SVG inline por
   item/ferramenta/símbolo). Nenhum emoji na interface: emoji novo
   (galho/pedra) nem glifo tinha em aparelho antigo.
+- `src/climate.ts` — lógica pura do clima: ciclo de chuva pelas
+  horas do jogo, calor/entardecer/noite úmida, visibilidade e
+  escala do streaming.
+- `src/weather.ts` — chuva visual leve: gotas em linhas e
+  respingos só ao redor do jogador.
 - `src/logs.ts` — lógica pura da Camada 5: tamanhos/peso dos
   troncos, corte em pedaços, vagas da pilha, veredito do pátio,
   repouso no chão e normalização do save.

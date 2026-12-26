@@ -75,20 +75,20 @@ export function terrainHeight(x: number, z: number): number {
   // Colinas mais largas e baixas e ruído fino contido: a subida
   // varia de inclinação sem quebrar em degraus (pedido do Thiago
   // na v4 — a bancada quantizada de antes fazia platô e salto).
-  // Ilha no dobro (Camada 5 · v2): centros e larguras das colinas
-  // acompanham a escala ×2, altura como na triplicada — relevo de
+  // Ilha de 160 m (Camada 5 · v3): centros e larguras das colinas
+  // acompanham a escala da costa, altura como na triplicada — relevo de
   // ilha grande, não montanha esticada nem planície.
   let interior = 1.2 + 8.8 * Math.pow(Math.max(0, 1 - coast.normalizedRadius), 0.85);
-  interior += gaussianHill(x, z, -56, -48, 5.2, 63);
-  interior += gaussianHill(x, z, 56, -24, 3.6, 51);
-  interior += gaussianHill(x, z, -12, 40, 2.3, 57);
-  interior += gaussianHill(x, z, 68, -68, 3, 33);
-  interior += gaussianHill(x, z, -84, 56, 2.5, 39);
-  interior += gaussianHill(x, z, -100, -20, 2.8, 41);
-  interior += gaussianHill(x, z, 88, 44, 2.2, 44);
-  interior += gaussianHill(x, z, 12, -100, 2.6, 47);
-  interior += gaussianHill(x, z, -36, 88, 1.9, 43);
-  interior += (fbm(x * 0.0083 + 7.3, z * 0.0083 - 2.1, CONFIG.seed) - 0.5) * 4.6;
+  interior += gaussianHill(x, z, -47, -40, 5.2, 53);
+  interior += gaussianHill(x, z, 47, -20, 3.6, 43);
+  interior += gaussianHill(x, z, -10, 34, 2.3, 48);
+  interior += gaussianHill(x, z, 57, -57, 3, 28);
+  interior += gaussianHill(x, z, -71, 47, 2.5, 33);
+  interior += gaussianHill(x, z, -84, -17, 2.8, 35);
+  interior += gaussianHill(x, z, 74, 37, 2.2, 37);
+  interior += gaussianHill(x, z, 10, -84, 2.6, 40);
+  interior += gaussianHill(x, z, -30, 74, 1.9, 36);
+  interior += (fbm(x * 0.0099 + 7.3, z * 0.0099 - 2.1, CONFIG.seed) - 0.5) * 4.6;
   interior += (fbm(x * 0.03, z * 0.03, CONFIG.seed + 77, 3) - 0.5) * 0.35;
 
   const blend = smoothstep(10, 70, inland);
@@ -338,6 +338,19 @@ export function buildTerrain(): THREE.Group {
   }
   flat.dispose();
   return group;
+}
+
+/** Terra molhada escurece e ganha um fio de brilho; seca volta. */
+export function setTerrainWetness(terrain: THREE.Object3D, wetness: number): void {
+  const wet = clamp(wetness, 0, 1);
+  terrain.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh || mesh.name !== 'terreno') return;
+    const material = mesh.material as THREE.MeshStandardMaterial;
+    const shade = 1 - wet * 0.30;
+    material.color.setRGB(shade * 0.94, shade * 0.97, shade);
+    material.roughness = 1 - wet * 0.22;
+  });
 }
 
 /**
@@ -1399,7 +1412,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
   const trunkInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
   });
-  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 340 });
+  const trunks = chunked(trunkGeo, trunkInstMat, treeSpots, { name: 'troncos', castShadow: true, maxDistance: 500 });
   const canopyGeo = new THREE.IcosahedronGeometry(1.55, 0);
   canopyGeo.scale(1, 1.05, 1);
   canopyGeo.translate(0, 2.75, 0);
@@ -1407,7 +1420,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
     canopyGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 1 }),
     treeSpots,
-    { name: 'copas', castShadow: true, maxDistance: 340 },
+    { name: 'copas', castShadow: true, maxDistance: 500 },
   );
   const composeTree = (p: Placement) => {
     dummy.position.set(p.x, p.y - 0.15, p.z);
@@ -1634,7 +1647,7 @@ export function buildVegetation(clearings: readonly Clearing[] = []): Vegetation
       color: 0xffffff, flatShading: true, roughness: 1, vertexColors: true,
     }),
     rockSpots,
-    { name: 'pedras', castShadow: true, receiveShadow: true, maxDistance: 340 },
+    { name: 'pedras', castShadow: true, receiveShadow: true, maxDistance: 500 },
   );
   fillInstances(
     rockMesh,
