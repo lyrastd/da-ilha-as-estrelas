@@ -159,57 +159,71 @@ const PALETTE = {
   peak: new THREE.Color(0xa79c8c),
 };
 
+/** Variação contínua do solo: mesmo ponto, mesma cor, sem sorteio por face. */
+export function terrainVariationAt(x: number, z: number): number {
+  return clamp(fbm(x * 0.055 + 31.7, z * 0.055 - 18.4, CONFIG.seed ^ 0x51ab, 3), 0, 1);
+}
+
 function terrainColor(
   x: number, z: number, h: number, slope: number, variation: number,
 ): THREE.Color {
   const coast = coastMetrics(x, z);
   const c = new THREE.Color();
 
-  // Base por altura no relevo novo (topo ~13,5 m, não mais 22 m).
-  if (h < 1.2) {
-    c.copy(PALETTE.deepSand).lerp(PALETTE.sand, smoothstep(-2.5, 0.8, h));
-  } else if (h < 10) {
-    c.copy(PALETTE.grassLow).lerp(PALETTE.grassHigh, smoothstep(1.2, 6.5, h));
-    c.lerp(PALETTE.dryGrass, variation * 0.32);
-  } else {
-    c.copy(PALETTE.grassHigh).lerp(PALETTE.dryGrass, smoothstep(10, 12.5, h) * 0.55);
-    c.lerp(PALETTE.peak, smoothstep(12.5, 13.8, h) * 0.55);
-  }
+  // Base por altura com faixas sobrepostas (v22): grama, areia,
+  // terra seca e pico se misturam por smoothstep; nenhum limiar
+  // troca a textura de uma face para a vizinha.
+  const sandBase = PALETTE.deepSand.clone()
+    .lerp(PALETTE.sand, smoothstep(-2.5, 1.4, h));
+  const grassBase = PALETTE.grassLow.clone()
+    .lerp(PALETTE.grassHigh, smoothstep(1.2, 7.2, h))
+    .lerp(PALETTE.dryGrass, variation * 0.30);
+  c.copy(sandBase).lerp(grassBase, smoothstep(0.35, 2.35, h));
+  c.lerp(PALETTE.dryGrass, smoothstep(8.8, 12.8, h) * 0.42);
+  c.lerp(PALETTE.peak, smoothstep(11.8, 14.2, h) * 0.50);
 
   // Faixa de areia de verdade: só onde a costa é arenosa, pela
-  // largura do trecho (até ~16 m), com borda irregular pelo ruído
-  // da face. Praia larga continua areia mesmo já subindo.
-  const sandEdge = coast.sandWidth + (variation - 0.5) * 3;
-  const sandAmount = coast.sandiness > 0.18
-    ? (1 - smoothstep(sandEdge - 2.5, sandEdge + 2.5, coast.inland))
-      * smoothstep(-3.2, -0.4, h)
+  // largura do trecho (até ~16 m), com borda irregular contínua
+  // e mistura larga. Praia larga continua areia mesmo subindo.
+  const sandEdge = coast.sandWidth + (variation - 0.5) * 4.2;
+  const sandAmount = coast.sandiness > 0.05
+    ? (1 - smoothstep(sandEdge - 4.8, sandEdge + 4.8, coast.inland))
+      * smoothstep(-3.4, -0.2, h)
+      * smoothstep(0.05, 0.42, coast.sandiness)
     : 0;
   if (sandAmount > 0) {
     const sandColor = PALETTE.wetSand.clone()
-      .lerp(PALETTE.sand, smoothstep(0.05, 0.85, h));
+      .lerp(PALETTE.sand, smoothstep(0.05, 1.15, h));
     c.lerp(sandColor, clamp(sandAmount, 0, 1));
   }
 
   // Costa rochosa sem areia: pedra molhada na linha d'água e
-  // pedra seca subindo, até a mata tomar o interior.
+  // pedra seca subindo, até a mata tomar o interior — também
+  // em faixa larga, sem degrau grama→pedra.
   const rockyAmount = (1 - coast.sandiness)
-    * (1 - smoothstep(7, 15, coast.inland))
-    * smoothstep(-3.4, -0.5, h);
+    * (1 - smoothstep(5.5, 18, coast.inland))
+    * smoothstep(-3.6, -0.2, h);
   if (rockyAmount > 0) {
     const rockColor = PALETTE.wetRock.clone()
-      .lerp(PALETTE.rock, smoothstep(0.1, 2.2, h));
-    c.lerp(rockColor, clamp(rockyAmount, 0, 1) * 0.92);
+      .lerp(PALETTE.rock, smoothstep(0.1, 2.8, h));
+    c.lerp(rockColor, clamp(rockyAmount, 0, 1) * 0.90);
   }
 
-  // Rampas fortes viram pedra, independente da altura — no relevo
-  // suave isso é trecho pontual, não a ilha inteira. Transição
-  // larga para a cor não desenhar degrau onde o solo é contínuo.
-  c.lerp(PALETTE.rock, smoothstep(0.36, 0.85, slope) * 0.82);
-  // Variação sutil por face para o facetado respirar, sem
-  // transformar cada célula da malha num degrau de cor.
-  const shade = 0.965 + variation * 0.07;
+  // Rampas fortes viram pedra/terra exposta, independente da
+  // altura. Transição larga para a cor não desenhar degrau.
+  c.lerp(PALETTE.rock, smoothstep(0.27, 0.98, slope) * 0.80);
+  // Variação contínua e sutil: o facetado vem da normal da
+  // face, não de um sorteio de cor que quebra a transição.
+  const shade = 0.982 + variation * 0.036;
   c.multiplyScalar(shade);
   return c;
+}
+
+/** Cor contínua do terreno num ponto (malha e casca leem a mesma). */
+export function terrainColorAt(x: number, z: number): THREE.Color {
+  return terrainColor(
+    x, z, terrainHeight(x, z), terrainSlope(x, z), terrainVariationAt(x, z),
+  );
 }
 
 /**
@@ -224,29 +238,32 @@ export function buildTerrain(): THREE.Group {
   geo.rotateX(-Math.PI / 2);
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
+  const indexedColors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
-    pos.setY(i, terrainHeight(pos.getX(i), pos.getZ(i)));
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const y = terrainHeight(x, z);
+    pos.setY(i, y);
+    // Cor por VÉRTICE contínuo (v22): a GPU interpola grama→areia,
+    // grama→terra/pedra e reverdecimento entre vértices; a normal
+    // de face continua facetada. Antes cada triângulo tinha uma
+    // cor sorteada e a transição virava degrau quadrado.
+    const color = terrainColor(
+      x, z, y, terrainSlope(x, z), terrainVariationAt(x, z),
+    );
+    indexedColors[i * 3] = color.r;
+    indexedColors[i * 3 + 1] = color.g;
+    indexedColors[i * 3 + 2] = color.b;
   }
+  geo.setAttribute('color', new THREE.BufferAttribute(indexedColors, 3));
 
-  // Malha não-indexada: cada triângulo com cor e normal próprias (facetado).
+  // Malha não-indexada: cada triângulo com normal própria
+  // (facetado), mas as cópias do mesmo vértice carregam a mesma
+  // cor contínua — sem costura de cor entre faces.
   const flat = geo.toNonIndexed();
   geo.dispose();
   const fpos = flat.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(fpos.count * 3);
-  const rng = makeRng(CONFIG.seed ^ 0x51ab);
-
-  for (let f = 0; f < fpos.count; f += 3) {
-    const cx = (fpos.getX(f) + fpos.getX(f + 1) + fpos.getX(f + 2)) / 3;
-    const cz = (fpos.getZ(f) + fpos.getZ(f + 1) + fpos.getZ(f + 2)) / 3;
-    const cy = (fpos.getY(f) + fpos.getY(f + 1) + fpos.getY(f + 2)) / 3;
-    const color = terrainColor(cx, cz, cy, terrainSlope(cx, cz), rng());
-    for (let v = 0; v < 3; v++) {
-      colors[(f + v) * 3] = color.r;
-      colors[(f + v) * 3 + 1] = color.g;
-      colors[(f + v) * 3 + 2] = color.b;
-    }
-  }
-  flat.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const colors = (flat.attributes.color as THREE.BufferAttribute).array as Float32Array;
   flat.computeVertexNormals();
 
   // Sem flatShading no material (v18): fora da terra mexida, a
@@ -488,10 +505,18 @@ export function deformTerrain(
       const amount = rawAmount * rawAmount * (3 - 2 * rawAmount);
       tmp.lerp(exposed?.color ?? soil, amount);
     }
+    // A malha original só afunda DEPOIS que o alfa da casca já
+    // fechou (influência > 0,55). Antes ela afundava desde o
+    // início da influência e a faixa em que a casca ainda era
+    // cortada virava um fosso quadrado ao redor do buraco/monte.
+    // Dentro do buraco fundo o afundamento é maior: nenhuma
+    // face quadrada da parede/fundo fura a casca curva (v22).
+    const shellAlpha = earthShellInfluence(
+      offset, Math.hypot(offsetGradX, offsetGradZ),
+    );
+    const sinkDepth = 1.3 + 1.2 * smoothstep(0.25, 2, depth);
     const visualY = visualSink
-      ? y - 1.3 * earthShellInfluence(
-        offset, Math.hypot(offsetGradX, offsetGradZ),
-      )
+      ? y - sinkDepth * smoothstep(0.55, 0.9, shellAlpha)
       : y;
     for (const i of vertex.indices) {
       pos.setY(i, visualY);
@@ -594,17 +619,21 @@ export class EarthContinuityShell {
   private readonly material = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 1,
-    // Opaca acima do limiar: transparência deixava a malha
-    // afundada aparecer como fantasma na borda da casca.
-    alphaTest: 0.32,
-    depthWrite: true,
+    // Alfa desvanecendo na borda (v22): a casca cobre o buraco
+    // inteiro por dentro (parede, fundo e camadas) e some
+    // gradual no ombro, sem contorno quadrado de alphaTest.
+    // A malha original só afunda depois que o alfa já fechou,
+    // então não há fantasma nem fosso na transição.
+    transparent: true,
+    alphaTest: 0.02,
+    depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
   private static readonly TILE =
     (CONFIG.island.terrainSize / CONFIG.island.terrainSegments) * 5;
-  private static readonly DIV = 20;
+  private static readonly DIV = 32;
 
   constructor() {
     this.group.name = 'casca-continuidade-terra';
@@ -807,9 +836,11 @@ export class EarthContinuityShell {
         const offset = offsets[ei];
         const gradX = (offsets[ei + 1] - offsets[ei - 1]) / (2 * step);
         const gradZ = (offsets[ei + ext] - offsets[ei - ext]) / (2 * step);
-        const alpha = earthShellInfluence(
+        // Alfa fecha antes de a malha original afundar e
+        // desvanece no ombro: borda sem contorno quadrado.
+        const alpha = smoothstep(0.02, 0.55, earthShellInfluence(
           offset, Math.hypot(gradX, gradZ),
-        );
+        ));
         const i = iz * (div + 1) + ix;
         // 1,2 cm acima da curva: cobre a malha afundada sem o
         // objeto pousado no campo flutuar ou afundar visível.
@@ -869,9 +900,11 @@ export class EarthContinuityShell {
   private readonly scratchRgb = new Float32Array(3);
 
   /**
-   * Cor-base do terreno no bloco, grade grossa interpolada e
-   * guardada, escrita em floats no scratch — sem objeto de cor
-   * por vértice (v20). O cache do bloco nasce uma vez só.
+   * Cor-base contínua do terreno em cada vértice da casca,
+   * guardada uma vez por bloco. É a mesma função da malha do
+   * terreno (v22): nada de grade grossa, célula com floor nem
+   * variação sorteada desenhando quadrado na borda da casca ou
+   * na transição grama→areia/terra.
    */
   private baseColorInto(
     mesh: THREE.Mesh,
@@ -879,30 +912,19 @@ export class EarthContinuityShell {
     tz: number,
     ix: number,
     iz: number,
-    baseHeights: Float32Array,
+    _baseHeights: Float32Array,
     out: Float32Array,
   ): void {
     const tile = EarthContinuityShell.TILE;
     const div = EarthContinuityShell.DIV;
     const step = tile / div;
-    const ext = div + 3;
-    const coarse = div / 2 + 2; // amostras a cada 2 passos, com borda
     let cache = mesh.userData.shellBaseColors as Float32Array | undefined;
     if (!cache) {
-      cache = new Float32Array(coarse * coarse * 3);
-      for (let gz = 0; gz < coarse; gz++) {
-        for (let gx = 0; gx < coarse; gx++) {
-          const x = tx * tile + (gx * 2 - 1) * step;
-          const z = tz * tile + (gz * 2 - 1) * step;
-          const ei = Math.min(ext - 1, gz * 2) * ext
-            + Math.min(ext - 1, gx * 2);
-          const variation = 0.5 + 0.5 * Math.sin(
-            Math.floor(x * 2.3) * 12.9898 + Math.floor(z * 2.3) * 78.233,
-          );
-          const color = terrainColor(
-            x, z, baseHeights[ei], terrainSlope(x, z), variation,
-          );
-          const ci = (gz * coarse + gx) * 3;
+      cache = new Float32Array((div + 1) * (div + 1) * 3);
+      for (let gz = 0; gz <= div; gz++) {
+        for (let gx = 0; gx <= div; gx++) {
+          const color = terrainColorAt(tx * tile + gx * step, tz * tile + gz * step);
+          const ci = (gz * (div + 1) + gx) * 3;
           cache[ci] = color.r;
           cache[ci + 1] = color.g;
           cache[ci + 2] = color.b;
@@ -910,19 +932,10 @@ export class EarthContinuityShell {
       }
       mesh.userData.shellBaseColors = cache;
     }
-    const fx = (ix + 1) / 2;
-    const fz = (iz + 1) / 2;
-    const gx = Math.min(coarse - 2, Math.floor(fx));
-    const gz = Math.min(coarse - 2, Math.floor(fz));
-    const ax = fx - gx;
-    const az = fz - gz;
-    for (let channel = 0; channel < 3; channel++) {
-      const top = cache[(gz * coarse + gx) * 3 + channel] * (1 - ax)
-        + cache[(gz * coarse + gx + 1) * 3 + channel] * ax;
-      const bottom = cache[((gz + 1) * coarse + gx) * 3 + channel] * (1 - ax)
-        + cache[((gz + 1) * coarse + gx + 1) * 3 + channel] * ax;
-      out[channel] = top * (1 - az) + bottom * az;
-    }
+    const ci = (iz * (div + 1) + ix) * 3;
+    out[0] = cache[ci];
+    out[1] = cache[ci + 1];
+    out[2] = cache[ci + 2];
   }
 }
 

@@ -233,6 +233,27 @@ mediano de 5,17 ms (v13, reconstruindo paredes de todas as
 células) para 1,82 ms na v14 (consulta de depressão 2,0 → 1,4 µs).
 Closes em `preview-mao/v38-*.png` / `v38.ts`.
 
+Na v22, três correções relatadas pelo Thiago jogando: (1)
+transições da grama borradas — cor do terreno por vértice
+contínuo (variação por ruído do lugar, sem sorteio por face),
+faixas largas de mistura grama→areia/terra/pedra e a casca
+lendo a mesma cor contínua da malha, sem grade grossa nem
+célula com floor; (2) borda e interior do buraco na casca
+curva — a mesma superfície de continuidade do monte cobre o
+buraco inteiro por dentro (parede, fundo e camadas expostas),
+só visual, com física/interação nas faces ocultadas; alfa
+desvanecendo no ombro sem contorno quadrado, malha original
+afundando só depois que o alfa fecha (mais fundo dentro do
+buraco, para nenhuma face quadrada furar), casca mais fina
+(passo ~0,21 m), cache de cor da camada fino (0,25 m em vez
+de célula de 2 m) e faixa de camada com transição suave; (3) monte assentado ao lado —
+depósito com centro fora da pegada do buraco conforme o raio
+que o monte terá, candidato com depressão sob centro/pé
+perdendo para chão firme, monte fundido empurrado para fora
+ao crescer e monte antigo salvo sobre o buraco assentando ao
+lado ao carregar, volume conservado. Closes em
+`preview-mao/v48-*.png`.
+
 Na v21, correção do defeito relatado pelo Thiago na v19/v20:
 a cada degrau que a resolução dinâmica descia, a tela diminuía
 para a lateral inferior esquerda e a margem congelava com a

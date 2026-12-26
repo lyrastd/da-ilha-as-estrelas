@@ -963,8 +963,9 @@ export class Wildlife {
 
   private deform(region?: { x: number; z: number; radius: number }): void {
     if (this.terrain) {
-      // Cor por camada/material com cache por trecho de 2 m e
-      // faixa de profundidade/altura; a rebrota mistura o verde
+      // Cor por camada/material com cache fino (0,25 m) — o
+      // trecho de 2 m de antes desenhava a borda do buraco em
+      // quadrados de cor (v22). A rebrota mistura o verde
       // de volta conforme as horas de jogo desde o golpe/monte,
       // só onde o solo original tinha textura de grama.
       // Chave inteira empacotada (v20): nada de string por
@@ -975,10 +976,10 @@ export class Wildlife {
       const offsetAt = (x: number, z: number) =>
         this.earth.moundAt(x, z) - this.depressionAt(x, z);
       const exposedColorAt = (x: number, z: number, depth: number, mound: number) => {
-          const key = ((Math.round(x / 2) + 512) * 1024
-            + (Math.round(z / 2) + 512)) * 4096
-            + Math.min(63, Math.round(depth * 4)) * 64
-            + Math.min(63, Math.round(mound * 4));
+          const key = ((Math.round(x / 0.25) + 4096) * 8192
+            + (Math.round(z / 0.25) + 4096)) * 16384
+            + Math.min(127, Math.round(depth * 24)) * 128
+            + Math.min(127, Math.round(mound * 24));
           let entry = colorCache.get(key);
           if (!entry) {
             const moundInfo = mound > 0.015 ? this.earth.moundInfoAt(x, z) : null;
@@ -992,16 +993,18 @@ export class Wildlife {
               color.lerp(grassGreen, green * 0.85);
               entry = {
                 color,
-                amount: Math.min(0.97, mound * 2.4) * (1 - green * 0.55),
+                amount: 0.97 * smoothstep(0, 0.55, mound) * (1 - green * 0.55),
               };
             } else {
               const color = new THREE.Color(soilLayerAt(
                 CONFIG.seed, x, z, depth,
                 coastMetrics(x, z).sandiness, terrainSlope(x, z),
               ).color);
-              if (Math.floor(depth / HOLE_STEP) % 2 === 1) {
-                color.multiplyScalar(0.8);
-              }
+              // Faixa de camada com transição borrada (v22):
+              // nada de alternar 0,8/1,0 num limiar seco.
+              const bandPhase = depth / HOLE_STEP;
+              const bandT = 0.5 + 0.5 * Math.cos(bandPhase * Math.PI);
+              color.multiplyScalar(0.86 + bandT * 0.14);
               const digInfo = this.earth.digInfoAt(x, z);
               const green = digInfo?.grass
                 ? regrowthFactor(this.gameHours - digInfo.bornHours, false)
@@ -1009,7 +1012,7 @@ export class Wildlife {
               color.lerp(grassGreen, green * 0.7);
               entry = {
                 color,
-                amount: Math.min(0.97, depth * 2.2) * (1 - green * 0.5),
+                amount: 0.97 * smoothstep(0, 1.1, depth) * (1 - green * 0.5),
               };
             }
             colorCache.set(key, entry);
@@ -1507,7 +1510,7 @@ export class Wildlife {
     const placed = this.earth.deposit(
       Math.max(volume, 0.02), target.x, target.z, side.x, side.z,
       layer.material as EarthMaterial, this.gameHours, false,
-      terrainHeight, terrainSlope,
+      terrainHeight, terrainSlope, DIG_RADIUS,
     );
     this.markMoundGrass(placed.x, placed.z);
     this.deformAround(target.x, target.z, placed.x, placed.z);
@@ -3928,7 +3931,7 @@ export class Wildlife {
             volume, stroke.x, stroke.z,
             Math.cos(angle), Math.sin(angle),
             'terra', this.gameHours - 30, false,
-            terrainHeight, terrainSlope,
+            terrainHeight, terrainSlope, stroke.r,
           );
           this.markMoundGrass(placed.x, placed.z);
         }
@@ -3997,6 +4000,8 @@ export class Wildlife {
         this.animateAnimal(animal, 0, 0);
       }
     }
+    // Monte antigo salvo sobre o buraco assenta ao lado (v22).
+    this.earth.settleMoundsAwayFromDigs();
     this.deform();
     this.rebuildBuriedMarkers();
   }
@@ -4105,6 +4110,7 @@ export class Wildlife {
       const placed = this.earth.deposit(
         Math.max(volume, 0.02), x, z, 1, 0.35,
         'terra', this.gameHours, false, terrainHeight, terrainSlope,
+        DIG_RADIUS,
       );
       this.markMoundGrass(placed.x, placed.z);
       this.deformAround(x, z, placed.x, placed.z);

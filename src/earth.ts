@@ -378,21 +378,36 @@ export class EarthField {
     material: EarthMaterial, bornHours: number, grass: boolean,
     terrainAt: (x: number, z: number) => number,
     slopeAt: (x: number, z: number) => number,
+    sourceRadius = 1.8,
   ): { x: number; z: number; r: number; height: number } {
     const baseAngle = Math.atan2(dirZ, dirX);
+    // Raio que o monte terá ao assentar: o centro nasce longe o
+    // bastante para o pé não invadir o buraco. Antes o centro
+    // ficava a 2,35 m com raio de 1,9 m+ sobre um buraco de
+    // 1,8 m de raio — a cúpula atravessava a depressão como uma
+    // ponte e lia flutuando sobre ela (v22).
+    const estimatedR = moundRadiusForVolume(volume, 1.9);
+    const minDist = sourceRadius + estimatedR * 0.82 + 0.25;
     let best: { x: number; z: number; score: number } | null = null;
-    // Leque de candidatos ao lado do buraco: direção preferida
-    // primeiro, abrindo para os lados; distância ~borda do golpe.
-    for (const offset of [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2, Math.PI]) {
-      for (const dist of [2.35, 3.05]) {
+    // Leque de candidatos ao lado do buraco, já fora da pegada
+    // dele; candidato cuja pegada ainda lê depressão (outro
+    // buraco vizinho) perde forte para chão firme.
+    for (const offset of [0, 0.55, -0.55, 1.1, -1.1, 1.7, -1.7, 2.4, -2.4, Math.PI]) {
+      for (const dist of [minDist, minDist + 0.75, minDist + 1.6]) {
         const cx = x + Math.cos(baseAngle + offset) * dist;
         const cz = z + Math.sin(baseAngle + offset) * dist;
         const h = terrainAt(cx, cz);
         const slope = slopeAt(cx, cz);
-        let score = Math.abs(offset) * 1.6 + (dist - 2.35);
+        let score = Math.abs(offset) * 1.6 + (dist - minDist) * 0.7;
         if (h < 0.15) score += 6 + (0.15 - h) * 8; // água: último recurso
         score += Math.max(0, slope - 0.3) * 5;
         score += this.moundAt(cx, cz) * 1.9; // não empilha tudo num pico só
+        // Depressão sob o centro e sob o pé voltado ao buraco:
+        // monte assenta em chão firme, não sobre a escavação.
+        score += this.depressionAt(cx, cz) * 14;
+        const footX = cx - Math.cos(baseAngle + offset) * estimatedR * 0.72;
+        const footZ = cz - Math.sin(baseAngle + offset) * estimatedR * 0.72;
+        score += this.depressionAt(footX, footZ) * 7;
         if (!best || score < best.score) best = { x: cx, z: cz, score };
       }
     }
@@ -400,22 +415,72 @@ export class EarthField {
     let cz = best!.z;
     const slope = slopeAt(cx, cz);
     // Escorre morro abaixo e espalha: mesmo volume, base maior.
+    // O escorregamento não pode trazer o pé de volta ao buraco:
+    // se aproximar demais da origem, mantém a distância mínima.
     if (slope > 0.32) {
       const e = 0.6;
       const gx = terrainAt(cx + e, cz) - terrainAt(cx - e, cz);
       const gz = terrainAt(cx, cz + e) - terrainAt(cx, cz - e);
       const gl = Math.hypot(gx, gz) || 1;
-      cx -= (gx / gl) * 0.55;
-      cz -= (gz / gl) * 0.55;
+      const nx = cx - (gx / gl) * 0.55;
+      const nz = cz - (gz / gl) * 0.55;
+      if (Math.hypot(nx - x, nz - z) >= minDist) { cx = nx; cz = nz; }
     }
-    // Raio maior que o da v17 (1,55): a cúpula guarda menos
-    // volume por altura, então a terra se espalha assentada em
-    // vez de subir em ponta — mesmo volume, mesma altura.
     const baseR = 1.9 * (slope > 0.32 ? 1.4 : slope > 0.18 ? 1.18 : 1);
     const r = moundRadiusForVolume(volume, baseR);
     const height = volume / (MOUND_KERNEL_VOLUME * r * r);
-    this.addMound(cx, cz, r, height, material, bornHours, grass);
-    return { x: cx, z: cz, r, height };
+    const index = this.addMound(cx, cz, r, height, material, bornHours, grass);
+    // Fundiu com monte existente e o raio cresceu: empurra o
+    // centro para fora até o pé sair do buraco, seguindo o
+    // chão ao lado. Volume não muda — só onde ele assenta.
+    const actualR = this.moundR[index];
+    const required = sourceRadius + actualR * 0.82 + 0.25;
+    const dx = this.moundX[index] - x;
+    const dz = this.moundZ[index] - z;
+    const distNow = Math.hypot(dx, dz);
+    if (distNow < required) {
+      const ux = distNow > 0.01 ? dx / distNow : Math.cos(baseAngle);
+      const uz = distNow > 0.01 ? dz / distNow : Math.sin(baseAngle);
+      this.moundX[index] = x + ux * required;
+      this.moundZ[index] = z + uz * required;
+      this.rebuildGrids();
+    }
+    return {
+      x: this.moundX[index], z: this.moundZ[index],
+      r: this.moundR[index], height: this.moundH[index],
+    };
+  }
+
+  /**
+   * Monte salvo sobre buraco (versões até a v21 depositavam com
+   * o pé dentro da depressão) assenta ao lado ao carregar:
+   * centro empurrado para fora do buraco dominante até o pé
+   * sair dele. Volume e altura intactos.
+   */
+  settleMoundsAwayFromDigs(): void {
+    let moved = false;
+    for (let m = 0; m < this.moundCount; m++) {
+      if (this.moundH[m] <= 0.005) continue;
+      for (let d = 0; d < this.digCount; d++) {
+        if (this.digDepth[d] <= 0.05) continue;
+        const dx = this.moundX[m] - this.digX[d];
+        const dz = this.moundZ[m] - this.digZ[d];
+        const dist = Math.hypot(dx, dz);
+        const required = this.digR[d] + this.moundR[m] * 0.82 + 0.25;
+        if (dist >= required) continue;
+        // Só corrige invasão de verdade: pé lendo depressão.
+        const ux = dist > 0.01 ? dx / dist : 1;
+        const uz = dist > 0.01 ? dz / dist : 0;
+        const footX = this.moundX[m] - ux * this.moundR[m] * 0.72;
+        const footZ = this.moundZ[m] - uz * this.moundR[m] * 0.72;
+        if (this.depressionAt(footX, footZ) < 0.04
+          && this.depressionAt(this.moundX[m], this.moundZ[m]) < 0.04) continue;
+        this.moundX[m] = this.digX[d] + ux * required;
+        this.moundZ[m] = this.digZ[d] + uz * required;
+        moved = true;
+      }
+    }
+    if (moved) this.rebuildGrids();
   }
 
   /**
