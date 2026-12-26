@@ -1533,6 +1533,25 @@ class SoundEngine {
     });
   }
 
+  /** Voo criativo ligando/desligando e pouso de volta ao normal. */
+  creativeFlight(state: 'ligar' | 'desligar' | 'pouso'): void {
+    if (state === 'pouso') {
+      this.noise('criativo-pouso', {
+        dur: 0.22, freq: 520, sweepTo: 240, gain: 0.14,
+      });
+      return;
+    }
+    const on = state === 'ligar';
+    this.noise(on ? 'criativo-voo-ligar' : 'criativo-voo-desligar', {
+      dur: 0.38, freq: on ? 700 : 1500,
+      sweepTo: on ? 1900 : 650, type: 'bandpass', gain: 0.11,
+    });
+    this.tone(on ? 'criativo-voo-ligar' : 'criativo-voo-desligar', {
+      freq: on ? 880 : 660, dur: 0.22, gain: 0.045, type: 'sine',
+      slideTo: on ? 1320 : 440,
+    });
+  }
+
   ui(kind: 'confirmar' | 'voltar'): void {
     this.tone(kind === 'confirmar' ? 'interface-confirmar' : 'interface-voltar', {
       freq: kind === 'confirmar' ? 700 : 480,

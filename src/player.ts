@@ -3,7 +3,12 @@ import { CONFIG } from './config';
 import { clamp, lerp, smoothstep } from './noise';
 import { colliderRadiusAt, groundHeight, type CircleCollider } from './island';
 import { cachedGrid } from './spatial';
-import { ACTIVE_ISLAND, SEA_LIMIT_RADIUS, seaCurrentAt } from './world';
+import {
+  ACTIVE_ISLAND, CREATIVE_MODE, SEA_LIMIT_RADIUS, seaCurrentAt,
+} from './world';
+import {
+  creativeFlightSpeed, creativeFlightVerticalVelocity, isDoubleTap,
+} from './creative';
 
 /** Raio do corpo do jogador para colisão com troncos/pedras grandes. */
 const PLAYER_RADIUS = 0.35;
@@ -62,6 +67,19 @@ export class Player {
   survivalSpeedFactor = 1;
   survivalAimTremor = 0;
   private tremorTime = 0;
+  /**
+   * Voo do modo criativo (Camada 6 · v3): duplo toque rápido no
+   * espaço liga/desliga; Espaço sobe, Ctrl/C desce, Shift acelera
+   * e descer até o chão pousa voltando ao normal.
+   */
+  private flying = false;
+  private flightVelocityY = 0;
+  private lastSpaceTapAt = 0;
+  onFlightChange: ((state: 'ligar' | 'desligar' | 'pouso') => void) | null = null;
+
+  get isFlying(): boolean {
+    return this.flying;
+  }
   /** Entrada atual para quem rema (teclado + joystick). */
   inputState(): { x: number; z: number; run: boolean } {
     let x = this.joyVector.x;
@@ -90,6 +108,8 @@ export class Player {
   placeForBench(
     x: number, y: number, z: number, yaw: number, pitch: number,
   ): void {
+    this.flying = false;
+    this.flightVelocityY = 0;
     this.position.set(x, y, z);
     this.yaw = yaw;
     this.pitch = pitch;
@@ -154,6 +174,67 @@ export class Player {
     this.jumpQueued = false;
     this.touchUp = false;
     this.touchDown = false;
+    this.lastSpaceTapAt = 0;
+  }
+
+  /** Modal/menu aberto: espaço é da interface, não do voo/pulo. */
+  private interfaceOpen(): boolean {
+    if (document.body.classList.contains('menu-open')) return true;
+    return ['main-menu', 'graphics-menu', 'backpack', 'book', 'campfire-panel']
+      .some((id) => {
+        const el = document.getElementById(id);
+        return el !== null && !el.classList.contains('hidden');
+      });
+  }
+
+  private refreshTouchLabels(): void {
+    if (this.btnJump) {
+      this.btnJump.textContent = this.flying
+        ? 'SUBIR' : this.mode === 'swim' ? 'SUBIR' : 'PULAR';
+    }
+    if (this.btnRun) {
+      this.btnRun.textContent = this.flying
+        ? 'DESCER' : this.mode === 'swim' ? 'MERGULHAR' : 'CORRER';
+      this.btnRun.classList.toggle(
+        'active', !this.flying && this.mode === 'land' && this.touchRun,
+      );
+    }
+  }
+
+  /** Liga/desliga o voo criativo; pouso é desligar tocando o chão. */
+  private setFlying(on: boolean, landed = false): void {
+    if (this.flying === on) return;
+    this.flying = on;
+    this.jumpQueued = false;
+    this.touchUp = false;
+    this.touchDown = false;
+    if (on) {
+      this.grounded = false;
+      this.exitBlend = false;
+      this.flightVelocityY = Math.max(this.flightVelocityY, 1.6);
+      this.velocityY = 0;
+      this.swimVelocityY = 0;
+    } else {
+      this.flightVelocityY = 0;
+      this.velocityY = 0;
+      this.grounded = landed;
+    }
+    this.refreshTouchLabels();
+    this.onFlightChange?.(landed ? 'pouso' : on ? 'ligar' : 'desligar');
+  }
+
+  /**
+   * Um toque no espaço/PULAR. No criativo, o segundo toque rápido
+   * alterna o voo; toque simples continua sendo pulo (ou subir,
+   * já voando/nadando). Devolve true se alternou o voo.
+   */
+  private spaceTap(nowMs: number): boolean {
+    if (!CREATIVE_MODE || this.boatMode || this.interfaceOpen()) return false;
+    const double = isDoubleTap(this.lastSpaceTapAt, nowMs);
+    this.lastSpaceTapAt = double ? 0 : nowMs;
+    if (!double) return false;
+    this.setFlying(!this.flying);
+    return true;
   }
 
   constructor(
@@ -193,7 +274,12 @@ export class Player {
   private bindKeyboard(): void {
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Space') {
-        this.jumpQueued = true;
+        // Duplo toque rápido alterna o voo criativo; toque
+        // simples pula (segurar voando sobe, pelo keys abaixo).
+        if (!e.repeat && !this.spaceTap(performance.now())
+          && !this.flying) {
+          this.jumpQueued = true;
+        }
         e.preventDefault();
       }
       this.keys.add(e.code);
@@ -316,8 +402,10 @@ export class Player {
     // SUBIR/MERGULHAR. Os rótulos trocam em setMode().
     btnJump.addEventListener('touchstart', (e) => {
       e.preventDefault();
-      if (this.swimming) this.touchUp = true;
-      else this.jumpQueued = true;
+      // Duplo toque rápido no PULAR também alterna o voo.
+      const toggled = this.spaceTap(performance.now());
+      if (this.flying || this.swimming) this.touchUp = true;
+      else if (!toggled) this.jumpQueued = true;
       btnJump.classList.add('active');
       this.markInteracted();
     }, { passive: false });
@@ -330,7 +418,7 @@ export class Player {
 
     btnRun.addEventListener('touchstart', (e) => {
       e.preventDefault();
-      if (this.swimming) {
+      if (this.flying || this.swimming) {
         this.touchDown = true;
         btnRun.classList.add('active');
       } else {
@@ -340,7 +428,7 @@ export class Player {
       this.markInteracted();
     }, { passive: false });
     const endRun = () => {
-      if (this.swimming) {
+      if (this.flying || this.swimming) {
         this.touchDown = false;
         btnRun.classList.remove('active');
       }
@@ -396,11 +484,7 @@ export class Player {
     this.mode = mode;
     this.touchUp = false;
     this.touchDown = false;
-    if (this.btnJump) this.btnJump.textContent = mode === 'swim' ? 'SUBIR' : 'PULAR';
-    if (this.btnRun) {
-      this.btnRun.textContent = mode === 'swim' ? 'MERGULHAR' : 'CORRER';
-      this.btnRun.classList.toggle('active', mode === 'land' && this.touchRun);
-    }
+    this.refreshTouchLabels();
     if (mode === 'swim') {
       this.grounded = false;
       this.velocityY = 0;
@@ -409,9 +493,85 @@ export class Player {
     }
   }
 
+  /**
+   * Voo criativo: horizontal pelo olhar, Espaço sobe, Ctrl/C
+   * desce, Shift acelera (horizontal e vertical). Sem gravidade,
+   * corrente, cansaço ou fraqueza; colisão continua valendo na
+   * altura do corpo. Descer até o apoio pousa e volta ao normal
+   * (terra ou nado, conforme o lugar); teto alto de teste e o
+   * mesmo limite do mar fora da rota entre as ilhas.
+   */
+  private updateCreativeFlight(
+    dt: number, inputX: number, inputZ: number, running: boolean,
+  ): void {
+    const cfg = CONFIG.player;
+    const fast = running
+      || Math.hypot(this.joyVector.x, this.joyVector.y) > 0.95;
+    const speed = creativeFlightSpeed(fast);
+    const inputLen = Math.hypot(inputX, inputZ);
+    if (inputLen > 0.01) {
+      const nx = inputX / Math.max(1, inputLen);
+      const nz = inputZ / Math.max(1, inputLen);
+      const sin = Math.sin(this.yaw);
+      const cos = Math.cos(this.yaw);
+      this.position.x += (nx * cos + nz * sin) * speed * dt;
+      this.position.z += (-nx * sin + nz * cos) * speed * dt;
+    }
+    const up = this.keys.has('Space') || this.touchUp;
+    const down = this.keys.has('ControlLeft')
+      || this.keys.has('ControlRight') || this.keys.has('KeyC')
+      || this.touchDown;
+    const targetVy = creativeFlightVerticalVelocity(up, down, fast);
+    this.flightVelocityY = lerp(
+      this.flightVelocityY, targetVy, 1 - Math.exp(-8 * dt),
+    );
+    this.position.y += this.flightVelocityY * dt;
+    // Fora da rota, o mar aberto acaba no mesmo limite do barco;
+    // no canal, voar cruza para a outra ilha como navegar/nadar.
+    const dist = Math.hypot(this.position.x, this.position.z);
+    const route = seaCurrentAt(
+      ACTIVE_ISLAND, this.position.x, this.position.z,
+    ).route;
+    const limit = SEA_LIMIT_RADIUS + 15;
+    if (dist > limit && route < 0.5) {
+      const s = limit / dist;
+      this.position.x *= s;
+      this.position.z *= s;
+    }
+    this.resolveCollisions();
+    const ground = this.groundAt(this.position.x, this.position.z);
+    const feetY = this.position.y - cfg.eyeHeight;
+    const platform = this.platformHeightAt?.(
+      this.position.x, this.position.z, feetY,
+    ) ?? null;
+    const support = platform !== null
+      ? Math.max(ground, platform) : ground;
+    // Água funda: pousar é entrar no nado na superfície.
+    const floorY = -ground > cfg.swimDepth && platform === null
+      ? cfg.swimEyeHeight
+      : support + cfg.eyeHeight;
+    this.position.y = Math.min(this.position.y, ground + 180);
+    if (this.position.y <= floorY + 0.02) {
+      this.position.y = floorY;
+      if (down || targetVy < -0.5) {
+        const inDeepWater = -ground > cfg.swimDepth && platform === null;
+        this.setMode(inDeepWater ? 'swim' : 'land');
+        this.setFlying(false, true);
+      }
+    }
+    this.swimFatigue = clamp(this.swimFatigue - dt / 18, 0, 1);
+    const subTarget = smoothstep(0.08, -0.3, this.position.y);
+    this.submersion = lerp(
+      this.submersion, subTarget, 1 - Math.exp(-8 * dt),
+    );
+    this.applyCamera();
+  }
+
   update(dt: number): void {
     this.tremorTime += dt;
     if (this.boatMode) {
+      this.flying = false;
+      this.flightVelocityY = 0;
       // No barco quem posiciona o corpo é o casco (resources);
       // o jogador só olha ao redor.
       this.submersion = lerp(this.submersion, 0, 1 - Math.exp(-8 * dt));
@@ -425,9 +585,9 @@ export class Player {
     // Transições de modo. Entrar no nado exige água funda e olho já baixo
     // (pulando de uma pedra, cai na água primeiro). Sair é pela rampa:
     // quando o fundo sobe, volta a vadear/andando sem salto de câmera.
-    if (this.mode === 'land' && depth > cfg.swimDepth && this.position.y <= cfg.swimEyeHeight + 0.3) {
+    if (!this.flying && this.mode === 'land' && depth > cfg.swimDepth && this.position.y <= cfg.swimEyeHeight + 0.3) {
       this.setMode('swim');
-    } else if (this.mode === 'swim' && depth < cfg.swimDepth - 0.25) {
+    } else if (!this.flying && this.mode === 'swim' && depth < cfg.swimDepth - 0.25) {
       this.setMode('land');
       this.exitBlend = true;
       this.grounded = true;
@@ -447,6 +607,11 @@ export class Player {
     const inputLen = Math.hypot(inputX, inputZ);
     const joyLen = Math.hypot(this.joyVector.x, this.joyVector.y);
     const running = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchRun;
+
+    if (this.flying) {
+      this.updateCreativeFlight(dt, inputX, inputZ, running);
+      return;
+    }
 
     let speed: number;
     if (this.mode === 'swim') {

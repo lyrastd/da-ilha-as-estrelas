@@ -253,6 +253,13 @@ export type ToolKind =
   // v13: arma de projeto desenhado na folha.
   | 'espada_longa';
 
+export const TOOL_KINDS: ToolKind[] = [
+  'machado', 'machado_grande', 'adaga', 'faca', 'faca_pedra',
+  'espada', 'lanca', 'lanca_longa', 'picareta', 'picareta_reforcada',
+  'martelo', 'martelo_pedra', 'pa', 'espeto', 'tocha', 'lampiao',
+  'vara_pesca', 'espada_longa',
+];
+
 export const TOOL_META: Record<ToolKind, { label: string }> = {
   machado: { label: 'Machado de pedra' },
   machado_grande: { label: 'Machado grande' },
@@ -847,6 +854,11 @@ export const RECIPES: RecipeDef[] = [
   },
 ];
 
+/** Todas as chaves de receita, sem repetir variantes (criativo). */
+export const ALL_RECIPE_KEYS: string[] = [
+  ...new Set(RECIPES.map((recipe) => recipe.key)),
+];
+
 /** Receita legível de uma construção (livro/diário), com quantidades. */
 export function recipeLine(key: string): string {
   return RECIPES.find((r) => r.key === key)?.recipe ?? '';
@@ -1389,6 +1401,9 @@ export const PROJECTS: ProjectDef[] = [
     message: 'Ainda é só desenho: as peças do foguete não existem nesta ilha.',
   },
 ];
+
+/** Todas as chaves de projeto, inclusive o desenho futuro. */
+export const ALL_PROJECT_KEYS: string[] = PROJECTS.map((p) => p.key);
 
 /**
  * Motor rudimentar do barco a motor: caldeira a lenha. Cada

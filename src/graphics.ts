@@ -22,6 +22,8 @@
  * campo de visão e brilho são gosto do jogador, não desempenho:
  * continuam dele nos dois modos.
  */
+import { LEGACY_SAVE_KEYS, SHARED_SAVE_KEY } from './world';
+
 export interface GraphicsSettings {
   /** Abordagem dinâmica atual: ajuste automático de resolução. */
   dynamicResolution: boolean;
@@ -271,9 +273,11 @@ export function graphicsPreset(
  */
 export function loadGraphicsSettings(smallScreen: boolean): GraphicsSettings {
   try {
-    const raw = window.localStorage.getItem('da-ilha-as-estrelas-jogador-v14')
-      ?? window.localStorage.getItem('da-ilha-as-estrelas-camada3-v1')
-      ?? window.localStorage.getItem('da-ilha-as-estrelas-camada2-v1');
+    // Namespace do modo vigente (criativo não lê o save normal).
+    let raw = window.localStorage.getItem(SHARED_SAVE_KEY);
+    for (const key of LEGACY_SAVE_KEYS) {
+      raw ??= window.localStorage.getItem(key);
+    }
     if (!raw) return defaultGraphicsSettings(smallScreen);
     const data = JSON.parse(raw) as { graphics?: unknown };
     return normalizeGraphicsSettings(data.graphics, smallScreen);

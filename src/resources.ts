@@ -32,8 +32,9 @@ import {
   type CircleCollider, type RockSpot, type SlowZone, type Vegetation,
 } from './island';
 import {
-  AXE_KINDS, BOOK_RECIPES, CUT_KINDS, IMPACT_KINDS, ITEM_IDS, ITEM_META, MAX_COMPONENTS, MAX_QTY_PER_TYPE,
-  PAGE_RECIPES, PICK_KINDS, RECIPE_TEXT, TOOL_META,
+  ALL_PROJECT_KEYS, ALL_RECIPE_KEYS, AXE_KINDS, BOOK_RECIPES, BOOK_SPOTS,
+  CUT_KINDS, IMPACT_KINDS, ITEM_IDS, ITEM_META, MAX_COMPONENTS, MAX_QTY_PER_TYPE,
+  PAGE_RECIPES, PICK_KINDS, RECIPE_TEXT, RECIPES, TOOL_KINDS, TOOL_META,
   allocateConsumption, assignPartConditions, breakTool, disassemble,
   emptyInventory, evaluateConstruction, migrateCrafted, migrateLoose,
   CONSTRUCTION_FAIL_MESSAGE, drinkShell, fillShell, returnPart, toolComponentUnits, toolIntegrity,
@@ -91,8 +92,9 @@ import {
   normalizeCampfire, portableFuelSeconds, smotherCampfire, totalFuelSeconds,
   type Campfire, type CampfireKind,
 } from './campfire';
+import { creativeStockValue } from './creative';
 import {
-  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, CROSSING_ROUTE_HALF_WIDTH,
+  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, CREATIVE_MODE, CROSSING_ROUTE_HALF_WIDTH,
   ISLAND_PROFILES, ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
   VILLAGE_CENTER, VILLAGE_PORT, crossingDestination, globalPosition,
   insideVillageBuiltArea, mergeSave, partitionSave, seaCurrentAt,
@@ -147,8 +149,10 @@ const META: Record<ResourceType, { label: string; plural: string }> = {
   galho_seco: { label: 'Galho seco', plural: 'Galhos secos' },
 };
 
-const SAVE_KEY = LEGACY_SAVE_KEYS[0];
-const OLD_SAVE_KEY = LEGACY_SAVE_KEYS[1];
+// No criativo não há legado: as chaves vazias nunca são lidas
+// nem apagadas (o progresso normal fica intacto).
+const SAVE_KEY = LEGACY_SAVE_KEYS[0] ?? '';
+const OLD_SAVE_KEY = LEGACY_SAVE_KEYS[1] ?? '';
 /**
  * Versão do layout do mundo (posições de árvores/pedras/fontes).
  * 2 = regiões de densidade (orla limpa, mata densa, clareiras).
@@ -287,6 +291,8 @@ function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
 }
 
 interface SaveData {
+  /** Save marcado como criativo (namespace próprio, v3). */
+  creative?: boolean;
   /** Layout do mundo em que o estado por índice/id foi guardado. */
   layoutVersion?: number;
   inventory: Partial<Record<ItemId, number>>;
@@ -934,6 +940,8 @@ export class ResourceSystem {
   private survival: SurvivalState = initialSurvival();
   private survivalHudT = 0;
   private survivalSaveT = 0;
+  /** Reposição do estoque criativo (sem custo, v3). */
+  private creativeT = 0;
   /** Poço da praça da vila mirado/perto: fonte de água doce. */
   private aimedWell = false;
   /** Concha-recipiente equipada na mão (barra, como ferramenta). */
@@ -1419,6 +1427,7 @@ export class ResourceSystem {
       this.armView?.setOnReady(() => this.refreshHand());
       this.layoutHand(this.cameraRef);
     }
+    this.ensureCreativeUnlocks();
     this.rebuildPlaced();
     this.rebuildLogVisuals();
     this.exploration.refresh();
@@ -1595,6 +1604,204 @@ export class ResourceSystem {
   /** Grava agora (sair para o menu inicial não perde progresso). */
   saveNow(): void {
     this.save();
+  }
+
+  /** Estado do criativo para bancada/estatística. */
+  creativeState(): Record<string, unknown> {
+    return {
+      enabled: CREATIVE_MODE,
+      items: ITEM_IDS.length,
+      tools: this.crafted.map((tool) => tool.kind),
+      recipes: ALL_RECIPE_KEYS.filter((key) => this.discoveries.has(key)).length,
+      projects: ALL_PROJECT_KEYS.filter((key) => this.discoveries.has(key)).length,
+      minStock: Math.min(...ITEM_IDS.map((id) => this.inventory[id])),
+    };
+  }
+
+  /** Ferramenta íntegra do catálogo criativo, pelas partes reais. */
+  private creativeTool(kind: ToolKind): CraftedItem {
+    const materialFor = (slot: {
+      materials: ItemId[]; minTier?: number;
+    }): ItemId => {
+      if ((slot.minTier ?? 0) >= 2 && slot.materials.includes('corda_grossa')) {
+        return 'corda_grossa';
+      }
+      if ((slot.minTier ?? 0) >= 1 && slot.materials.includes('corda')) {
+        return 'corda';
+      }
+      return slot.materials[0];
+    };
+    let parts: CraftedItem['parts'] = [];
+    if (kind === 'espada_longa') {
+      const project = projectByKey(kind)!;
+      const units = project.slots.flatMap((slot) =>
+        Array.from({ length: slot.qty }, () => ({
+          item: materialFor(slot), condition: 1, origin: slot.origin,
+        })));
+      parts = projectToolParts(kind, units);
+    } else {
+      const def = RECIPES.find((recipe) => recipe.tool === kind)!;
+      const selection: ConstructionSelection = {};
+      for (const slot of def.slots) {
+        const material = materialFor(slot);
+        selection[material] = (selection[material] ?? 0) + slot.qty;
+      }
+      const result = evaluateConstruction(selection, {
+        tools: TOOL_KINDS,
+        nearWorkbench: true,
+        nearYard: true,
+        apparatus: { elevacao: true, roldana: true, cobertura: true },
+      });
+      if (result.ok && result.product && 'tool' in result.product) {
+        parts = result.product.parts;
+      }
+    }
+    const tool: CraftedItem = {
+      id: `criativo-${kind}`,
+      kind,
+      parts: parts.map((part) => ({ ...part, condition: 1 })),
+      quality: 2,
+      reinforcements: {},
+    };
+    if (kind === 'tocha' || kind === 'lampiao') {
+      tool.fuel = portableFuelSeconds(kind, tool.parts);
+      tool.lit = false;
+    }
+    return tool;
+  }
+
+  /**
+   * Modo criativo (Camada 6 · v3): qualquer ferramenta, veículo
+   * ou item liberado na mochila sem custo, receitas e projetos
+   * todos abertos, corpo sempre inteiro. Repõe o que for usado,
+   * colocado, desmontado ou quebrado — testar não consome nada.
+   * Só roda no namespace criativo; o progresso normal não sente.
+   */
+  private ensureCreativeUnlocks(): boolean {
+    if (!CREATIVE_MODE) return false;
+    let changed = false;
+    for (const id of ITEM_IDS) {
+      const stocked = creativeStockValue(this.inventory[id]);
+      if (stocked !== this.inventory[id]) {
+        this.inventory[id] = stocked;
+        changed = true;
+      }
+    }
+    for (const part of this.looseParts) {
+      if (part.condition !== 1) {
+        part.condition = 1;
+        changed = true;
+      }
+    }
+    for (const kind of TOOL_KINDS) {
+      if (!this.crafted.some((tool) => tool.kind === kind)) {
+        this.crafted.push(this.creativeTool(kind));
+        changed = true;
+      }
+    }
+    for (const tool of this.crafted) {
+      for (const part of tool.parts) {
+        if (part.condition !== 1) {
+          part.condition = 1;
+          changed = true;
+        }
+      }
+      if (tool.kind === 'tocha' || tool.kind === 'lampiao') {
+        const full = portableFuelSeconds(tool.kind, tool.parts);
+        if ((tool.fuel ?? 0) < full) {
+          tool.fuel = full;
+          changed = true;
+        }
+      }
+    }
+    if (!this.equippedId && !this.shellEquipped) {
+      this.equippedId = this.crafted[0]?.id ?? null;
+      changed = true;
+    }
+    for (const key of [
+      ...ALL_RECIPE_KEYS, ...ALL_PROJECT_KEYS,
+      'livro', 'caca', 'pa', 'aparato', 'comer', 'beber',
+      this.islandId === 'vila' ? 'vila' : 'retorno',
+    ]) {
+      if (!this.discoveries.has(key)) {
+        this.discoveries.add(key);
+        changed = true;
+      }
+    }
+    if (!this.exploration.state.bookTaken) {
+      this.exploration.state.bookTaken = true;
+      changed = true;
+    }
+    for (const spot of BOOK_SPOTS) {
+      if (!this.exploration.state.pagesTaken.includes(spot)) {
+        this.exploration.state.pagesTaken.push(spot);
+        changed = true;
+      }
+    }
+    // Caderno com todas as receitas/projetos anotados e páginas
+    // de sobra; combinação guardada para anotar de novo se quiser.
+    if (!this.notebook) {
+      this.notebook = { pages: 48, notes: [] };
+      changed = true;
+    }
+    if (this.notebook.pages < 48) {
+      this.notebook.pages = 48;
+      changed = true;
+    }
+    for (const key of [...ALL_RECIPE_KEYS, ...ALL_PROJECT_KEYS]) {
+      if (!this.completedSelections[key]) {
+        const project = projectByKey(key);
+        this.completedSelections[key] = project && !project.locked
+          ? Object.fromEntries(project.slots.map((slot) => [
+            slot.materials[0], slot.qty,
+          ]))
+          : recipeDrawing(key).reduce<ConstructionSelection>(
+            (selection, entry) => {
+              selection[entry.item] = (selection[entry.item] ?? 0) + entry.qty;
+              return selection;
+            }, {},
+          );
+        changed = true;
+      }
+      if (!this.notebook.notes.some((note) => note.key === key)) {
+        this.notebook.notes.push({
+          key,
+          selection: { ...this.completedSelections[key] },
+        });
+        changed = true;
+      }
+    }
+    if (this.yard) {
+      for (const upgrade of ['elevacao', 'roldana', 'cobertura'] as const) {
+        if (!this.yard.upgrades[upgrade]) {
+          this.yard.upgrades[upgrade] = true;
+          changed = true;
+        }
+      }
+    }
+    for (const pl of this.placed) {
+      if (pl.kind === 'lampiao' && pl.lamp) {
+        for (const part of pl.lamp.tool.parts) part.condition = 1;
+        pl.lamp.tool.fuel = Math.max(
+          pl.lamp.tool.fuel ?? 0,
+          portableFuelSeconds('lampiao', pl.lamp.tool.parts),
+        );
+      }
+      if (pl.kind === 'barco_motor' && pl.boat
+        && (pl.boat.fuel ?? 0) < MOTOR_INITIAL_FUEL) {
+        pl.boat.fuel = MOTOR_INITIAL_FUEL;
+        changed = true;
+      }
+    }
+    this.survival = {
+      hunger: 100,
+      thirst: 100,
+      health: 100,
+      sickness: 0,
+      freshShellWater: this.inventory.concha_agua,
+      stomachT: 0,
+    };
+    return changed;
   }
 
   /** Clima do quadro: chuva na fogueira/ambiente, streaming curto. */
@@ -1933,31 +2140,37 @@ export class ResourceSystem {
 
   /** Perto de uma mesa de trabalho colocada (libera o complexo). */
   private nearWorkbench(): boolean {
-    return this.nearestWorkbench() !== null;
+    // Criativo constrói o complexo em qualquer lugar.
+    return CREATIVE_MODE || this.nearestWorkbench() !== null;
   }
 
   /** Dentro/perto do pátio do aparato (projeto grande entra). */
   private nearYard(): boolean {
-    return this.yard !== null
+    return CREATIVE_MODE || (this.yard !== null
       && Math.hypot(
         this.yard.x - this.lastPlayerPos.x,
         this.yard.z - this.lastPlayerPos.z,
-      ) <= YARD_RADIUS + 1.5;
+      ) <= YARD_RADIUS + 1.5);
   }
 
   private constructionContext(): ConstructionContext {
     return {
-      tools: this.crafted.map((c) => c.kind),
+      tools: CREATIVE_MODE ? TOOL_KINDS : this.crafted.map((c) => c.kind),
       equipped: this.equipped()?.kind ?? null,
       nearWorkbench: this.nearWorkbench(),
       nearYard: this.nearYard(),
-      apparatus: this.yard?.upgrades,
+      apparatus: CREATIVE_MODE
+        ? { elevacao: true, roldana: true, cobertura: true }
+        : this.yard?.upgrades,
     };
   }
 
   /** Chaves conhecidas: descobertas + livro/páginas lidos. */
   private knownRecipeKeys(): Set<string> {
     const known = new Set<string>(this.discoveries);
+    if (CREATIVE_MODE) {
+      for (const key of ALL_RECIPE_KEYS) known.add(key);
+    }
     if (this.exploration.state.bookTaken) {
       for (const key of BOOK_RECIPES) known.add(key);
     }
@@ -3062,7 +3275,11 @@ export class ResourceSystem {
           }
         }
       }
-      if (!merged) return;
+      if (!merged) {
+        // Criativo novo já nasce liberado, sem save anterior.
+        this.ensureCreativeUnlocks();
+        return;
+      }
       const data = merged as Partial<SaveData>;
       // Layout do mundo mudou (regiões de densidade): estado de
       // esgotamento por índice/id não corresponde mais às posições
@@ -3418,7 +3635,8 @@ export class ResourceSystem {
       if (Array.isArray(data.projects)) {
         this.projects = data.projects
           .filter((project) => project && typeof project.key === 'string'
-            && projectByKey(project.key) && !projectByKey(project.key)!.locked)
+            && projectByKey(project.key)
+            && (CREATIVE_MODE || !projectByKey(project.key)!.locked))
           .map((project) => ({
             key: project.key,
             stored: this.normalizeStoredUnits(project.stored),
@@ -3480,8 +3698,11 @@ export class ResourceSystem {
         this.voyage = null;
         this.discoveries.add(this.islandId === 'vila' ? 'vila' : 'retorno');
       }
+      // Criativo repõe/libera tudo por cima do save dele.
+      this.ensureCreativeUnlocks();
     } catch {
       // localStorage indisponível (arquivo local restrito): joga sem salvar.
+      this.ensureCreativeUnlocks();
     }
   }
 
@@ -3526,6 +3747,7 @@ export class ResourceSystem {
         }
       }
       const data: SaveData = {
+        creative: CREATIVE_MODE,
         layoutVersion: WORLD_LAYOUT_VERSION,
         inventory: { ...this.inventory },
         collected,
@@ -3791,6 +4013,19 @@ export class ResourceSystem {
    * aviso no mesmo quadro em que o limiar é cruzado.
    */
   private updateSurvival(dt: number, playerPos: THREE.Vector3): void {
+    if (CREATIVE_MODE) {
+      // Sem fome/sede no criativo: corpo sempre inteiro.
+      this.survival = {
+        hunger: 100, thirst: 100, health: 100, sickness: 0,
+        freshShellWater: this.inventory.concha_agua, stomachT: 0,
+      };
+      this.survivalHudT -= dt;
+      if (this.survivalHudT <= 0) {
+        this.survivalHudT = 0.35;
+        this.refreshSurvivalHud();
+      }
+      return;
+    }
     const held = this.heldLog();
     const inWater = this.groundHeightAt(playerPos.x, playerPos.z) < -0.05;
     const effort = this.boatAboard
@@ -4868,9 +5103,11 @@ export class ResourceSystem {
       for (const project of PROJECTS) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.disabled = project.locked === true;
+        // Criativo abre todos os projetos para teste, inclusive
+        // o desenho futuro do foguete (sem peças nesta camada).
+        btn.disabled = project.locked === true && !CREATIVE_MODE;
         btn.innerHTML = `${iconSvg(project.icon, 20)} <span></span>`;
-        btn.lastElementChild!.textContent = project.locked
+        btn.lastElementChild!.textContent = project.locked && !CREATIVE_MODE
           ? `${project.label} — ainda não`
           : `Desenhar: ${project.label}`;
         btn.addEventListener('click', () => this.drawProject(project.key));
@@ -4916,7 +5153,7 @@ export class ResourceSystem {
         where.textContent = 'Leve as partes à mesa de trabalho ou ao pátio do aparato.';
         card.appendChild(where);
       }
-      if (project.requiredUpgrade
+      if (!CREATIVE_MODE && project.requiredUpgrade
         && !this.yard?.upgrades[project.requiredUpgrade]) {
         const need = document.createElement('div');
         need.className = 'empty-note';
@@ -4970,11 +5207,16 @@ export class ResourceSystem {
   /** Desenha o projeto numa folha em branco (consome a folha). */
   private drawProject(key: string): void {
     const project = projectByKey(key);
-    if (!project || project.locked || this.inventory.folha_projeto <= 0) return;
+    if (!project || (project.locked && !CREATIVE_MODE)
+      || this.inventory.folha_projeto <= 0) return;
     this.inventory.folha_projeto--;
     this.projects.push({ key, stored: [] });
     sounds.project('desenhar');
-    this.fusionMsg = project.requiredUpgrade
+    this.fusionMsg = project.locked
+      ? `Projeto desenhado: ${project.label}. Ainda é só desenho: as peças não existem nesta camada.`
+      : CREATIVE_MODE
+        ? `Projeto desenhado: ${project.label}. Deposite as partes em qualquer lugar.`
+        : project.requiredUpgrade
       ? `Projeto desenhado: ${project.label}. Deposite as partes no pátio com ${APPARATUS_UPGRADE_META[project.requiredUpgrade].label.toLowerCase()}.`
       : `Projeto desenhado: ${project.label}. Deposite as partes na mesa ou no pátio.`;
     this.refreshCounts();
@@ -5276,7 +5518,9 @@ export class ResourceSystem {
     if (!this.objectiveEl) return;
     const total = ITEM_IDS.reduce((sum, id) => sum + this.total(id), 0);
     let text: string;
-    if (this.survival.thirst < 16) {
+    if (CREATIVE_MODE) {
+      text = 'Modo criativo: tudo liberado · duplo espaço voa/pousa · Espaço sobe · C desce · Shift acelera';
+    } else if (this.survival.thirst < 16) {
       text = 'Sede crítica: beba água doce da concha ou da fonte';
     } else if (this.survival.hunger < 16) {
       text = 'Fome crítica: coma fruta, peixe assado ou carne assada';
@@ -5558,8 +5802,9 @@ export class ResourceSystem {
       this.refreshInstance(item);
     }
     try {
-      window.localStorage.removeItem(SAVE_KEY);
-      window.localStorage.removeItem(OLD_SAVE_KEY);
+      // Só o namespace do modo vigente é apagado.
+      if (SAVE_KEY) window.localStorage.removeItem(SAVE_KEY);
+      if (OLD_SAVE_KEY) window.localStorage.removeItem(OLD_SAVE_KEY);
       window.localStorage.removeItem(SHARED_SAVE_KEY);
       window.localStorage.removeItem(ISLAND_SAVE_KEYS.origem);
       window.localStorage.removeItem(ISLAND_SAVE_KEYS.vila);
@@ -5580,11 +5825,14 @@ export class ResourceSystem {
     this.rebuildYardVisual();
     this.setAimed(null);
     this.setAimedExtra(null);
+    // Recomeçar no criativo já nasce liberado de novo.
+    this.ensureCreativeUnlocks();
     this.refreshCounts();
     this.refreshHotbar();
     this.refreshHand();
     this.updateObjective();
     this.refreshPanel();
+    if (CREATIVE_MODE) this.save();
   }
 
   // --- Mira unificada: recurso, exploração, árvore ou pedra do cenário --
@@ -6806,6 +7054,8 @@ export class ResourceSystem {
    * as outras voltam com o desgaste atual. Aviso antes de quebrar.
    */
   private wearTool(tool: CraftedItem, amount: number): void {
+    // Sem desgaste no criativo: ferramenta sempre íntegra.
+    if (CREATIVE_MODE) return;
     const { broken, becameCritical } = wearToolParts(tool, amount);
     if (broken.length > 0) {
       sounds.toolBroke(this.lastPlayerPos);
@@ -7520,8 +7770,9 @@ export class ResourceSystem {
     let changed = false;
     const burn = (tool: CraftedItem, x: number, z: number): void => {
       if (!tool.lit) return;
-      tool.fuel = Math.max(0, (tool.fuel ?? 0) - dt);
-      if (tool.fuel <= 0) {
+      // Criativo: chama acesa sem consumir combustível.
+      if (!CREATIVE_MODE) tool.fuel = Math.max(0, (tool.fuel ?? 0) - dt);
+      if ((tool.fuel ?? 0) <= 0) {
         tool.lit = false;
         sounds.portableFire(
           tool.kind as 'tocha' | 'lampiao', 'apagar', { x, z },
@@ -8110,7 +8361,12 @@ export class ResourceSystem {
     const ground = this.groundHeightAt(playerPos.x, playerPos.z);
     const swimming = ground < -CONFIG.player.swimDepth
       && playerPos.y <= CONFIG.player.swimEyeHeight + 0.3;
-    if (!swimming) {
+    // Voando no criativo também cruza: meio do caminho troca a
+    // ilha igual ao barco e ao nado, sem tela de transição.
+    const flyingOverSea = CREATIVE_MODE
+      && ground < -CONFIG.player.swimDepth
+      && playerPos.y > CONFIG.player.swimEyeHeight + 0.3;
+    if (!swimming && !flyingOverSea) {
       this.swimRouteWarned = false;
       return;
     }
@@ -8260,12 +8516,14 @@ export class ResourceSystem {
       if (isMotor) {
         // Motor rudimentar: sem lenha na caldeira, não acelera;
         // consumo cresce com a velocidade (fundo queima mais).
-        if ((boat.fuel ?? 0) > 0) {
+        if (CREATIVE_MODE || (boat.fuel ?? 0) > 0) {
           motorRunning = true;
-          boat.fuel = Math.max(0, (boat.fuel ?? 0)
-            - dt * (0.55 + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 1.15));
+          if (!CREATIVE_MODE) {
+            boat.fuel = Math.max(0, (boat.fuel ?? 0)
+              - dt * (0.55 + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 1.15));
+          }
           boat.speed += (boat.grounded ? 0.3 : accel) * forward * dt;
-          if (boat.fuel <= 0) {
+          if (!CREATIVE_MODE && (boat.fuel ?? 0) <= 0) {
             this.showTextPopup(
               'A lenha da caldeira acabou — abasteça pela mochila',
               'barco_motor',
@@ -8281,9 +8539,12 @@ export class ResourceSystem {
         boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
       }
     } else if (forward < -0.05) {
-      if (isMotor && (boat.fuel ?? 0) > 0 && boat.speed <= 0.1) {
+      if (isMotor && (CREATIVE_MODE || (boat.fuel ?? 0) > 0)
+        && boat.speed <= 0.1) {
         motorRunning = true;
-        boat.fuel = Math.max(0, (boat.fuel ?? 0) - dt * 0.5);
+        if (!CREATIVE_MODE) {
+          boat.fuel = Math.max(0, (boat.fuel ?? 0) - dt * 0.5);
+        }
       }
       boat.speed += (isMotor ? 1.6 : 1.1) * forward * dt; // freio e ré
     }
@@ -10587,6 +10848,18 @@ export class ResourceSystem {
   /** Chamado a cada quadro: mira, destaque, respawn longe do jogador. */
   update(dt: number, camera: THREE.PerspectiveCamera, playerPos: THREE.Vector3): void {
     if (!this.active) return;
+    // Criativo sem custo: estoque/ferramentas repõem sozinhos.
+    if (CREATIVE_MODE) {
+      this.creativeT -= dt;
+      if (this.creativeT <= 0) {
+        this.creativeT = 0.5;
+        if (this.ensureCreativeUnlocks()) {
+          this.refreshCounts();
+          this.refreshHotbar();
+          if (this.modalOpen) this.refreshPanel();
+        }
+      }
+    }
     // Relógio do jogo: dia/noite, rebrota e bicho leem a mesma hora.
     this.gameHours = advanceGameHours(this.gameHours, dt);
     this.wildlife.gameHours = this.gameHours;

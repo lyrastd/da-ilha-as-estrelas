@@ -13,6 +13,8 @@
  * Voltar é o mesmo gesto para o sul, a partir do porto da vila.
  */
 
+import { creativeSaveKeys, readCreativeMode } from './creative';
+
 export type IslandId = 'origem' | 'vila';
 
 export interface CoastControl {
@@ -41,16 +43,18 @@ export interface IslandProfile {
   coast: CoastControl[];
 }
 
-export const ACTIVE_ISLAND_KEY = 'da-ilha-as-estrelas-ilha-ativa-v14';
-export const SHARED_SAVE_KEY = 'da-ilha-as-estrelas-jogador-v14';
-export const ISLAND_SAVE_KEYS: Record<IslandId, string> = {
-  origem: 'da-ilha-as-estrelas-ilha-origem-v14',
-  vila: 'da-ilha-as-estrelas-ilha-vila-v14',
-};
-export const LEGACY_SAVE_KEYS = [
-  'da-ilha-as-estrelas-camada3-v1',
-  'da-ilha-as-estrelas-camada2-v1',
-] as const;
+/**
+ * Modo criativo (Camada 6 · v3): lido uma vez na abertura e
+ * trocado pelo menu com recarregamento. As chaves abaixo já
+ * nascem no namespace do modo vigente — save criativo e save
+ * normal nunca se encontram.
+ */
+export const CREATIVE_MODE = readCreativeMode();
+const SAVE_KEYS = creativeSaveKeys(CREATIVE_MODE);
+export const ACTIVE_ISLAND_KEY = SAVE_KEYS.activeIsland;
+export const SHARED_SAVE_KEY = SAVE_KEYS.shared;
+export const ISLAND_SAVE_KEYS: Record<IslandId, string> = SAVE_KEYS.islands;
+export const LEGACY_SAVE_KEYS: readonly string[] = SAVE_KEYS.legacy;
 
 /** Distância entre os centros no mapa global provisório. */
 export const ISLAND_SEPARATION = 500;
@@ -321,6 +325,7 @@ export function arrivalPoint(
 
 /** Campos do save que viajam com o jogador entre as ilhas. */
 export const SHARED_SAVE_FIELDS = [
+  'creative',
   'inventory', 'crafted', 'looseParts', 'discoveries', 'equippedId',
   'shellEquipped', 'bookTaken', 'pagesTaken', 'bookPage',
   'skewerMeat', 'gameHours', 'day', 'season', 'dayInSeason',

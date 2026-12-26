@@ -1520,3 +1520,42 @@ navegador e o jogo abre o menu nesse instante; Esc de novo ou
 Continuar volta ao jogo). Ao fechar qualquer modal — mochila,
 livro, fogueira ou gráficos — o cursor trava de volta na mira,
 com novas tentativas após o cooldown do navegador.
+
+Na Camada 6 · v3, modo criativo para testes, ativado pelo menu
+inicial ("Modo criativo: desligado/ligado"). O save do criativo
+é separado do normal (namespace próprio para jogador e para as
+duas ilhas, marcado como criativo): ligar, jogar, recomeçar ou
+apagar no criativo nunca lê nem apaga o progresso normal, e
+voltar ao normal encontra tudo como estava. Alternar grava o
+modo vigente, preserva as configurações e recarrega já dentro
+do jogo.
+
+No criativo, qualquer ferramenta, veículo ou item está liberado
+na mochila sem custo: 99 de cada item empilhável (barco,
+jangada, barco a motor, torre, prensa, folha de projeto, pátio
+e todo o resto), as 18 ferramentas íntegras na barra e estoque
+reposto sozinho conforme usa, coloca, desmonta ou quebra.
+Receitas e projetos todos abertos: descobertas completas,
+caderno com todas as anotações, livro e páginas liberados,
+construção complexa e depósito de projeto em qualquer lugar,
+sem depender de mesa, pátio ou melhorias do aparato (se houver
+pátio, as melhorias constam completas). O foguete continua
+sendo só desenho futuro: no criativo dá para desenhar e abrir o
+projeto, mas as peças ainda não existem nesta camada — nada de
+foguete fingido. Sem fome, sede ou desgaste no criativo: corpo
+sempre inteiro, ferramenta nunca gasta e combustível de tocha,
+lampião e motor não consome.
+
+Voar é com 2 cliques rápidos na barra de espaço (no celular,
+duplo toque no PULAR): o primeiro toque ainda pula, o segundo
+rápido liga o voo; repetir desliga. Voando, Espaço/SUBIR sobe,
+Ctrl/C ou DESCER desce, Shift acelera (horizontal e vertical),
+sem gravidade, corrente, cansaço ou fraqueza, com colisão na
+altura do corpo e teto alto de teste. Descer até o chão, uma
+plataforma ou a superfície da água pousa e volta ao normal
+(terra ou nado); desligar no alto volta à gravidade. Embarcado
+não voa, e espaço com menu/modal aberto é da interface. Voar
+pelo canal entre as ilhas cruza igual ao barco e ao nado, com
+a travessia contínua pré-montando a ilha de destino. Selo no
+HUD mostra o modo e o estado do voo; sons de ligar, desligar e
+pousar nascem do evento real do voo.

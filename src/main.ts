@@ -21,9 +21,10 @@ import { GraphicsMenu } from './graphics-menu';
 import { sounds } from './audio';
 import { climateAt, humidityAt, type ClimateState } from './climate';
 import { coastMetrics, sourceDensity } from './density';
+import { CREATIVE_MODE_KEY } from './creative';
 import {
-  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ACTIVE_PROFILE, ISLAND_PROFILES,
-  ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
+  ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ACTIVE_PROFILE, CREATIVE_MODE,
+  ISLAND_PROFILES, ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
   destinationOffsetZ, setActiveIsland, shouldPreloadDestination,
   withIsland, type IslandId,
 } from './world';
@@ -585,6 +586,7 @@ let gameStarted = directStart;
 let menuOpenedDuringGame = false;
 const mainMenuEl = document.getElementById('main-menu');
 const menuStartBtn = document.getElementById('btn-menu-start');
+const menuCreativeBtn = document.getElementById('btn-menu-creative');
 const menuSubEl = document.getElementById('menu-sub');
 const menuNoteEl = document.getElementById('menu-note');
 const menuConfirmEl = document.getElementById('menu-confirm');
@@ -594,10 +596,18 @@ function refreshMainMenu(): void {
   if (menuStartBtn) {
     menuStartBtn.textContent = hasSaveNow() ? 'Continuar' : 'Iniciar';
   }
+  if (menuCreativeBtn) {
+    menuCreativeBtn.textContent = CREATIVE_MODE
+      ? 'Modo criativo: ligado — tocar volta ao normal'
+      : 'Modo criativo: desligado — tocar libera tudo p/ testes';
+    menuCreativeBtn.setAttribute('aria-pressed', String(CREATIVE_MODE));
+  }
   if (menuSubEl) {
-    menuSubEl.textContent = hasSaveNow()
-      ? `Progresso guardado — você está na ${ACTIVE_PROFILE.label.toLowerCase()}.`
-      : 'Sobreviva, construa e explore — da ilha desolada ao céu.';
+    menuSubEl.textContent = CREATIVE_MODE
+      ? 'Modo criativo para testes: tudo liberado, duplo espaço voa. Save separado — o progresso normal fica intacto.'
+      : hasSaveNow()
+        ? `Progresso guardado — você está na ${ACTIVE_PROFILE.label.toLowerCase()}.`
+        : 'Sobreviva, construa e explore — da ilha desolada ao céu.';
   }
 }
 function canPointerRelock(): boolean {
@@ -637,6 +647,28 @@ function startGame(): void {
   schedulePointerRelock();
 }
 menuStartBtn?.addEventListener('click', startGame);
+// Modo criativo (Camada 6 · v3): save separado do normal.
+// Alternar grava o modo vigente, preserva as configurações e
+// recarrega já dentro do jogo, no namespace certo — inventário
+// e estado nunca se misturam entre os modos.
+menuCreativeBtn?.addEventListener('click', () => {
+  sounds.ui('confirmar');
+  resources.saveNow();
+  try {
+    window.sessionStorage.setItem(
+      'ilha-configuracoes', JSON.stringify(graphics),
+    );
+    window.sessionStorage.setItem('ilha-iniciar-direto', '1');
+    if (CREATIVE_MODE) {
+      window.localStorage.removeItem(CREATIVE_MODE_KEY);
+    } else {
+      window.localStorage.setItem(CREATIVE_MODE_KEY, '1');
+    }
+  } catch {
+    // Sem armazenamento: recarregar mantém o modo atual.
+  }
+  window.location.reload();
+});
 document.getElementById('btn-menu-settings')
   ?.addEventListener('click', () => {
     sounds.ui('confirmar');
@@ -754,6 +786,21 @@ const fadeHint = () => hint?.classList.add('faded');
 player.onFirstInteract = () => window.setTimeout(fadeHint, 3500);
 window.setTimeout(fadeHint, 12000);
 
+// Selo do criativo no HUD + som do voo no evento real (v3).
+const creativeBadge = document.getElementById('creative-badge');
+const refreshCreativeBadge = (): void => {
+  if (!creativeBadge) return;
+  creativeBadge.hidden = !CREATIVE_MODE;
+  creativeBadge.textContent = player.isFlying
+    ? 'Modo criativo · voando — Espaço sobe · C desce · Shift acelera · duplo espaço pousa'
+    : 'Modo criativo · voo desligado — duplo espaço voa';
+};
+player.onFlightChange = (state) => {
+  sounds.creativeFlight(state);
+  refreshCreativeBadge();
+};
+refreshCreativeBadge();
+
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -817,7 +864,8 @@ function animate(): void {
       * player.position.z;
     if (shouldPreloadDestination(
       ACTIVE_ISLAND, player.position.x, player.position.z,
-    ) && (resources.isAboardBoat || player.swimming || along > 150)) {
+    ) && (resources.isAboardBoat || player.swimming
+      || player.isFlying || along > 150)) {
       startIncoming(otherIsland(ACTIVE_ISLAND));
     } else if (incoming && along < 55) {
       disposeBundle(incoming);
@@ -1067,10 +1115,12 @@ function animate(): void {
     })),
   terrainLodLow,
   seabed: terrain.userData.seabedStats ?? null,
+  creative: resources.creativeState(),
   player: {
     position: player.position.toArray(),
     submersion: player.submersion,
     swimming: player.swimming,
+    flying: player.isFlying,
     swimFatigue: player.swimFatigue,
     survival: resources.survivalState(),
   },
