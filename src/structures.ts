@@ -78,6 +78,22 @@ export function watchtowerHeadClearance(z: number): number {
   return watchtowerRoofUndersideY(z) - WATCHTOWER.platformY;
 }
 
+/**
+ * Apoio guiado da escada (v6): rampa contínua do pé da escada
+ * (z local 2,02, no chão) até a borda da plataforma (z 1,18,
+ * platformY). Degrau a degrau, correndo com quadro longo o
+ * passo pulava o apoio alcançável e atravessava a escada; a
+ * rampa lê a mesma subida em qualquer velocidade e o jogador
+ * é subdividido em subpassos curtos (player.ts).
+ */
+export function watchtowerLadderSupportY(lz: number): number | null {
+  const footZ = 2.02;
+  const topZ = WATCHTOWER.platformHalf;
+  if (lz < topZ - 0.16 || lz > footZ) return null;
+  const t = Math.min(1, Math.max(0, (footZ - lz) / (footZ - topZ)));
+  return t * WATCHTOWER.platformY;
+}
+
 /** Degraus da escada da frente: topo e z local de cada um. */
 export function watchtowerLadderSteps(): Array<{ topY: number; z: number }> {
   const steps: Array<{ topY: number; z: number }> = [];

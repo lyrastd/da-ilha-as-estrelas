@@ -68,3 +68,96 @@ export function handUseAction(state: HandUseState): HandUseAction {
 export function withinAimReach(distance: number, reach: number): boolean {
   return distance >= 0 && distance <= reach;
 }
+
+/**
+ * Estado do golpe da mão (Camada 6 · v6) — lógica pura.
+ *
+ * Causa do defeito apontado pelo Thiago ("a mão não está se
+ * movendo ao clicar com a ferramenta empunhada"): o
+ * setHoldAmount(null) chamado a cada quadro fora do espeto
+ * assando caía no mesmo caminho da prévia e APAGAVA o golpe
+ * recém-disparado pelo clique, antes de ele interpolar
+ * inicial→final. Aqui os três estados são separados:
+ * - golpe cronometrado (clique): inicial→final→inicial;
+ * - segurar (espeto assando): fração fixa enquanto segura;
+ * - prévia (bancada de closes): fração fixa para a foto.
+ * Soltar o segurar (null) NUNCA cancela o golpe do clique;
+ * segurar de verdade (fração) é que assume a pose.
+ */
+export class HandSwing {
+  private preview: number | null = null;
+  private hold: number | null = null;
+  private startedAt = 0;
+  private durationMs = 300;
+  private timedActive = false;
+
+  /** Clique: dispara o golpe cronometrado inicial→final→inicial. */
+  start(nowMs: number, durationMs: number): void {
+    this.preview = null;
+    this.hold = null;
+    this.startedAt = nowMs;
+    this.durationMs = Math.max(1, durationMs);
+    this.timedActive = true;
+  }
+
+  /**
+   * Segurar assando: fração fixa assume a pose. null é só
+   * "não está segurando" — não cancela golpe nenhum.
+   */
+  setHold(amount: number | null): void {
+    this.hold = amount === null
+      ? null
+      : Math.min(1, Math.max(0, amount));
+    if (amount !== null) this.timedActive = false;
+  }
+
+  /** Prévia da bancada: fração fixa, ou null devolve o normal. */
+  setPreview(amount: number | null): void {
+    this.preview = amount === null
+      ? null
+      : Math.min(1, Math.max(0, amount));
+    if (amount !== null) {
+      this.timedActive = false;
+      this.hold = null;
+    }
+  }
+
+  /** Troca de ferramenta/concha: nada herdado na nova mão. */
+  cancel(): void {
+    this.preview = null;
+    this.hold = null;
+    this.timedActive = false;
+  }
+
+  /** Golpe cronometrado ainda interpolando? */
+  get active(): boolean {
+    return this.timedActive;
+  }
+
+  /** Há pose fixa (segurar/prévia) mandando na mão? */
+  get held(): boolean {
+    return this.preview !== null || this.hold !== null;
+  }
+
+  /** Fração inicial→final agora (0 = inicial, 1 = final). */
+  amount(nowMs: number): number {
+    if (this.preview !== null) return this.preview;
+    if (this.hold !== null) return this.hold;
+    if (!this.timedActive) return 0;
+    const progress = (nowMs - this.startedAt) / this.durationMs;
+    if (progress >= 1) {
+      this.timedActive = false;
+      return 0;
+    }
+    if (progress <= 0) return 0;
+    // Ida e volta com a mesma suavização da prévia do editor
+    // (easeInOut por trecho), sem parada no fim: o tempo total
+    // continua sendo o tempo do golpe do jogo.
+    const easeInOut = (t: number): number => (t < 0.5
+      ? 2 * t * t
+      : 1 - Math.pow(-2 * t + 2, 2) / 2);
+    return progress < 0.5
+      ? easeInOut(progress * 2)
+      : easeInOut((1 - progress) * 2);
+  }
+}

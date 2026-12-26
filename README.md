@@ -1623,3 +1623,38 @@ Mão vazia, espeto sem comida pronta fora do fogo e concha
 vazia fora d'água fazem o gesto no ar, sem desgastar. Prompt
 e botão do celular nomeiam a ação da mão (COMER, BEBER,
 ENCHER, ASSAR, USAR).
+
+Na Camada 6 · v6, correção apontada pelo Thiago: a mão não se
+movia ao clicar com a ferramenta empunhada. A causa era o
+segurar do espeto: fora dele, o jogo soltava o segurar a cada
+quadro pelo mesmo caminho da prévia de closes, e isso apagava
+o golpe recém-disparado pelo clique antes de ele interpolar da
+posição inicial à final configuradas pelo Thiago. Golpe
+cronometrado, segurar assando e prévia viraram estados
+separados: soltar o segurar nunca cancela o clique, segurar de
+verdade é que assume a pose. Clique anima a mão/ferramenta
+sempre, mesmo no ar e mesmo clicando rápido demais para o
+próximo golpe valer; mão vazia também gesticula — o braço
+entra em quadro só durante o gesto, na pose da adaga sem a
+lâmina, e sai ao terminar. Desgaste continua só ao acertar.
+
+Ainda na v6, três defeitos apontados pelo Thiago. Subir a
+escada da torre correndo atravessava a escada: correndo a
+8 m/s com quadro longo, o passo pulava o degrau alcançável.
+Agora o jogador anda em subpassos curtos em qualquer
+velocidade, o apoio da escada é uma rampa guiada contínua do
+pé à plataforma e degraus/montantes barram quem entra por
+baixo ou de lado (e barram bicho sempre), sem empurrar quem
+está subindo. Ao mudar de ilha, o braço duplicava segurando
+outra ferramenta: o estado do viajante mandava o braço
+importado já zerado e o destino desenhava a mão procedural
+por cima do braço herdado; agora um braço só cruza, com a
+ferramenta empunhada preservada. E a certa distância a ilha
+se dividia em grandes blocos: a grade do terreno simplificado
+não fechava o pedaço, a normal era de face em triângulo
+grande e uma saia vertical de 2,5 m desenhava a grade.
+Grade fechando o pedaço inteiro, normal suave analítica, cor
+amansada com a distância e costura só da diferença de altura
+— longe a ilha lê contínua, sem padrão de blocos repetidos.
+No modo criativo, mão vazia escolhida no scroll fica vazia:
+o criativo semeia a mão uma vez só, sem reequipar por cima.

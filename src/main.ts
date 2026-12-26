@@ -1193,6 +1193,15 @@ function animate(): void {
   hand: resources.handState(),
 });
 (window as unknown as {
+  __ilhaMao?: () => unknown;
+}).__ilhaMao = () => resources.handState();
+(window as unknown as {
+  __ilhaTorreCorrida?: () => unknown;
+}).__ilhaTorreCorrida = () => resources.benchTowerRun();
+(window as unknown as {
+  __ilhaGolpePreview?: (amount: number | null) => unknown;
+}).__ilhaGolpePreview = (amount) => resources.benchSwingPreview(amount);
+(window as unknown as {
   __ilhaBarco?: () => unknown;
 }).__ilhaBarco = () => resources.boatState();
 (window as unknown as {

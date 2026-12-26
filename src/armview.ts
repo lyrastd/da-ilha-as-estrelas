@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { buildToolModels } from './handview';
 import type { ToolKind } from './items';
+import { HandSwing } from './hand-use';
 // Braço importado enxugado (só direito, animações usadas, textura
 // 256px) embutido em base64 no HTML único via assetsInlineLimit.
 // PSX First Person Arms, de Drillimpact, licença CC0 — ver README.
@@ -306,10 +307,18 @@ export class ArmView {
   private kind: ToolKind | null = null;
   private showShell = false;
   private waterVisible = false;
-  private swingStartedAt = 0;
-  private swingDurationMs = 300;
+  // Estado do golpe separado do segurar/prévia (v6): soltar o
+  // segurar a cada quadro não apaga mais o golpe do clique.
+  private swingState = new HandSwing();
   private swingKind: ToolKind | null = null;
-  private previewSwingAmount: number | null = null;
+  // Relógio do jogo (v6): o golpe avança pelo dt dos quadros,
+  // não pelo relógio real — com quadro lento ele não some
+  // entre um quadro e outro; sempre interpola na tela.
+  private clockMs = 0;
+  // Mão vazia também gesticula no clique (v6): o braço entra
+  // em quadro só durante o gesto, na pose da adaga dele sem a
+  // lâmina — fora do gesto, nada na tela como antes.
+  private swingEmpty = false;
   private aspect = 16 / 9;
   private wrap: THREE.Group | null = null;
 
@@ -502,9 +511,9 @@ export class ArmView {
     if (kind !== this.kind || shell !== this.showShell) {
       // Trocar de ferramenta/concha no meio do golpe cancela a
       // interpolação: a nova empunhadura nasce na inicial dela.
-      this.swingStartedAt = 0;
+      this.swingState.cancel();
       this.swingKind = null;
-      this.previewSwingAmount = null;
+      this.swingEmpty = false;
     }
     this.kind = kind;
     this.showShell = shell;
@@ -514,16 +523,19 @@ export class ArmView {
 
   private applyShow(): void {
     if (!this.ready) return;
-    const encaixe = this.currentPose();
-    this.group.visible = encaixe !== null;
-    if (!encaixe) return;
+    // Visibilidade ANTES do retorno de mão vazia (v6): sem
+    // isso, a concha da empunhadura anterior continuava
+    // visível flutuando ao lado do punho no gesto vazio.
     this.toolHolder.visible = !this.showShell;
     this.shellHolder.visible = this.showShell;
     for (const [kind, model] of this.tools) {
       model.visible = !this.showShell && kind === this.kind;
     }
     this.shell.visible = this.showShell;
-    this.shellWater.visible = this.waterVisible;
+    this.shellWater.visible = this.showShell && this.waterVisible;
+    const encaixe = this.currentPose();
+    this.group.visible = encaixe !== null;
+    if (!encaixe) return;
     // Composição na tela: ferramenta na composição do jogo; concha
     // na composição que o Thiago ajustou no editor (concha.tela).
     if (this.wrap) {
@@ -560,11 +572,18 @@ export class ArmView {
    * leva o peso da ferramenta). Sem clipe genérico por baixo.
    */
   swing(durationSeconds = 0.3): void {
-    if (!this.ready || !this.kind || this.showShell) return;
-    this.previewSwingAmount = null;
+    if (!this.ready || this.showShell) return;
     this.swingKind = this.kind;
-    this.swingDurationMs = Math.max(1, durationSeconds * 1000);
-    this.swingStartedAt = performance.now();
+    this.swingEmpty = !this.kind;
+    this.swingState.start(
+      this.clockMs, Math.max(1, durationSeconds * 1000),
+    );
+    // Mão vazia: o gesto aparece já no quadro do clique,
+    // sem ferramenta nem concha herdadas visíveis.
+    if (this.swingEmpty) {
+      this.applyShow();
+      this.group.visible = true;
+    }
   }
 
   /**
@@ -574,7 +593,11 @@ export class ArmView {
    * fração conforme o clique pressionado/solto.
    */
   setHoldAmount(amount: number | null): void {
-    this.previewSwing(amount);
+    this.swingState.setHold(amount);
+    if (amount !== null) {
+      this.swingKind = null;
+      this.swingEmpty = false;
+    }
   }
 
   /** Carne no espeto: visível, cor do assado e giro da virada. */
@@ -586,40 +609,39 @@ export class ArmView {
 
   /** Bancada de closes: fixa o golpe numa fração inicial→final. */
   previewSwing(amount: number | null): void {
-    this.previewSwingAmount = amount === null
-      ? null
-      : Math.min(1, Math.max(0, amount));
-    this.swingStartedAt = 0;
-    this.swingKind = null;
+    this.swingState.setPreview(amount);
+    if (amount !== null) {
+      this.swingKind = null;
+      // Prévia de mão vazia também aparece (close do gesto).
+      this.swingEmpty = !this.kind && !this.showShell;
+      if (this.swingEmpty) this.group.visible = true;
+    } else {
+      this.swingEmpty = false;
+    }
+  }
+
+  /** Fração do golpe agora, para bancada conferir o clique. */
+  get swingFraction(): number {
+    return this.swingAmount();
   }
 
   /** Fração inicial→final agora (0 = inicial, 1 = final). */
   private swingAmount(): number {
-    if (this.previewSwingAmount !== null) return this.previewSwingAmount;
-    if (!this.swingStartedAt || this.swingKind !== this.kind) return 0;
-    const progress = (performance.now() - this.swingStartedAt)
-      / this.swingDurationMs;
-    if (progress >= 1) {
-      this.swingStartedAt = 0;
+    const amount = this.swingState.amount(this.clockMs);
+    if (!this.swingState.active && !this.swingState.held) {
+      // Golpe terminou: a próxima pose é o repouso (ou nada,
+      // na mão vazia — o braço sai de quadro).
       this.swingKind = null;
-      return 0;
+      this.swingEmpty = false;
     }
-    // Ida e volta com a mesma suavização da prévia do editor
-    // (easeInOut por trecho), sem parada no fim: o tempo total
-    // continua sendo o tempo do golpe do jogo.
-    const easeInOut = (t: number): number => (t < 0.5
-      ? 2 * t * t
-      : 1 - Math.pow(-2 * t + 2, 2) / 2);
-    return progress < 0.5
-      ? easeInOut(progress * 2)
-      : easeInOut((1 - progress) * 2);
+    return amount;
   }
 
   /** Pose atual: concha fixa, ou inicial↔final interpolada. */
   private currentPose(): Encaixe | null {
     if (this.showShell) return ENCAIXE_CONCHA;
-    if (!this.kind) return null;
-    const poses = POSES_GOLPE[this.kind];
+    if (!this.kind && !this.swingEmpty) return null;
+    const poses = POSES_GOLPE[this.kind ?? 'adaga'];
     const amount = this.swingAmount();
     if (amount <= 0) return poses.inicial;
     if (amount >= 1) return poses.final;
@@ -680,7 +702,8 @@ export class ArmView {
       .multiply(q(braco.cotovelo, 0, 0));
   }
 
-  update(_dt: number): void {
+  update(dt: number): void {
+    this.clockMs += Math.max(0, dt) * 1000;
     if (!this.ready || !this.mixer) return;
     // Troca de base só na virada concha↔ferramenta: aplica o
     // clipe congelado uma vez. O mixer NÃO roda por quadro —
@@ -690,8 +713,9 @@ export class ArmView {
     if (this.relax && this.idle && this.showShell !== this.shellPoseActive) {
       this.shellPoseActive = this.showShell;
       if (this.showShell) {
-        this.swingStartedAt = 0;
+        this.swingState.cancel();
         this.swingKind = null;
+        this.swingEmpty = false;
         this.idle.enabled = false;
         this.relax.reset();
         this.relax.enabled = true;
@@ -745,6 +769,8 @@ export class ArmView {
       }
     }
     const encaixe = this.currentPose();
+    // Mão vazia só aparece durante o gesto do clique (v6).
+    this.group.visible = encaixe !== null;
     if (encaixe) this.applyPose(encaixe);
   }
 }

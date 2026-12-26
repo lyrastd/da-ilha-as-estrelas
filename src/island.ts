@@ -351,6 +351,41 @@ function makeSeabedMaterial(): THREE.MeshStandardMaterial {
 }
 
 /**
+ * Material do terreno longe (v6): o contraste amansa com a
+ * distância — cor dessatura e clareia de leve rumo ao tom
+ * médio da ilha, por cima da névoa do clima. Longe, nenhum
+ * pedaço se lê como bloco de cor própria; a transição
+ * detalhado→simplificado é de leitura, não de grade.
+ */
+function makeTerrainLodMaterial(): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 1,
+    // Fita de costura fina vale dos dois lados sem duplicar
+    // triângulo (v6).
+    side: THREE.DoubleSide,
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vLodWorld;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vLodWorld = (modelMatrix * vec4(position, 1.0)).xyz;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vLodWorld;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float lodDist = distance(cameraPosition, vLodWorld);
+        float lodSoft = smoothstep(70.0, 190.0, lodDist);
+        float lodGray = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        vec3 lodMean = vec3(lodGray) * vec3(0.90, 1.06, 0.84);
+        diffuseColor.rgb = mix(
+          diffuseColor.rgb, lodMean, lodSoft * 0.22);`);
+  };
+  material.customProgramCacheKey = () => 'terreno-lod-suave-v6';
+  return material;
+}
+
+/**
  * Terreno em pedaços por região (12×12 na triplicada; passo igual no dobro): a mesma malha facetada de sempre,
  * só partida por região para o corte pelo enquadramento descartar
  * o que está atrás da câmera — eram 72 mil triângulos desenhados
@@ -411,6 +446,7 @@ export function* buildTerrainSteps(
   // ilha; no monte/buraco, a deformação escreve normal suave por
   // vértice e a luz interpola entre vértices, sem linha dura.
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  const lodMat = makeTerrainLodMaterial();
   const seabedMat = makeSeabedMaterial();
   group.name = 'terreno';
   yield;
@@ -523,7 +559,7 @@ export function* buildTerrainSteps(
       // vizinho detalhado). Longe ela desenha; perto, a malha
       // de sempre. Pedaço com terra mexida nunca simplifica —
       // buraco, monte e casca ficam intactos.
-      const lod = buildTerrainLodTile(minX, minZ, tileSize, mat, seabedMat);
+      const lod = buildTerrainLodTile(minX, minZ, tileSize, lodMat, seabedMat);
       lod.userData.tileCenter = mesh.userData.tileCenter;
       mesh.userData.lodMesh = lod;
       mesh.userData.seabedLodMesh = lod.userData.seabedMesh ?? null;
@@ -538,65 +574,123 @@ export function* buildTerrainSteps(
 }
 
 /**
- * Pedaço simplificado do terreno: mesma altura/cor, passo 2×.
- * Terra e leito separados como no detalhado (v8): o LOD do
- * fundo obedece à mesma proximidade, nunca desenha bloco longe
- * sob a água transparente.
+ * Pedaço simplificado do terreno (v6 refeito): mesma altura
+ * analítica, grade fechando o pedaço INTEIRO (antes o passo
+ * não dividia o pedaço e sobrava uma faixa descoberta de
+ * ~1,1 m entre pedaços), normal SUAVE analítica por vértice
+ * (antes normal de face em triângulo grande = faceta/bloco
+ * legível de longe) e cor amansada rumo à média. A costura
+ * com o vizinho detalhado é uma fita só da diferença de
+ * altura entre a borda grossa e a fina — antes era uma saia
+ * vertical de 2,5 m em volta de cada pedaço, desenhando a
+ * grade de blocos na ilha inteira vista de longe.
+ * Terra e leito separados como no detalhado (v8).
  */
 function buildTerrainLodTile(
   minX: number, minZ: number, tileSize: number,
   mat: THREE.Material,
   seabedMat: THREE.Material,
 ): THREE.Group {
-  const step = (CONFIG.island.terrainSize
-    / CONFIG.island.terrainSegments) * 2;
-  const div = Math.max(1, Math.round(tileSize / step));
-  const land = { pos: [] as number[], col: [] as number[] };
-  const sea = { pos: [] as number[], col: [] as number[] };
-  const point = (ix: number, iz: number) => {
-    const x = minX + ix * step;
-    const z = minZ + iz * step;
+  const div = 4;
+  const step = tileSize / div;
+  interface LodPoint {
+    x: number; y: number; z: number;
+    c: THREE.Color; n: THREE.Vector3;
+    slope: number; variation: number;
+  }
+  const land = { pos: [] as number[], col: [] as number[], nor: [] as number[] };
+  const sea = { pos: [] as number[], col: [] as number[], nor: [] as number[] };
+  const pointAt = (x: number, z: number): LodPoint => {
     const y = terrainHeight(x, z);
-    const c = terrainColor(
-      x, z, y, terrainSlope(x, z), terrainVariationAt(x, z),
-    );
-    return { x, y, z, c };
+    // Cor amansada: variação e inclinação puxadas para a média,
+    // para o pedaço longe não virar mancha de cor própria.
+    const variation = lerp(terrainVariationAt(x, z), 0.5, 0.55);
+    // Inclinação e normal suave das MESMAS quatro amostras:
+    // metade do custo de amostrar cada uma por sua conta.
+    const e = 1.2;
+    const dx = terrainHeight(x + e, z) - terrainHeight(x - e, z);
+    const dz = terrainHeight(x, z + e) - terrainHeight(x, z - e);
+    const slope = (Math.hypot(dx, dz) / (2 * e)) * 0.85;
+    const n = new THREE.Vector3(
+      -dx / (2 * e), 1, -dz / (2 * e),
+    ).normalize();
+    const c = terrainColor(x, z, y, slope, variation);
+    return { x, y, z, c, n, slope, variation };
   };
+  const grid: LodPoint[][] = [];
+  for (let iz = 0; iz <= div; iz++) {
+    const row: LodPoint[] = [];
+    for (let ix = 0; ix <= div; ix++) {
+      row.push(pointAt(minX + ix * step, minZ + iz * step));
+    }
+    grid.push(row);
+  }
   const push = (
-    target: typeof land, pt: ReturnType<typeof point>, dy = 0,
-  ) => {
-    target.pos.push(pt.x, pt.y + dy, pt.z);
+    target: typeof land, pt: LodPoint, yOverride?: number,
+  ): void => {
+    target.pos.push(pt.x, yOverride ?? pt.y, pt.z);
     target.col.push(pt.c.r, pt.c.g, pt.c.b);
+    target.nor.push(pt.n.x, pt.n.y, pt.n.z);
   };
+  const isSea = (pts: LodPoint[]): boolean =>
+    pts.every((pt) => pt.y < -0.35);
   for (let iz = 0; iz < div; iz++) {
     for (let ix = 0; ix < div; ix++) {
-      const a = point(ix, iz);
-      const b = point(ix, iz + 1);
-      const c = point(ix + 1, iz);
-      const d = point(ix + 1, iz + 1);
-      const target = a.y < -0.35 && b.y < -0.35
-        && c.y < -0.35 && d.y < -0.35 ? sea : land;
+      const a = grid[iz][ix];
+      const b = grid[iz + 1][ix];
+      const c = grid[iz][ix + 1];
+      const d = grid[iz + 1][ix + 1];
+      const target = isSea([a, b, c, d]) ? sea : land;
       push(target, a); push(target, b); push(target, c);
       push(target, b); push(target, d); push(target, c);
     }
   }
-  // Saia de 2,5 m na borda: a junta com o vizinho detalhado
-  // nunca abre fresta para o céu/oceano.
-  const edge: ReturnType<typeof point>[] = [];
-  for (let i = 0; i <= div; i++) edge.push(point(i, 0));
-  for (let i = 1; i <= div; i++) edge.push(point(div, i));
-  for (let i = div - 1; i >= 0; i--) edge.push(point(i, div));
-  for (let i = div - 1; i >= 1; i--) edge.push(point(0, i));
-  for (let i = 0; i < edge.length; i++) {
-    const a = edge[i];
-    const b = edge[(i + 1) % edge.length];
-    // Saia do leito obedece à proximidade junto do leito; saia
-    // da costa fica com a terra para não abrir fresta na praia.
-    const target = a.y < -0.35 && b.y < -0.35 ? sea : land;
-    push(target, a); push(target, b); push(target, a, -2.5);
-    push(target, b); push(target, b, -2.5); push(target, a, -2.5);
-    push(target, a); push(target, a, -2.5); push(target, b);
-    push(target, b); push(target, a, -2.5); push(target, b, -2.5);
+  // Fita de costura: entre a borda grossa deste pedaço e a
+  // borda fina do vizinho detalhado, só a diferença de altura
+  // — nunca parede. Subdivide cada trecho grosso e liga o
+  // ponto fino (altura real) ao mesmo x/z na altura grossa.
+  const finePerCoarse = 2;
+  const ribbon = (from: LodPoint, to: LodPoint): void => {
+    for (let i = 0; i < finePerCoarse; i++) {
+      const t0 = i / finePerCoarse;
+      const t1 = (i + 1) / finePerCoarse;
+      // Ponto fino barato: só a altura real; cor/normal vêm
+      // interpoladas da borda grossa (a fita é costura, não
+      // superfície) — sem isso a pré-montagem da ilha de
+      // destino pesava na travessia.
+      const fineAt = (t: number): LodPoint => {
+        const x = lerp(from.x, to.x, t);
+        const z = lerp(from.z, to.z, t);
+        const y = terrainHeight(x, z);
+        const slope = lerp(from.slope, to.slope, t);
+        const variation = lerp(from.variation, to.variation, t);
+        return {
+          x, y, z,
+          c: terrainColor(x, z, y, slope, variation),
+          n: from.n.clone().lerp(to.n, t).normalize(),
+          slope, variation,
+        };
+      };
+      const fine0 = fineAt(t0);
+      const fine1 = fineAt(t1);
+      const coarseY0 = lerp(from.y, to.y, t0);
+      const coarseY1 = lerp(from.y, to.y, t1);
+      if (Math.abs(fine0.y - coarseY0) < 0.015
+        && Math.abs(fine1.y - coarseY1) < 0.015) continue;
+      const target = isSea([fine0, fine1]) ? sea : land;
+      // Material de dois lados: a fita fina vale dos dois
+      // lados da costura com dois triângulos só.
+      push(target, fine0); push(target, fine1);
+      push(target, fine0, coarseY0);
+      push(target, fine1); push(target, fine1, coarseY1);
+      push(target, fine0, coarseY0);
+    }
+  };
+  for (let i = 0; i < div; i++) {
+    ribbon(grid[0][i], grid[0][i + 1]);
+    ribbon(grid[div][i + 1], grid[div][i]);
+    ribbon(grid[i + 1][0], grid[i][0]);
+    ribbon(grid[i][div], grid[i + 1][div]);
   }
   const group = new THREE.Group();
   group.name = 'terreno-lod';
@@ -610,7 +704,8 @@ function buildTerrainLodTile(
       new THREE.Float32BufferAttribute(data.pos, 3));
     geo.setAttribute('color',
       new THREE.Float32BufferAttribute(data.col, 3));
-    geo.computeVertexNormals();
+    geo.setAttribute('normal',
+      new THREE.Float32BufferAttribute(data.nor, 3));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, material);
     mesh.receiveShadow = true;

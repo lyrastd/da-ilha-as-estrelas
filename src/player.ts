@@ -572,7 +572,25 @@ export class Player {
     this.applyCamera();
   }
 
+  /**
+   * Subpassos curtos (v6): correndo a 8 m/s com quadro de
+   * 50 ms o passo era 0,40 m e pulava o apoio da escada da
+   * torre — atravessava correndo. Fatiar o quadro em passos
+   * de no máximo ~0,14 m faz colisão/apoio valerem em
+   * qualquer velocidade e qualquer taxa de quadros.
+   */
   update(dt: number): void {
+    const maxStepDt = 0.14 / CONFIG.player.runSpeed;
+    if (!this.boatMode && !this.flying && dt > maxStepDt) {
+      const steps = Math.ceil(dt / maxStepDt);
+      const subDt = dt / steps;
+      for (let i = 0; i < steps; i++) this.updateStep(subDt);
+      return;
+    }
+    this.updateStep(dt);
+  }
+
+  private updateStep(dt: number): void {
     this.tremorTime += dt;
     if (this.boatMode) {
       this.flying = false;

@@ -106,6 +106,7 @@ import {
 } from './boats';
 import {
   WATCHTOWER, watchtowerGuardColliders, watchtowerLadderSteps,
+  watchtowerLadderSupportY,
   watchtowerRoofRotationX,
 } from './structures';
 import {
@@ -916,6 +917,8 @@ export class ResourceSystem {
   private looseParts: LoosePart[] = [];
   private discoveries = new Set<string>();
   private equippedId: string | null = null;
+  /** Criativo já semeou a mão uma vez: mão vazia do scroll fica vazia (v6). */
+  private creativeHandSeeded = false;
   /** Resto do scroll do mouse aguardando virar passo (v4). */
   private wheelAccumulated = 0;
   private fusionSelection: ConstructionSelection = {};
@@ -1369,6 +1372,11 @@ export class ResourceSystem {
     const handGroup = this.handGroup;
     handGroup.removeFromParent();
     this.handGroup = new THREE.Group();
+    // Captura ANTES de zerar (v6): zerar primeiro mandava
+    // armView null no viajante e o destino desenhava a mão
+    // procedural POR CIMA do braço importado herdado no grupo
+    // — dois braços, um com outra ferramenta.
+    const armView = this.armView;
     this.armView = null;
     return {
       inventory: this.inventory,
@@ -1400,7 +1408,7 @@ export class ResourceSystem {
         shell: this.shellModel,
         shellWater: this.shellWaterMesh,
         skewerMeat: this.fallbackSkewerMeat,
-        armView: this.armView,
+        armView,
       },
     };
   }
@@ -1420,6 +1428,7 @@ export class ResourceSystem {
     this.discoveries.add(this.islandId === 'vila' ? 'vila' : 'retorno');
     this.equippedId = state.equippedId;
     this.shellEquipped = state.shellEquipped;
+    this.creativeHandSeeded = true;
     this.exploration.state.bookTaken = state.bookTaken;
     this.exploration.state.pagesTaken = [...state.pagesTaken];
     this.bookPage = state.bookPage;
@@ -1779,8 +1788,14 @@ export class ResourceSystem {
         }
       }
     }
-    if (!this.equippedId && !this.shellEquipped) {
+    // Só semeia a mão na primeira liberação: depois, mão vazia
+    // escolhida no scroll é escolha do jogador e fica vazia —
+    // reequipar a cada quadro apagava o gesto de mão vazia (v6).
+    if (this.equippedId || this.shellEquipped) {
+      this.creativeHandSeeded = true;
+    } else if (!this.creativeHandSeeded) {
       this.equippedId = this.crafted[0]?.id ?? null;
+      this.creativeHandSeeded = true;
       changed = true;
     }
     for (const key of [
@@ -1978,9 +1993,16 @@ export class ResourceSystem {
         if (Math.abs(lx) <= WATCHTOWER.platformHalf
           && Math.abs(lz) <= WATCHTOWER.platformHalf
           && top <= feetY + 0.68) candidates.push(top);
-        // Escada da frente: degraus físicos subindo para a
-        // plataforma, entrando pela abertura do parapeito (v5).
+        // Escada da frente (v5 degraus, v6 rampa guiada): o
+        // apoio é a rampa contínua pé→plataforma, então subir
+        // correndo não pula o degrau alcançável nem atravessa
+        // a escada — a subida é guiada em qualquer velocidade.
         if (Math.abs(lx) <= 0.52) {
+          const ramp = watchtowerLadderSupportY(lz);
+          if (ramp !== null) {
+            const rampTop = baseY + ramp;
+            if (rampTop <= feetY + 0.68) candidates.push(rampTop);
+          }
           for (const step of watchtowerLadderSteps()) {
             const stepTop = baseY + step.topY;
             if (Math.abs(lz - step.z) <= 0.24
@@ -2079,6 +2101,51 @@ export class ResourceSystem {
             bottomY: baseY + guard.bottomY,
             topY: baseY + guard.topY,
           });
+        }
+        // Escada sólida (v6): montantes e degraus barram quem
+        // entra por baixo ou de lado e barram bicho sempre.
+        // Quem está subindo pela rampa (pés perto do apoio
+        // guiado) não é empurrado pelos próprios degraus.
+        const pdx = this.lastPlayerPos.x - pl.x;
+        const pdz = this.lastPlayerPos.z - pl.z;
+        const plx = pdx * cos - pdz * sin;
+        const plz = pdx * sin + pdz * cos;
+        const pFeet = this.lastPlayerPos.y - CONFIG.player.eyeHeight;
+        const rampHere = watchtowerLadderSupportY(plz)
+          ?? (plz > 2.02 ? 0 : null);
+        const climbing = audience === 'player'
+          && Math.abs(plx) <= 0.75
+          && plz <= 2.5
+          && rampHere !== null
+          && pFeet >= baseY + rampHere - 0.9;
+        if (!climbing) {
+          const pushLadder = (
+            lx: number, lz: number, radius: number,
+            bottomY: number, topY: number,
+          ): void => {
+            out.push({
+              x: pl.x + lx * cos + lz * sin,
+              z: pl.z - lx * sin + lz * cos,
+              radius,
+              bottomY: baseY + bottomY,
+              topY: baseY + topY,
+            });
+          };
+          for (const step of watchtowerLadderSteps()) {
+            for (const lx of [-0.36, 0, 0.36]) {
+              pushLadder(lx, step.z, 0.2, step.topY - 0.1, step.topY);
+            }
+          }
+          for (const sx of [-0.48, 0.48]) {
+            for (let i = 0; i <= 4; i++) {
+              const t = i / 4;
+              pushLadder(
+                sx, 1.86 + (0.92 - 1.86) * t, 0.09,
+                0.12 + (3.05 - 0.12) * t - 0.12,
+                0.12 + (3.05 - 0.12) * t + 0.12,
+              );
+            }
+          }
         }
       }
       if (pl.collapsed && (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'
@@ -7823,6 +7890,13 @@ export class ResourceSystem {
       equippedId: this.equippedId,
       shellEquipped: this.shellEquipped,
       handUse: this.currentHandUse(),
+      swingT: this.swingT,
+      armSwing: this.armView?.swingFraction ?? null,
+      armReady: !!this.armView?.ready,
+      // Um braço só (v6): importado visível XOR procedural.
+      armVisible: !!this.armView?.group.visible,
+      fallbackVisible: [...this.handModels.values()]
+        .filter((model) => model.visible).length,
       tools: this.crafted.map((c) => toolDisplayName(c)),
     };
   }
@@ -7899,6 +7973,56 @@ export class ResourceSystem {
         helmEye: boatHelmEye('barco_motor', boat),
       } : null,
       boatState: this.boatState(),
+      hand: this.handState(),
+    };
+  }
+
+  /**
+   * Bancada v6: torre em chão firme com a escada de frente
+   * para o jogador e ponto de partida para subir correndo.
+   */
+  /** Bancada: congela o golpe numa fração para o close. */
+  benchSwingPreview(amount: number | null): Record<string, unknown> {
+    this.armView?.previewSwing(amount);
+    return this.handState();
+  }
+
+  benchTowerRun(): Record<string, unknown> {
+    const p = this.lastPlayerPos;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    this.placed = this.placed.filter((pl) => pl.kind !== 'torre_vigia');
+    const towerX = p.x + dir.x * 10;
+    const towerZ = p.z + dir.z * 10;
+    const tower: PlacedStructure = {
+      kind: 'torre_vigia',
+      x: towerX,
+      y: this.groundHeightAt(towerX, towerZ),
+      z: towerZ,
+      // Frente local +Z apontando de volta para o jogador.
+      rot: Math.atan2(-dir.x, -dir.z),
+      integrity: 2,
+    };
+    this.placed.push(tower);
+    this.boatAboard = null;
+    this.deckBoat = null;
+    this.onBoatMode?.(false);
+    this.rebuildPlaced();
+    this.refreshPrompt();
+    this.save();
+    const startX = towerX - dir.x * 5;
+    const startZ = towerZ - dir.z * 5;
+    return {
+      tower: {
+        x: tower.x, y: tower.y, z: tower.z, rot: tower.rot,
+        platformY: tower.y + WATCHTOWER.platformY,
+      },
+      start: {
+        x: startX, z: startZ,
+        y: this.groundHeightAt(startX, startZ) + CONFIG.player.eyeHeight,
+        yaw: Math.atan2(-dir.x, -dir.z),
+      },
       hand: this.handState(),
     };
   }
@@ -12072,7 +12196,11 @@ export class ResourceSystem {
     // Golpe da ferramenta grande é mais lento (peso): a mesma
     // duração vale para a interpolação inicial→final do braço
     // importado e para o gesto do conjunto na mão procedural.
-    const swingSpeed = 3.4 * toolSwingFactor(this.equipped()?.kind ?? 'adaga');
+    // Mão vazia gesticula um pouco mais devagar, para o gesto
+    // ler na tela (v6); ferramenta segue o peso dela.
+    const swingSpeed = this.equipped()
+      ? 3.4 * toolSwingFactor(this.equipped()!.kind)
+      : 2.2;
     if (this.swingT < this.prevSwingT) this.armView?.swing(1 / swingSpeed);
     this.prevSwingT = this.swingT;
     // Espeto assando: a fração inicial→final é a do clique
