@@ -1593,3 +1593,33 @@ e o som de troca nasce do evento. Com modal, menu ou livro
 abertos o scroll é da interface, não troca ferramenta; entalhe
 do mouse é um passo e trackpad soma deltas pequenos até um
 passo, sem pular ferramentas.
+
+Na Camada 6 · v5, correções apontadas pelo Thiago. O teto da
+torre de vigia subiu de verdade: a face de baixo do telhado
+fica a mais de 2,2 m da plataforma em qualquer ponto dela,
+inclusive na borda onde a escada chega — subir não atravessa
+mais o teto para entrar. O topo ganhou parapeito de verdade
+(trilho de cima e do meio, montantes, colisão na mesma medida
+do visual) em volta da plataforma, com abertura só na frente,
+onde a escada chega: quem sobe entra pela abertura e o
+parapeito do fundo e dos lados para o passo, sem passar direto
+e cair do topo andando. No chão, embaixo da torre, o parapeito
+não vira parede invisível. Pular por cima continua possível —
+o parapeito para o passo, não é grade fechada.
+
+O clique passou a interagir conforme o que o jogador está
+segurando: espeto com carne/peixe assado (ou queimado) come
+direto do espeto, levando à boca e consumindo na mordida, com
+o som de comer do evento (E mirando a fogueira continua
+coletando para a mochila); espeto com comida crua sobre fogo
+aceso assa segurando o clique, como antes; concha com água
+bebe em qualquer lugar, não só na água, e concha vazia enche
+na água/chuva; ferramenta (faca, lança, machado...) bate ou
+usa conforme o que a mira alcança — dentro do alcance da mira,
+sem folga extra — com animação de golpe sempre, mesmo mirando
+no ar sem acertar nada e mesmo clicando rápido demais para o
+próximo golpe valer. Desgaste só ao acertar, como já era.
+Mão vazia, espeto sem comida pronta fora do fogo e concha
+vazia fora d'água fazem o gesto no ar, sem desgastar. Prompt
+e botão do celular nomeiam a ação da mão (COMER, BEBER,
+ENCHER, ASSAR, USAR).

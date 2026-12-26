@@ -1368,6 +1368,9 @@ export interface CircleCollider {
   /** Só colide se os pés do jogador estiverem abaixo desta altura
    *  (paredes do naufrágio/mesa: em cima da plataforma, não empurra). */
   topY?: number;
+  /** Só colide se o corpo alcança esta altura (parapeito da torre
+   *  de vigia, v5: no chão, embaixo dela, não é parede invisível). */
+  bottomY?: number;
   /** Colisor esférico (copa): centro e raio vertical; o raio XZ
    *  efetivo encolhe perto do topo/base da esfera. */
   centerY?: number;
@@ -1391,6 +1394,7 @@ export function colliderRadiusAt(
   feetY: number,
   bodyHeight = 1.7,
 ): number {
+  if (c.bottomY !== undefined && feetY + bodyHeight <= c.bottomY) return 0;
   if (c.centerY === undefined || c.verticalRadius === undefined) return c.radius;
   const nearestY = clamp(c.centerY, feetY, feetY + bodyHeight);
   const dy = nearestY - c.centerY;

@@ -1021,6 +1021,8 @@ export interface AnimalObstacle {
   radius: number;
   /** Só bloqueia abaixo desta altura (topo da pedra/plataforma). */
   topY?: number;
+  /** Só bloqueia corpo que alcança esta altura (parapeito, v5). */
+  bottomY?: number;
   /** Esfera (copa): centro e raio vertical. */
   centerY?: number;
   verticalRadius?: number;
@@ -1033,6 +1035,8 @@ export function animalObstacleRadius(
   bodyHeight: number,
 ): number {
   if (obstacle.radius <= 0) return 0;
+  if (obstacle.bottomY !== undefined
+    && feetY + bodyHeight <= obstacle.bottomY) return 0;
   if (obstacle.topY !== undefined && feetY >= obstacle.topY - 0.08) return 0;
   if (obstacle.centerY === undefined || obstacle.verticalRadius === undefined) {
     return obstacle.radius;

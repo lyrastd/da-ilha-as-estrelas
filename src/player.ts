@@ -458,6 +458,11 @@ export class Player {
       // Parede com topo (casco/mesa/pedra): em cima da plataforma
       // não empurra — dá para pousar e ficar sobre a pedra.
       if (c.topY !== undefined && feetY >= c.topY - 0.02) continue;
+      // Parapeito alto (torre, v5): só empurra quem já subiu até
+      // ele — no chão, embaixo da torre, não é parede invisível.
+      // Altura do corpo inteiro (olho a 1,7 m, cabeça um pouco
+      // acima), não só o tronco usado na copa abaixo.
+      if (c.bottomY !== undefined && feetY + 1.82 <= c.bottomY) continue;
       // Copa esférica: raio efetivo conforme a altura do tronco do
       // corpo (não a cabeça — passar sob a copa roçando não é parede;
       // pular/subir pedra para dentro dela colide).

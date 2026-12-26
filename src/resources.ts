@@ -71,6 +71,9 @@ import {
   SHELL_HAND_ENTRY, nextHandEntry, wheelSteps,
 } from './hand-cycle';
 import {
+  handUseAction, withinAimReach, type HandUseAction,
+} from './hand-use';
+import {
   advanceSurvival, drinkWater, eatFood, initialSurvival, isFoodId,
   normalizeSurvival, recoverFromCollapse, survivalEffects,
   type FoodId, type SurvivalEffects, type SurvivalState,
@@ -102,7 +105,8 @@ import {
   type BoatKind,
 } from './boats';
 import {
-  WATCHTOWER, watchtowerRoofRotationX,
+  WATCHTOWER, watchtowerGuardColliders, watchtowerLadderSteps,
+  watchtowerRoofRotationX,
 } from './structures';
 import {
   ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, CREATIVE_MODE, CROSSING_ROUTE_HALF_WIDTH,
@@ -877,6 +881,9 @@ export class ResourceSystem {
   private roastAmount = 0;
   private skewerFlipAngle = 0;
   private skewerWearAcc = 0;
+  /** Gesto de comer do espeto (v5): a carne some na mordida,
+   *  no meio do gesto de levar o espeto à boca. */
+  private skewerEatAnim: { t: number; consumed: boolean } | null = null;
   private roastSaveT = 0;
   /** Modo de armar: prévia da região seguindo a mira no chão. */
   private placement: {
@@ -1967,15 +1974,17 @@ export class ResourceSystem {
       // baixo que dá para subir/atravessar sem prender.
       if (pl.kind === 'torre_vigia' && !pl.collapsed) {
         const baseY = pl.y - (pl.drop ?? 0);
-        const top = baseY + 3.22;
-        if (Math.abs(lx) <= 1.18 && Math.abs(lz) <= 1.18
+        const top = baseY + WATCHTOWER.platformY;
+        if (Math.abs(lx) <= WATCHTOWER.platformHalf
+          && Math.abs(lz) <= WATCHTOWER.platformHalf
           && top <= feetY + 0.68) candidates.push(top);
-        // Escada da frente: degraus físicos subindo para a plataforma.
+        // Escada da frente: degraus físicos subindo para a
+        // plataforma, entrando pela abertura do parapeito (v5).
         if (Math.abs(lx) <= 0.52) {
-          for (let step = 0; step < 6; step++) {
-            const stepTop = baseY + 0.52 + step * 0.45;
-            const stepZ = 1.72 - step * 0.16;
-            if (Math.abs(lz - stepZ) <= 0.24 && stepTop <= feetY + 0.68) {
+          for (const step of watchtowerLadderSteps()) {
+            const stepTop = baseY + step.topY;
+            if (Math.abs(lz - step.z) <= 0.24
+              && stepTop <= feetY + 0.68) {
               candidates.push(stepTop);
             }
           }
@@ -2046,15 +2055,30 @@ export class ResourceSystem {
       if (pl.kind === 'torre_vigia' && !pl.collapsed) {
         const cos = Math.cos(pl.rot);
         const sin = Math.sin(pl.rot);
+        const baseY = pl.y - (pl.drop ?? 0);
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             out.push({
               x: pl.x + sx * 1.02 * cos + sz * 1.02 * sin,
               z: pl.z - sx * 1.02 * sin + sz * 1.02 * cos,
               radius: 0.24,
-              topY: pl.y - (pl.drop ?? 0) + 3.2,
+              topY: baseY + WATCHTOWER.platformY,
             });
           }
+        }
+        // Parapeito do topo (v5): cerca em volta da plataforma
+        // com abertura só na escada — quem sobe não passa direto
+        // nem cai do topo andando; o fundo/lados param o passo.
+        // A faixa vertical começa na plataforma, então no chão,
+        // embaixo da torre, não vira parede invisível.
+        for (const guard of watchtowerGuardColliders()) {
+          out.push({
+            x: pl.x + guard.lx * cos + guard.lz * sin,
+            z: pl.z - guard.lx * sin + guard.lz * cos,
+            radius: guard.radius,
+            bottomY: baseY + guard.bottomY,
+            topY: baseY + guard.topY,
+          });
         }
       }
       if (pl.collapsed && (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'
@@ -4025,6 +4049,12 @@ export class ResourceSystem {
   private eatItem(id: ItemId): void {
     if (!isFoodId(id) || this.total(id) <= 0) return;
     allocateConsumption(this.inventory, this.looseParts, { [id]: 1 });
+    this.applyEat(id);
+  }
+
+  /** Aplica comer (mochila ou direto do espeto, v5) com som,
+   *  aviso e save. Quem chama já tirou a comida de onde estava. */
+  private applyEat(id: ItemId): void {
     const result = eatFood(this.survival, id as FoodId);
     this.survival = result.state;
     sounds.eat(
@@ -5763,10 +5793,12 @@ export class ResourceSystem {
         else if (index === this.crafted.length) this.equipShell();
       }
     }, { signal });
-    // Clique = golpe (Camada 6 · v2): clicar em qualquer lugar
-    // do mundo faz a animação; o primeiro clique também trava
-    // o mouse na mira (Player), sem perder o golpe. Botão de
-    // HUD/modal não golpeia — só o canvas do jogo.
+    // Clique conforme o que está na mão (Camada 6 · v5):
+    // espeto com comida pronta come, concha com água bebe,
+    // ferramenta golpeia/usa no alvo dentro do alcance da mira
+    // com animação sempre, mesmo no ar. O primeiro clique
+    // também trava o mouse na mira (Player), sem perder a ação.
+    // Botão de HUD/modal não usa — só o canvas do jogo.
     window.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || this.bookView.isOpen) return;
       if (document.body.classList.contains('touch')) return;
@@ -5782,13 +5814,8 @@ export class ResourceSystem {
       }
       if (!document.pointerLockElement
         && !(e.target instanceof HTMLCanvasElement)) return;
-      // Espeto na mão: clique LONGO mantém assando (esticado
-      // sobre o fogo); soltou, recua. Clique curto não golpeia.
-      if (this.equipped()?.kind === 'espeto') {
-        if (this.canRoastHold()) this.startRoastHold();
-        else this.skewerHint();
-        return;
-      }
+      // Espeto assando: clique LONGO mantém sobre o fogo;
+      // soltou, recua (mouseup). Comida pronta: clique come.
       this.useTool();
     }, { signal });
     // Scroll do mouse troca a ferramenta da mão (v4): para
@@ -5831,13 +5858,17 @@ export class ResourceSystem {
       this.collectBtn.addEventListener('pointercancel', release, { signal });
     }
     if (this.useBtn) {
+      let lastUseAt = 0;
       const use = (e: Event) => {
         e.preventDefault();
-        if (this.equipped()?.kind === 'espeto') {
-          if (this.canRoastHold()) this.startRoastHold();
-          else this.skewerHint();
-          return;
-        }
+        // touchstart + pointerdown do mesmo toque não podem
+        // beber/comer duas vezes.
+        const nowMs = performance.now();
+        if (nowMs - lastUseAt < 350) return;
+        lastUseAt = nowMs;
+        // Mesmo clique do desktop, conforme o que está na mão:
+        // comer do espeto, beber da concha, assar segurando ou
+        // golpear com a ferramenta.
         this.useTool();
       };
       this.useBtn.addEventListener('touchstart', use, { passive: false, signal });
@@ -6382,12 +6413,27 @@ export class ResourceSystem {
     this.refreshPrompt();
   }
 
+  /**
+   * Comer direto do espeto (v5): clique com comida pronta (ou
+   * queimada) leva o espeto à boca; a carne some na mordida, no
+   * meio do gesto, com o som de comer do evento. E mirando a
+   * fogueira continua coletando para a mochila.
+   */
+  private eatSkewerMeat(): void {
+    if (!this.skewerReady() || this.skewerEatAnim) return;
+    const roast = this.skewerMeat!.roast;
+    if (!roast.ready && !roast.burned) return;
+    this.stopRoastHold();
+    this.skewerEatAnim = { t: 0, consumed: false };
+    this.refreshPrompt();
+  }
+
   /** Orientação curta do espeto, sem virar dica de receita. */
   private skewerHint(): void {
     if (this.skewerReady() && this.skewerMeat!.roast.ready) {
-      this.showTextPopup(`${ITEM_META[this.roastResultItem(this.skewerMeat!.roast)].label} no espeto — mire a fogueira e aperte E para coletar`, this.roastResultItem(this.skewerMeat!.roast));
+      this.showTextPopup(`${ITEM_META[this.roastResultItem(this.skewerMeat!.roast)].label} no espeto — clique para comer, E na fogueira coleta`, this.roastResultItem(this.skewerMeat!.roast));
     } else if (this.skewerReady() && this.skewerMeat!.roast.burned) {
-      this.showTextPopup('Queimou no espeto — mire a fogueira e aperte E para tirar', 'carne_queimada');
+      this.showTextPopup('Queimou no espeto — clique para comer assim mesmo, E na fogueira tira', 'carne_queimada');
     } else if (this.skewerReady()) {
       this.showTextPopup('Segure o clique sobre a fogueira acesa para assar', 'espeto');
     } else if (this.hasRawFood()) {
@@ -6508,10 +6554,10 @@ export class ResourceSystem {
       return { label: 'Coletar comida queimada do tripé (F — fogueira)', button: 'COLETAR' };
     }
     if (this.skewerReady() && this.skewerMeat!.roast.ready) {
-      return { label: `Coletar ${ITEM_META[this.roastResultItem(this.skewerMeat!.roast)].label.toLowerCase()} do espeto (F — fogueira)`, button: 'COLETAR' };
+      return { label: `Clique comer ${ITEM_META[this.roastResultItem(this.skewerMeat!.roast)].label.toLowerCase()} do espeto · E coletar (F — fogueira)`, button: 'COLETAR' };
     }
     if (this.skewerReady() && this.skewerMeat!.roast.burned) {
-      return { label: 'Tirar comida queimada do espeto (F — fogueira)', button: 'COLETAR' };
+      return { label: 'Clique comer a comida queimada do espeto · E tirar (F — fogueira)', button: 'COLETAR' };
     }
     if (this.roastHold && this.skewerMeat) {
       const roast = this.skewerMeat.roast;
@@ -6609,6 +6655,20 @@ export class ResourceSystem {
     else if (this.fishing) {
       action = 'nenhum';
       label = 'Esperando beliscar… clique recolhe a linha';
+    }
+    // Clique conforme a mão (v5): comida pronta no espeto e
+    // água na concha mandam no clique, mesmo mirando um alvo —
+    // o prompt nomeia comer/beber, E continua no alvo.
+    else if (this.currentHandUse() === 'comer-espeto'
+      && !this.aimedCampfire) {
+      action = 'Clique';
+      interactable = false;
+      label = `comer ${ITEM_META[this.roastResultItem(this.skewerMeat!.roast)].label.toLowerCase()} do espeto`;
+    }
+    else if (this.currentHandUse() === 'beber-concha') {
+      action = 'Clique';
+      interactable = false;
+      label = 'beber a água da concha';
     }
     else if (this.aimedBoat) {
       label = this.aimedBoat.kind === 'barco_motor'
@@ -6714,7 +6774,9 @@ export class ResourceSystem {
       if (!label && !animalLabel && tool && !touch) {
         action = 'Clique';
         interactable = false;
-        label = `golpear com ${toolDisplayName(tool).toLowerCase()}`;
+        label = tool.kind === 'espeto'
+          ? 'usar o espeto'
+          : `golpear com ${toolDisplayName(tool).toLowerCase()}`;
       }
       if (label || animalLabel) {
         const shown = animalLabel && !label ? animalLabel : label!;
@@ -6782,9 +6844,16 @@ export class ResourceSystem {
         this.collectBtn.textContent = btnText;
       }
     }
-    this.useBtn?.classList.toggle('visible', this.equipped() !== null || (this.shellEquipped && this.waterAction !== null));
+    this.useBtn?.classList.toggle(
+      'visible', this.equipped() !== null || this.shellEquipped,
+    );
     if (this.useBtn) {
-      const useText = this.canRoastHold() || this.roastHold ? 'ASSAR' : 'USAR';
+      const handAction = this.currentHandUse();
+      const useText = this.roastHold || handAction === 'assar-espeto'
+        ? 'ASSAR'
+        : handAction === 'comer-espeto' ? 'COMER'
+          : handAction === 'beber-concha' ? 'BEBER'
+            : handAction === 'encher-concha' ? 'ENCHER' : 'USAR';
       if (this.useBtn.textContent !== useText) this.useBtn.textContent = useText;
     }
   }
@@ -7421,8 +7490,10 @@ export class ResourceSystem {
   private aimedStructureHit(): { x: number; z: number } | null {
     const origin = this.lastPlayerPos;
     const dir = this.lastCamDir;
+    // Alcance da mira de verdade (v5): acertar construção fora
+    // dele não desgasta — o golpe no ar só anima.
     const reach = CONFIG.resources.interactRadius
-      + toolReachBonus(this.equipped()?.kind) + 0.7;
+      + toolReachBonus(this.equipped()?.kind);
     let best: { x: number; z: number; dist: number } | null = null;
     const colliders = [
       ...this.exploration.colliders,
@@ -7443,9 +7514,11 @@ export class ResourceSystem {
       const hitDist = Math.max(
         0, along - Math.sqrt(collider.radius ** 2 - miss ** 2),
       );
-      if (hitDist > reach) continue;
+      if (!withinAimReach(hitDist, reach)) continue;
       const hitY = origin.y + dir.y * hitDist;
       if (collider.topY !== undefined && hitY > collider.topY + 0.25) continue;
+      if (collider.bottomY !== undefined
+        && hitY < collider.bottomY - 0.25) continue;
       if (collider.centerY !== undefined
         && collider.verticalRadius !== undefined
         && Math.abs(hitY - collider.centerY) > collider.verticalRadius) continue;
@@ -7460,31 +7533,61 @@ export class ResourceSystem {
     return best;
   }
 
+  /** Decisão do clique pelo que está na mão (hand-use.ts). */
+  private currentHandUse(): HandUseAction {
+    const tool = this.equipped();
+    const roast = this.skewerReady() ? this.skewerMeat!.roast : null;
+    return handUseAction({
+      toolKind: tool?.kind ?? null,
+      skewerStage: !roast ? 'nenhuma'
+        : roast.burned ? 'queimada'
+          : roast.ready ? 'pronta' : 'crua',
+      canRoast: this.canRoastHold(),
+      shellEquipped: this.shellEquipped,
+      shellHasWater: this.inventory.concha_agua > 0,
+      waterAction: this.waterAction,
+    });
+  }
+
   /**
-   * Golpe de clique (Camada 6 · v2): clicar em qualquer lugar
-   * faz a animação; só desgasta se acertar algo; rendimento só
-   * na aplicabilidade da ferramenta. E continua interagindo/
-   * coletando — nunca golpeia.
+   * Clique conforme o que está na mão (Camada 6 · v5, regra do
+   * Thiago): espeto com carne assada come, concha com água bebe
+   * em qualquer lugar, ferramenta bate/usa conforme o que mira
+   * dentro do alcance da mira — com animação de golpe SEMPRE,
+   * mesmo mirando no ar sem acertar nada. Só desgasta se
+   * acertar algo; rendimento só na aplicabilidade da
+   * ferramenta. E continua interagindo/coletando.
    */
   private useTool(): void {
     const tool = this.equipped();
-    if (!tool) {
-      // Concha na mão: usar é encher na água ou beber; sem
-      // ação de água, o gesto sai sem desgastar nada.
-      if (this.shellEquipped && this.waterAction) this.interact();
-      else {
-        sounds.swing();
-        this.swingT = 0;
-      }
+    const action = this.currentHandUse();
+    if (action === 'comer-espeto') {
+      this.eatSkewerMeat();
       return;
     }
-    // Usos próprios não viram golpe comum: espeto assa
-    // segurando, tocha/lampião acendem/apagam, vara pesca.
-    if (tool.kind === 'espeto') {
-      if (this.canRoastHold()) this.startRoastHold();
-      else this.skewerHint();
+    if (action === 'assar-espeto') {
+      this.startRoastHold();
       return;
     }
+    if (action === 'beber-concha') {
+      this.drinkShellWater();
+      return;
+    }
+    if (action === 'encher-concha') {
+      this.fillShellWater();
+      return;
+    }
+    if (action === 'gesto' || !tool) {
+      // Mão vazia, espeto sem comida pronta fora do fogo ou
+      // concha vazia fora d'água: gesto no ar com som, sem
+      // desgastar nada. Espeto ainda orienta o próximo passo.
+      sounds.swing();
+      this.swingT = 0;
+      if (tool?.kind === 'espeto') this.skewerHint();
+      return;
+    }
+    // Usos próprios não viram golpe comum: tocha/lampião
+    // acendem/apagam, vara pesca — todos com o gesto na mão.
     if (tool.kind === 'tocha' || tool.kind === 'lampiao') {
       this.swingT = 0;
       this.togglePortableFire(tool);
@@ -7496,10 +7599,13 @@ export class ResourceSystem {
       return;
     }
     const nowMs = performance.now();
-    if (nowMs < this.nextSwingAt) return;
-    this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
+    // Animação sempre, mesmo clicando rápido demais para o
+    // próximo golpe valer: o gesto reinicia, mas acerto e
+    // desgaste esperam o intervalo da ferramenta pesada.
     sounds.swing();
     this.swingT = 0;
+    if (nowMs < this.nextSwingAt) return;
+    this.nextSwingAt = nowMs + toolSwingCooldown(tool.kind) * 1000;
 
     // Bicho vivo mirado: caça pelo golpe, dano pela ferramenta.
     if (this.aimedAnimalLabel && this.wildlife.tryHit(
@@ -7707,7 +7813,7 @@ export class ResourceSystem {
     };
   }
 
-  /** Estado da mão para bancada/teste (v4, scroll). */
+  /** Estado da mão para bancada/teste (v4 scroll, v5 clique). */
   handState(): Record<string, unknown> {
     const tool = this.equipped();
     return {
@@ -7716,15 +7822,17 @@ export class ResourceSystem {
         : tool ? toolDisplayName(tool) : 'Mão vazia',
       equippedId: this.equippedId,
       shellEquipped: this.shellEquipped,
+      handUse: this.currentHandUse(),
       tools: this.crafted.map((c) => toolDisplayName(c)),
     };
   }
 
   /**
-   * Bancada das correções v4: torre de vigia em chão firme,
-   * barco a motor em água funda já no leme e andando — para
-   * close do telhado, da vista à frente e do desembarque
-   * sobre o convés mantendo o movimento.
+   * Bancada das correções v4/v5: torre de vigia em chão firme
+   * (teto alto e parapeito com abertura na escada), barco a
+   * motor em água funda já no leme e andando — para close do
+   * telhado, da vista à frente e do desembarque sobre o convés
+   * mantendo o movimento.
    */
   benchCorrections(): Record<string, unknown> {
     const p = this.lastPlayerPos;
@@ -7778,7 +7886,13 @@ export class ResourceSystem {
     this.refreshPrompt();
     this.save();
     return {
-      tower: { x: tower.x, y: tower.y, z: tower.z, rot: tower.rot },
+      tower: {
+        x: tower.x, y: tower.y, z: tower.z, rot: tower.rot,
+        platformY: tower.y + WATCHTOWER.platformY,
+        guardTopY: tower.y + WATCHTOWER.guardTopY,
+        roofCenterY: tower.y + WATCHTOWER.roofCenterY,
+        guardColliders: watchtowerGuardColliders().length,
+      },
       boat: boat ? {
         x: boat.x, y: boat.y, z: boat.z, rot: boat.rot,
         speed: boat.boat?.speed,
@@ -10073,26 +10187,80 @@ export class ResourceSystem {
         }
         for (let i = 0; i < 6; i++) {
           const plank = new THREE.Mesh(
-            new THREE.BoxGeometry(2.36, 0.1, 0.36), plankMat,
+            new THREE.BoxGeometry(
+              WATCHTOWER.platformHalf * 2, 0.1, 0.36,
+            ), plankMat,
           );
-          plank.position.set(0, 3.17, -1.0 + i * 0.4);
+          plank.position.set(
+            0, WATCHTOWER.platformY - 0.05, -1.0 + i * 0.4,
+          );
           plank.castShadow = true;
           plank.receiveShadow = true;
           g.add(plank);
         }
+        // Parapeito (v5): cerca em volta da plataforma — trilho
+        // de cima e do meio, montantes — com abertura SÓ na
+        // frente, onde a escada chega. O visual lê as mesmas
+        // medidas dos colisores (structures.ts): quem sobe entra
+        // pela abertura e o fundo/lados param o passo no topo.
+        const guardHalf = WATCHTOWER.guardHalf;
+        const guardTop = WATCHTOWER.guardTopY;
+        const guardMid = WATCHTOWER.platformY + 0.4;
+        const opening = WATCHTOWER.ladderOpeningHalf;
         for (const sx of [-1, 1]) {
-          beam(new THREE.Vector3(sx * 1.08, 3.22, -1.08),
-            new THREE.Vector3(sx * 1.08, 4.02, -1.08), 0.045);
-          beam(new THREE.Vector3(sx * 1.08, 3.22, 1.08),
-            new THREE.Vector3(sx * 1.08, 4.02, 1.08), 0.045);
-          beam(new THREE.Vector3(sx * 1.08, 4.0, -1.08),
-            new THREE.Vector3(sx * 1.08, 4.0, 1.08), 0.04);
+          for (const sz of [-1, 1]) {
+            beam(
+              new THREE.Vector3(
+                sx * guardHalf, WATCHTOWER.platformY, sz * guardHalf,
+              ),
+              new THREE.Vector3(sx * guardHalf, guardTop, sz * guardHalf),
+              0.045,
+            );
+          }
+          // Lados fechados: trilhos e montantes.
+          for (const y of [guardTop - 0.02, guardMid]) {
+            beam(new THREE.Vector3(sx * guardHalf, y, -guardHalf),
+              new THREE.Vector3(sx * guardHalf, y, guardHalf), 0.04);
+          }
+          for (const z of [-0.55, 0, 0.55]) {
+            beam(
+              new THREE.Vector3(
+                sx * guardHalf, WATCHTOWER.platformY, z,
+              ),
+              new THREE.Vector3(sx * guardHalf, guardTop, z),
+              0.032,
+            );
+          }
+          // Frente: trecho fechado fora da abertura da escada.
+          for (const y of [guardTop - 0.02, guardMid]) {
+            beam(new THREE.Vector3(sx * opening, y, guardHalf),
+              new THREE.Vector3(sx * guardHalf, y, guardHalf), 0.04);
+          }
+          beam(
+            new THREE.Vector3(
+              sx * opening, WATCHTOWER.platformY, guardHalf,
+            ),
+            new THREE.Vector3(sx * opening, guardTop, guardHalf),
+            0.04,
+          );
         }
-        beam(new THREE.Vector3(-1.08, 4.0, -1.08),
-          new THREE.Vector3(1.08, 4.0, -1.08), 0.04);
-        // Telhado alto de duas águas (v4): cumeeira no meio,
-        // águas descendo para os beirais — sinal da rotação
-        // levanta o lado da cumeeira, nunca forma calha.
+        // Fundo fechado: trilhos e montantes.
+        for (const y of [guardTop - 0.02, guardMid]) {
+          beam(new THREE.Vector3(-guardHalf, y, -guardHalf),
+            new THREE.Vector3(guardHalf, y, -guardHalf), 0.04);
+        }
+        for (const x of [-0.55, 0, 0.55]) {
+          beam(
+            new THREE.Vector3(x, WATCHTOWER.platformY, -guardHalf),
+            new THREE.Vector3(x, guardTop, -guardHalf),
+            0.032,
+          );
+        }
+        // Telhado alto de duas águas (v5 mais alto): cumeeira no
+        // meio, águas descendo para os beirais — sinal da
+        // rotação levanta o lado da cumeeira, nunca forma calha.
+        // A face de baixo fica a mais de 2,2 m da plataforma:
+        // subir a escada não atravessa mais o teto.
         for (const side of [-1, 1] as const) {
           const roof = new THREE.Mesh(
             new THREE.BoxGeometry(
@@ -10108,10 +10276,22 @@ export class ResourceSystem {
           roof.castShadow = true;
           roof.receiveShadow = true;
           g.add(roof);
-          beam(new THREE.Vector3(side * 0.92, 3.2, -0.92),
-            new THREE.Vector3(side * 0.92, WATCHTOWER.ridgeSupportY, 0), 0.05);
-          beam(new THREE.Vector3(side * 0.92, 3.2, 0.92),
-            new THREE.Vector3(side * 0.92, WATCHTOWER.ridgeSupportY, 0), 0.05);
+          // Postes dos cantos até perto do beiral e escoras do
+          // topo do parapeito até a cumeeira.
+          for (const sz of [-1, 1]) {
+            beam(
+              new THREE.Vector3(side * guardHalf, guardTop, sz * guardHalf),
+              new THREE.Vector3(side * guardHalf, 5.48, sz * guardHalf),
+              0.05,
+            );
+            beam(
+              new THREE.Vector3(side * guardHalf, guardTop, sz * guardHalf),
+              new THREE.Vector3(
+                side * guardHalf, WATCHTOWER.ridgeSupportY, 0,
+              ),
+              0.045,
+            );
+          }
         }
         const ridgeBeam = new THREE.Mesh(
           new THREE.CylinderGeometry(0.055, 0.055, 3.15, 7), woodMat,
@@ -10120,16 +10300,17 @@ export class ResourceSystem {
         ridgeBeam.position.set(0, WATCHTOWER.ridgeSupportY + 0.04, 0);
         ridgeBeam.castShadow = true;
         g.add(ridgeBeam);
-        // Escada: dois montantes e degraus que a plataforma lê.
+        // Escada: dois montantes e degraus que a plataforma lê,
+        // chegando na abertura do parapeito.
         beam(new THREE.Vector3(-0.48, 0.12, 1.86),
           new THREE.Vector3(-0.48, 3.05, 0.92), 0.05);
         beam(new THREE.Vector3(0.48, 0.12, 1.86),
           new THREE.Vector3(0.48, 3.05, 0.92), 0.05);
-        for (let step = 0; step < 6; step++) {
+        for (const step of watchtowerLadderSteps()) {
           const rung = new THREE.Mesh(
             new THREE.BoxGeometry(0.96, 0.07, 0.3), darkMat,
           );
-          rung.position.set(0, 0.49 + step * 0.45, 1.72 - step * 0.16);
+          rung.position.set(0, step.topY - 0.035, step.z);
           rung.castShadow = true;
           rung.receiveShadow = true;
           g.add(rung);
@@ -11894,9 +12075,14 @@ export class ResourceSystem {
     const swingSpeed = 3.4 * toolSwingFactor(this.equipped()?.kind ?? 'adaga');
     if (this.swingT < this.prevSwingT) this.armView?.swing(1 / swingSpeed);
     this.prevSwingT = this.swingT;
-    // Espeto: a fração inicial→final é a do clique segurado
-    // (mesma pose da lança); outras ferramentas, golpe normal.
-    if (this.equipped()?.kind === 'espeto') {
+    // Espeto assando: a fração inicial→final é a do clique
+    // segurado (mesma pose da lança). Comer do espeto ou gesto
+    // no ar (v5) usa o golpe normal, sem a pose de assar
+    // apagar a animação do clique.
+    const skewerGesture = this.equipped()?.kind === 'espeto'
+      && !this.roastHold
+      && (this.skewerEatAnim !== null || this.swingT < 1);
+    if (this.equipped()?.kind === 'espeto' && !skewerGesture) {
       this.armView?.setHoldAmount(this.roastAmount);
       swing = this.roastAmount;
     } else {
@@ -11905,8 +12091,34 @@ export class ResourceSystem {
     this.armView?.update(dt);
     if (this.swingT < 1) {
       this.swingT = Math.min(1, this.swingT + dt * swingSpeed);
-      if (this.equipped()?.kind !== 'espeto') {
+      if (!this.roastHold && !this.skewerEatAnim) {
         swing = Math.sin(this.swingT * Math.PI);
+      }
+    }
+    // Comer do espeto (v5): leva à boca aproximando do centro
+    // como a concha; a carne some na mordida, no meio do gesto,
+    // e o som de comer nasce nesse instante. Trocar de mão ou
+    // coletar no meio cancela sem comer.
+    let skewerSip = 0;
+    if (this.skewerEatAnim) {
+      if (!this.skewerReady()) {
+        this.skewerEatAnim = null;
+      } else {
+        this.skewerEatAnim.t = Math.min(
+          1, this.skewerEatAnim.t + dt / 0.85,
+        );
+        skewerSip = Math.sin(this.skewerEatAnim.t * Math.PI);
+        if (this.skewerEatAnim.t >= 0.52
+          && !this.skewerEatAnim.consumed) {
+          this.skewerEatAnim.consumed = true;
+          const item = this.roastResultItem(this.skewerMeat!.roast);
+          this.skewerMeat = null;
+          if (item !== 'carne_queimada') this.discoveries.add(item);
+          this.applyEat(item);
+          this.refreshHand();
+          this.refreshPrompt();
+        }
+        if (this.skewerEatAnim.t >= 1) this.skewerEatAnim = null;
       }
     }
     // Com o braço importado, o golpe é SÓ a interpolação
@@ -11938,14 +12150,18 @@ export class ResourceSystem {
       }
     }
     this.handGroup.position.set(
-      this.handBase.x + bobX - groupSwing * 0.03 - shellSip * this.handBase.x * 0.72,
-      this.handBase.y + bobY + groupSwing * 0.035 - shellDip * 0.16 + shellSip * 0.1,
-      this.handBase.z - groupSwing * 0.07 - shellDip * 0.1 + shellSip * 0.25,
+      this.handBase.x + bobX - groupSwing * 0.03
+        - shellSip * this.handBase.x * 0.72
+        - skewerSip * this.handBase.x * 0.55,
+      this.handBase.y + bobY + groupSwing * 0.035
+        - shellDip * 0.16 + shellSip * 0.1 + skewerSip * 0.07,
+      this.handBase.z - groupSwing * 0.07
+        - shellDip * 0.1 + shellSip * 0.25 + skewerSip * 0.18,
     );
-    // Aperto da empunhadura: no golpe (e ao levar a concha à boca)
-    // a mão fecha de leve ao redor do cabo — escala sutil, sem
-    // deformar a ferramenta a ponto de ler como erro.
-    const squeeze = Math.max(groupSwing, shellSip * 0.7);
+    // Aperto da empunhadura: no golpe (e ao levar concha/espeto
+    // à boca) a mão fecha de leve ao redor do cabo — escala
+    // sutil, sem deformar a ferramenta a ponto de ler como erro.
+    const squeeze = Math.max(groupSwing, shellSip * 0.7, skewerSip * 0.6);
     this.handGroup.scale.set(
       this.handScale * (1 + squeeze * 0.035),
       this.handScale * (1 - squeeze * 0.02),
@@ -11958,8 +12174,8 @@ export class ResourceSystem {
     // aqui restam a inclinação da composição e o balanço de andar.
     this.handGroup.rotation.set(
       0.18 - groupSwing * 0.32 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
-        + shellDip * 0.55 - shellSip * 0.05,
-      -0.22 - groupSwing * 0.1 + shellSip * 0.18,
+        + shellDip * 0.55 - shellSip * 0.05 - skewerSip * 0.04,
+      -0.22 - groupSwing * 0.1 + shellSip * 0.18 + skewerSip * 0.12,
       this.handTiltZ - groupSwing * 0.16 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
         - shellSip * this.handTiltZ * 0.7,
     );
