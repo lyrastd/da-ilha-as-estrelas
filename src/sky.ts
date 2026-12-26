@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import { skyPalette, sunState } from './daynight';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
-import type { ClimateState } from './climate';
+import {
+  rainCoverageAt, type ClimateState, type RainCell,
+} from './climate';
 import { BillboardInstances } from './billboard';
 
 /**
@@ -27,8 +29,12 @@ export interface SkyRig {
   setStarBrightness: (amount: number) => void;
   /** Brilho/espuma do oceano do menu (v18); 1 é o atual. */
   setOceanShine: (amount: number) => void;
-  /** Clima (v3): céu fecha, calor treme no horizonte, vento aperta. */
+  /** Clima (v3/v9): nebulosidade, calor, vento e chuva das nuvens. */
   setWeather: (climate: ClimateState) => void;
+  /** Células de chuva sob as nuvens densas (v9), móveis com elas. */
+  rainCells: () => readonly RainCell[];
+  /** Quanto chove num ponto do chão: só sob nuvem densa (v9). */
+  rainAt: (x: number, z: number) => number;
 }
 
 const SKY_VERT = /* glsl */ `
@@ -172,6 +178,36 @@ const OCEAN_FRAG = /* glsl */ `
   }
 `;
 
+const CURTAIN_VERT = /* glsl */ `
+  varying vec2 vUv;
+  varying float vIntensity;
+  void main() {
+    vUv = uv;
+    vIntensity = instanceColor.r;
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+const CURTAIN_FRAG = /* glsl */ `
+  uniform float uTime;
+  varying vec2 vUv;
+  varying float vIntensity;
+  void main() {
+    // Cortina de chuva sob a nuvem densa: fios verticais
+    // descendo, borda do cilindro dissolvendo em cima/embaixo.
+    float streak = 0.55 + 0.45 * sin(vUv.x * 420.0
+      + sin(vUv.x * 57.0) * 3.0);
+    float fall = fract(vUv.y * 3.0 + uTime * 0.55
+      + fract(vUv.x * 31.0));
+    float body = smoothstep(0.0, 0.16, vUv.y)
+      * (1.0 - smoothstep(0.82, 1.0, vUv.y));
+    float alpha = vIntensity * body * streak
+      * (0.045 + 0.085 * fall);
+    if (alpha < 0.004) discard;
+    gl_FragColor = vec4(0.72, 0.8, 0.9, alpha);
+  }
+`;
+
 export function buildSky(): SkyRig {
   const group = new THREE.Group();
   group.name = 'ceu-e-oceano';
@@ -287,6 +323,12 @@ export function buildSky(): SkyRig {
     yaw: number;
     /** 0 = dispersa, 1 = fundida/compacta. */
     cohesion: number;
+    /** Ordem de entrada conforme a nebulosidade sobe (v9). */
+    rank: number;
+    /** Quanto esta nuvem carrega água (v9): densa escurece e chove. */
+    moisture: number;
+    /** Densidade viva 0–1 (v9). */
+    density: number;
     phase: number;
     growthPeriod: number;
     lobes: Lobe[];
@@ -308,8 +350,8 @@ export function buildSky(): SkyRig {
   };
 
   for (let i = 0; i < CLOUD_COUNT; i++) {
-    const height = 58 + Math.pow(rng(), 1.7) * 54;
-    const baseScale = 1.7 + rng() * 2.2;
+    const height = 47 + Math.pow(rng(), 1.7) * 44;
+    const baseScale = 2.0 + rng() * 2.5;
     const lobes: Lobe[] = [];
     let maxReach = 0;
     for (let l = 0; l < LOBES_PER_CLOUD; l++) {
@@ -330,11 +372,14 @@ export function buildSky(): SkyRig {
       vel: new THREE.Vector2(),
       height,
       // Paralaxe/cisalhamento: baixa (58 m) a 1,05× o vento; alta (112 m), 0,5×.
-      speedFactor: lerp(1.05, 0.5, (height - 58) / 54),
+      speedFactor: lerp(1.05, 0.5, (height - 47) / 44),
       baseScale,
       radius: maxReach * baseScale,
       yaw: rng() * Math.PI * 2,
       cohesion: 0.5,
+      rank: i / CLOUD_COUNT,
+      moisture: rng(),
+      density: 0,
       phase: rng() * Math.PI * 2,
       growthPeriod: 90 + rng() * 90,
       lobes,
@@ -357,13 +402,48 @@ export function buildSky(): SkyRig {
     }))),
     {
       name: 'nuvens-billboard', spherical: true, centered: true,
-      depthWrite: false, renderOrder: 2, cellSize: 10000,
+      depthWrite: false, renderOrder: 2, cellSize: 10000, fog: false,
     },
   );
   cloudBillboards.setFade(0, 0.001, 1);
   cloudBillboards.updateVisibility(new THREE.Vector3(), true);
   group.add(cloudBillboards.group);
   const cloudTint = new THREE.Color();
+  const lobeTint = new THREE.Color();
+
+  // Células de chuva (v9): uma por nuvem, intensidade só nas
+  // densas quando a frente carrega; andam com a nuvem e o
+  // vento. A cortina é um cilindro instanciado por célula —
+  // 34 instâncias, um desenho, sem custo por gota.
+  const rainCellList: RainCell[] = clouds.map((cloud) => ({
+    x: cloud.pos.x, z: cloud.pos.z,
+    radius: cloud.radius, intensity: 0, height: cloud.height,
+  }));
+  const curtainGeo = new THREE.CylinderGeometry(1, 1.06, 1, 28, 1, true);
+  curtainGeo.translate(0, 0.5, 0);
+  const curtainMat = new THREE.ShaderMaterial({
+    vertexShader: CURTAIN_VERT,
+    fragmentShader: CURTAIN_FRAG,
+    uniforms: { uTime: { value: 0 } },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+  });
+  const curtains = new THREE.InstancedMesh(
+    curtainGeo, curtainMat, CLOUD_COUNT,
+  );
+  curtains.name = 'cortina-de-chuva';
+  curtains.frustumCulled = false;
+  curtains.renderOrder = 6;
+  curtains.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  curtains.setColorAt(0, new THREE.Color(0, 0, 0));
+  group.add(curtains);
+  const curtainMatrix = new THREE.Matrix4();
+  const curtainPos = new THREE.Vector3();
+  const curtainScale = new THREE.Vector3();
+  const curtainQuat = new THREE.Quaternion();
+  const curtainColor = new THREE.Color();
 
   // Luzes: hemisfério suave + sol direcional com sombra econômica.
   const hemi = new THREE.HemisphereLight(0xbfdcff, 0x6d7a52, 0.85);
@@ -396,7 +476,8 @@ export function buildSky(): SkyRig {
 
   let lastElapsed = 0;
   const update = (elapsed: number, focus: THREE.Vector3, hour: number) => {
-    const dt = clamp(elapsed - lastElapsed, 0, 0.05);
+    const rawDt = clamp(elapsed - lastElapsed, 0, 0.5);
+    const dt = clamp(rawDt, 0, 0.05);
     lastElapsed = elapsed;
     oceanMat.uniforms.uTime.value = elapsed;
     skyMat.uniforms.uTime.value = elapsed;
@@ -509,7 +590,17 @@ export function buildSky(): SkyRig {
       }
     }
 
+    // Nebulosidade manda na cobertura (v9): limpo poucas nuvens
+    // leves, parcial metade do céu, nublado todas, maiores e
+    // mais baixas. Densidade escurece e carrega a célula.
+    const cloudiness = weather?.cloudiness ?? 0.35;
+    const meanDensity = weather?.cloudDensity ?? 0.2;
+    const rainPotential = weather?.rain ?? 0;
+    curtainMat.uniforms.uTime.value = elapsed;
+    curtains.visible = rainPotential > 0.02 && cloudAmount > 0.01;
+
     let instance = 0;
+    let cloudIndex = 0;
     for (const cloud of clouds) {
       // Velocidade própria relaxando para o vento da sua camada (paralaxe);
       // a rajada afeta mais as nuvens baixas — cisalhamento entre camadas.
@@ -519,6 +610,37 @@ export function buildSky(): SkyRig {
       cloud.vel.y += (windDir.y * layerWind - cloud.vel.y) * relax;
       cloud.pos.x += cloud.vel.x * dt;
       cloud.pos.z += cloud.vel.y * dt;
+
+      // Frente de chuva (v9): nuvem carregada é atraída para
+      // a faixa da frente, que atravessa a ilha com o vento
+      // conforme o progresso — célula forte longe no mar não
+      // serve; a chuva tem que passar por onde se joga.
+      const front = weather?.frontProgress ?? 0;
+      const frontActive = (weather?.rain ?? 0) > 0.02
+        || weather?.phase === 'fechando';
+      if (frontActive && cloud.moisture > 0.52) {
+        const slotAlong = lerp(-155, 155, front)
+          + ((cloud.phase * 37.7) % 1 - 0.5) * 95;
+        const slotLateral = ((cloud.phase * 91.3) % 1 - 0.5) * 250;
+        const targetX = focus.x + windDir.x * slotAlong
+          - windDir.y * slotLateral;
+        const targetZ = focus.z + windDir.y * slotAlong
+          + windDir.x * slotLateral;
+        const dx = targetX - cloud.pos.x;
+        const dz = targetZ - cloud.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 8) {
+          const speed = Math.min(24, 6 + dist * 0.12);
+          const blend = Math.min(1, rawDt * 0.9);
+          cloud.vel.x += ((dx / dist) * speed - cloud.vel.x) * blend;
+          cloud.vel.y += ((dz / dist) * speed - cloud.vel.y) * blend;
+          // Deslocamento pelo tempo real: em fps baixo a
+          // frente não fica em câmera lenta atrás do relógio.
+          const step = Math.min(dist, speed * rawDt);
+          cloud.pos.x += (dx / dist) * step;
+          cloud.pos.z += (dz / dist) * step;
+        }
+      }
 
       // Dispersão: rajada forte derruba a coesão; calmaria deixa recompor.
       const shear = Math.max(0, Math.abs(gust) - 0.45) * cloud.speedFactor;
@@ -532,12 +654,48 @@ export function buildSky(): SkyRig {
         placeCloud(cloud, focus, -FIELD_RADIUS);
       }
 
+      // Presença pela taxa: nuvem entra conforme a
+      // nebulosidade passa do seu rank, desvanecendo.
+      const presence = clamp(
+        (cloudiness * 1.18 - cloud.rank) / 0.24, 0, 1,
+      ) * cloudAmount;
+      // Densidade viva: umidade própria × carga do tempo;
+      // frente de chuva carrega as mais úmidas até chover.
+      cloud.density = clamp(
+        Math.pow(cloud.moisture, 1.35) * meanDensity * 1.45
+          + rainPotential * smoothstep(0.5, 0.9, cloud.moisture) * 0.5,
+        0, 1,
+      );
+      // Base mais baixa e pesada conforme carrega água.
+      const baseHeight = Math.max(
+        36, cloud.height - cloud.density * 15 - cloudiness * 4,
+      );
+      // Célula de chuva: só nuvem densa, só com frente
+      // carregada; anda com a nuvem (e o vento dela).
+      const cell = rainCellList[cloudIndex];
+      cell.x = cloud.pos.x;
+      cell.z = cloud.pos.z;
+      cell.radius = cloud.radius * (0.95 + cloud.density * 0.4);
+      cell.height = baseHeight;
+      cell.intensity = rainPotential
+        * smoothstep(0.52, 0.85, cloud.density) * presence;
+      curtainPos.set(cell.x, 0, cell.z);
+      curtainScale.set(
+        cell.radius, Math.max(1, baseHeight), cell.radius,
+      );
+      curtainMatrix.compose(curtainPos, curtainQuat, curtainScale);
+      curtains.setMatrixAt(cloudIndex, curtainMatrix);
+      curtainColor.setRGB(cell.intensity, 0, 0);
+      curtains.setColorAt(cloudIndex, curtainColor);
+      cloudIndex++;
+
       // Escala: respiração lenta + formação/dissipação fora da névoa.
       const breathe = 0.88 + 0.14 * Math.sin(elapsed * (Math.PI * 2) / cloud.growthPeriod + cloud.phase);
       const form = smoothstep(-FIELD_RADIUS, -CONFIG.render.fogFar - 40, along);
       const dissipate = 1 - smoothstep(CONFIG.render.fogFar + 40, FIELD_RADIUS, along);
       const s = cloud.baseScale * breathe * Math.max(0.05, Math.min(form, dissipate))
-        * (1 + (weather?.cloudCover ?? 0) * 0.38);
+        * (0.55 + cloudiness * 0.62 + cloud.density * 0.3)
+        * Math.max(0.12, presence);
 
       // Coesão vira geometria: fundida = lóbulos juntos; dispersa = lóbulos
       // afastados, esticados ao longo do vento e separados em dois lados.
@@ -560,18 +718,33 @@ export function buildSky(): SkyRig {
         oz += windDir.y * lobe.side * split;
 
         const r = lobe.radius * s;
+        // Densa = larga, achatada e escura, base mais escura
+        // que o topo; clara = vapor leve e branco.
+        const baseLobe = lobe.offset.y < 1.2 ? 1 : 0.55;
+        const dark = cloud.density * baseLobe;
+        lobeTint.setRGB(
+          lerp(1, 0.3, dark),
+          lerp(1, 0.34, dark),
+          lerp(1, 0.42, dark),
+        );
+        cloudBillboards.setColor(instance, lobeTint);
         cloudBillboards.setTransform(
           instance++,
           cloud.pos.x + ox * s,
-          cloud.height + lobe.offset.y * s * lerp(0.7, 1, cloud.cohesion),
+          baseHeight + lobe.offset.y * s * lerp(0.7, 1, cloud.cohesion),
           cloud.pos.z + oz * s,
-          r * 3.9 * stretch,
-          r * 2.5,
-          // Coesão alta = vapor denso fundido; dispersa afina.
-          lerp(0.48, 0.88, cloud.cohesion),
+          r * 3.45 * stretch * (1 + cloud.density * 0.22),
+          r * 3.05 * (1 - cloud.density * 0.1),
+          // Presença pela taxa; coesão/densidade adensam.
+          presence * clamp(
+            lerp(0.42, 0.82, cloud.cohesion)
+              + cloud.density * 0.28, 0, 1,
+          ),
         );
       }
     }
+    curtains.instanceMatrix.needsUpdate = true;
+    if (curtains.instanceColor) curtains.instanceColor.needsUpdate = true;
   };
 
   const setUnderwater = (amount: number) => {
@@ -623,6 +796,8 @@ export function buildSky(): SkyRig {
 
   return {
     group, sun, update, setUnderwater,
+    rainCells: () => rainCellList,
+    rainAt: (x: number, z: number) => rainCoverageAt(rainCellList, x, z),
     setShadowSettings, setCloudAmount, setBillboardQuality,
     setStarBrightness, setOceanShine,
     setWeather,

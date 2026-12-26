@@ -413,6 +413,35 @@ Bancada `preview-mao/v60.mjs`, closes alto/praia/submerso em
 `preview-mao/v60-*.png`; sensação no aparelho aguarda o olho
 do Thiago.
 
+Na Camada 5 · v9, nebulosidade e chuva das nuvens (pedido do
+Thiago): taxa de nebulosidade determinística pelas horas do
+jogo — limpo, parcialmente nublado e nublado se sucedem
+devagar, cobertura do céu coerente com a taxa (limpo poucas
+nuvens leves, parcial metade do céu, nublado todas, maiores
+e mais baixas), sol ofuscado e calor tremulando só em tempo
+limpo quente. Nuvem tem densidade própria: clara é vapor
+leve e branco; densa escurece (base mais escura que o topo),
+achata e baixa a base conforme carrega água. Chuva só cai de
+região do céu com nuvem densa: cada nuvem carregada vira
+célula móvel com cortina visível sob ela, deslocando-se com
+a nuvem e o vento; gota e respingo só existem sob a célula
+(máscara no shader e na amostragem), jogador entra e sai da
+chuva andando com borda legível, som e névoa da cortina só
+para quem está sob ela, fogueira só molha/esfria/apaga sob a
+cortina e trovão só com frente densa por perto. Terra
+molhada e streaming pelo clima como antes. Bancada
+`preview-mao/v61.mjs`, closes limpo/parcial/nublado/chuva em
+`preview-mao/v61-*.png`; sensação no aparelho aguarda o olho
+do Thiago. No mesmo lote, tela de menu inicial ao abrir o
+jogo, com a identidade visual da ilha sobre o mundo vivo
+montando atrás (carregamento não trava, mundo pausado):
+Iniciar — Continuar quando há save, de onde parou —,
+Configurações gerais e do jogo (mesmos controles, acessíveis
+do menu e de dentro do jogo), Novo jogo pedindo confirmação
+antes de apagar o progresso (configurações preservadas) e
+Sair do jogo; sair de dentro do jogo volta ao menu inicial
+gravando o save. Sons de interface amarrados ao clique.
+
 Na v25, a ilha foi triplicada nas dimensões lineares (raio
 95 → 285 m; terreno 260 → 780 m; área ~9×), mantendo relevo,
 biomas e densidade regional legíveis: 1.548 árvores, 840 pedras,

@@ -1,15 +1,19 @@
 import * as THREE from 'three';
-import type { ClimateState } from './climate';
+import {
+  rainCoverageAt, type ClimateState, type RainCell,
+} from './climate';
 import { clamp, makeRng } from './noise';
 
 /**
- * Chuva estrategicamente leve (Camada 5 · v3): gotas são linhas
+ * Chuva estrategicamente leve (Camada 5 · v3/v9): gotas são linhas
  * instanciadas por um único LineSegments ao redor do jogador,
  * recicladas em cilindro no shader — custo fixo pequeno, nada de
  * partícula por gota na CPU. Respingos são pontos no chão/água
- * ao redor, reposicionados poucas vezes por segundo. A cortina
- * que limita a visão é a névoa do clima (climate.ts); aqui só
- * mora o que se vê de perto.
+ * ao redor, reposicionados poucas vezes por segundo. v9: gota
+ * e respingo só existem sob célula de nuvem densa — a máscara
+ * da célula corta no shader (gota) e na amostragem (respingo),
+ * então entrar/sair da chuva andando tem borda de verdade.
+ * A cortina distante mora em sky.ts; aqui, o que se vê de perto.
  */
 const DROP_COUNT = 720;
 const SPLASH_COUNT = 170;
@@ -22,7 +26,9 @@ const RAIN_VERT = /* glsl */ `
   uniform vec3 uCenter;
   uniform vec2 uWind;
   uniform float uRain;
+  uniform vec4 uCells[12];
   varying float vFade;
+  varying float vCover;
   void main() {
     float fall = fract(aSeed * 7.31 + uTime * (0.55 + fract(aSeed * 3.7) * 0.35));
     vec3 base = position;
@@ -37,6 +43,15 @@ const RAIN_VERT = /* glsl */ `
     base.z += uWind.y * (fall * 1.15 + stretch * 0.22);
     base.y += stretch * (0.3 + uRain * 0.22);
     vec3 world = uCenter + base;
+    // Máscara da célula (v9): fora da nuvem densa, sem gota.
+    vCover = 0.0;
+    for (int i = 0; i < 12; i++) {
+      vec4 cell = uCells[i];
+      if (cell.w <= 0.01) continue;
+      float dist = distance(world.xz, cell.xy);
+      float edge = 1.0 - smoothstep(cell.z * 0.72, cell.z, dist);
+      vCover = max(vCover, cell.w * edge);
+    }
     vFade = (1.0 - radius / ${RADIUS.toFixed(1)}) * smoothstep(0.0, 0.08, fall);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
   }
@@ -44,7 +59,9 @@ const RAIN_VERT = /* glsl */ `
 
 const RAIN_FRAG = /* glsl */ `
   uniform float uRain;
+  uniform vec4 uCells[12];
   varying float vFade;
+  varying float vCover;
   void main() {
     gl_FragColor = vec4(0.78, 0.86, 0.95, uRain * (0.1 + vFade * 0.24));
   }
@@ -105,6 +122,11 @@ export class WeatherVisual {
         uCenter: { value: new THREE.Vector3() },
         uWind: { value: new THREE.Vector2() },
         uRain: { value: 0 },
+        uCells: {
+          value: Array.from(
+            { length: 12 }, () => new THREE.Vector4(0, 0, 1, 0),
+          ),
+        },
       },
       transparent: true,
       depthWrite: false,
@@ -147,10 +169,34 @@ export class WeatherVisual {
     climate: ClimateState,
     focus: THREE.Vector3,
     groundHeightAt: (x: number, z: number) => number,
+    cells: readonly RainCell[] = [],
   ): void {
-    const rain = clamp(climate.rain, 0, 1);
-    this.group.visible = rain > 0.015;
+    // Chuva local (v9): potencial da frente × cobertura da
+    // célula aqui — fora da nuvem densa, não cai nada.
+    const local = rainCoverageAt(cells, focus.x, focus.z);
+    const nearCells = cells
+      .filter((cell) => cell.intensity > 0.01
+        && Math.hypot(cell.x - focus.x, cell.z - focus.z)
+          < cell.radius + RADIUS)
+      .sort((a, b) => b.intensity - a.intensity)
+      .slice(0, 12);
+    const rain = Math.max(
+      local,
+      ...nearCells.map((cell) => cell.intensity
+        * clamp(1 - Math.max(0,
+          Math.hypot(cell.x - focus.x, cell.z - focus.z)
+          - cell.radius) / RADIUS, 0, 1)),
+      0,
+    );
+    this.group.visible = rain > 0.015 && nearCells.length > 0;
     if (!this.group.visible) return;
+    const cellUniforms = this.rainMat.uniforms.uCells
+      .value as THREE.Vector4[];
+    cellUniforms.forEach((uniform, i) => {
+      const cell = nearCells[i];
+      if (cell) uniform.set(cell.x, cell.z, cell.radius, cell.intensity);
+      else uniform.set(0, 0, 1, 0);
+    });
     this.rainMat.uniforms.uTime.value = elapsed;
     this.rainMat.uniforms.uRain.value = rain;
     (this.rainMat.uniforms.uCenter.value as THREE.Vector3).set(
@@ -161,7 +207,7 @@ export class WeatherVisual {
       Math.sin(climate.windAngle) * climate.wind * 2.4,
     );
     this.splashMat.uniforms.uTime.value = elapsed;
-    this.splashMat.uniforms.uRain.value = rain;
+    this.splashMat.uniforms.uRain.value = Math.max(local, rain * 0.6);
     this.splashTimer -= dt;
     if (this.splashTimer > 0) return;
     this.splashTimer = 0.14;
@@ -171,6 +217,11 @@ export class WeatherVisual {
       const radius = 18 * Math.sqrt(this.rng());
       const x = focus.x + Math.cos(angle) * radius;
       const z = focus.z + Math.sin(angle) * radius;
+      // Respingo só sob a cortina (v9); fora, some do chão.
+      if (rainCoverageAt(cells, x, z) < 0.08) {
+        attr.setXYZ(i, x, -10, z);
+        continue;
+      }
       // Respingo no chão de verdade; sobre o mar, na superfície.
       const y = Math.max(0.04, groundHeightAt(x, z) + 0.05);
       attr.setXYZ(i, x, y, z);

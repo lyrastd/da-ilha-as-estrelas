@@ -583,6 +583,8 @@ export class ResourceSystem {
   gameHours = START_HOUR;
   /** Clima vigente (main calcula; fogueira/ambiente reagem). */
   private weatherRain = 0;
+  /** Chuva local por célula de nuvem densa (v9). */
+  private rainAt: ((x: number, z: number) => number) | null = null;
   private weatherWind = 0;
   private weatherStreamScale = 1;
   private rainDousing = new Map<PlacedStructure, number>();
@@ -1022,9 +1024,18 @@ export class ResourceSystem {
    * distâncias que são deste sistema (fontes e bichos). O resto
    * (resolução, sombra, névoa, céu) quem aplica é o main.
    */
+  /** Grava agora (sair para o menu inicial não perde progresso). */
+  saveNow(): void {
+    this.save();
+  }
+
   /** Clima do quadro: chuva na fogueira/ambiente, streaming curto. */
-  setWeather(climate: ClimateState): void {
+  setWeather(
+    climate: ClimateState,
+    rainAt?: (x: number, z: number) => number,
+  ): void {
     this.weatherRain = climate.rain;
+    if (rainAt) this.rainAt = rainAt;
     this.weatherWind = climate.wind;
     if (Math.abs(climate.streamScale - this.weatherStreamScale) > 0.02) {
       this.weatherStreamScale = climate.streamScale;
@@ -3616,10 +3627,15 @@ export class ResourceSystem {
     this.save();
   }
 
+  /** Chuva caindo neste ponto: só sob nuvem densa (v9). */
+  private rainHere(x: number, z: number): number {
+    return this.rainAt ? this.rainAt(x, z) : this.weatherRain;
+  }
+
   private startFireGesture(kind: 'acender' | 'abafar', pl: PlacedStructure): void {
     if (this.fireGesture) return;
     const duration = kind === 'acender'
-      ? igniteSeconds(pl.fire!) * (1 + this.weatherRain * 1.4) : 1.6;
+      ? igniteSeconds(pl.fire!) * (1 + this.rainHere(pl.x, pl.z) * 1.4) : 1.6;
     if (!Number.isFinite(duration)) return;
     this.fireGesture = { kind, fire: pl, t: 0, duration };
     const progress = document.getElementById('campfire-progress');
@@ -3635,7 +3651,7 @@ export class ResourceSystem {
     if (progress) progress.style.display = 'none';
     const pl = gesture.fire;
     if (!this.placed.includes(pl)) return;
-    if (gesture.kind === 'acender' && this.weatherRain > 0.78) {
+    if (gesture.kind === 'acender' && this.rainHere(pl.x, pl.z) > 0.78) {
       sounds.rainOnFire(pl);
       this.showTextPopup(
         'Chuva forte demais para acender por fricção agora', pl.kind,
@@ -6155,16 +6171,17 @@ export class ResourceSystem {
       const visual = this.fireVisuals.get(pl);
       if (pl.fire.state === 'acesa') {
         const rawIntensity = fireIntensity(pl.kind, pl.fire);
-        // Chuva esfria a chama e consome um fio mais rápido;
-        // fogo fraco sob chuva forte apaga preservando o resto.
-        const intensity = rawIntensity * (1 - this.weatherRain * 0.55);
+        // Chuva só sob a cortina da nuvem densa (v9): fogueira
+        // fora da célula não esfria nem apaga.
+        const rainHere = this.rainHere(pl.x, pl.z);
+        const intensity = rawIntensity * (1 - rainHere * 0.55);
         const advanced = advanceCampfire(
-          pl.fire, dt * (1 + this.weatherRain * 0.3),
+          pl.fire, dt * (1 + rainHere * 0.3),
         );
-        if (this.weatherRain > 0.68 && rawIntensity < 0.68
+        if (rainHere > 0.68 && rawIntensity < 0.68
           && advanced.fire.state === 'acesa') {
           const exposure = (this.rainDousing.get(pl) ?? 0)
-            + dt * (this.weatherRain - 0.5)
+            + dt * (rainHere - 0.5)
               * (pl.kind === 'fogueira_grande' ? 0.45 : 1);
           this.rainDousing.set(pl, exposure);
           if (exposure > 7) {
@@ -6252,7 +6269,7 @@ export class ResourceSystem {
       roastingActive = true;
       const pl = this.aimedCampfire;
       const intensity = fireIntensity(pl.kind as CampfireKind, pl.fire!)
-        * (1 - this.weatherRain * 0.55);
+        * (1 - this.rainHere(pl.x, pl.z) * 0.55);
       const result = advanceRoast(
         this.skewerMeat.roast, dt, heatRate(intensity),
       );
@@ -6680,7 +6697,7 @@ export class ResourceSystem {
       const gestureFrac = gesturing
         ? Math.min(1, this.fireGesture!.t / this.fireGesture!.duration) : 0;
       let intensity = fireIntensity(kind, pl.fire)
-        * (1 - this.weatherRain * 0.55);
+        * (1 - this.rainHere(pl.x, pl.z) * 0.55);
       if (gesturing && this.fireGesture!.kind === 'acender') {
         intensity = Math.max(intensity, gestureFrac * 0.45);
       }
@@ -6720,7 +6737,7 @@ export class ResourceSystem {
       visual.light.position.z = Math.cos(t * 7.3) * 0.08 * scale;
       // Fumaça: sobe, abre e deriva com o vento; abafando/acendendo
       // fumega mais do que queimando limpo.
-      const smokeBoost = gesturing ? 1.8 : 1 + this.weatherRain * 1.3;
+      const smokeBoost = gesturing ? 1.8 : 1 + this.rainHere(pl.x, pl.z) * 1.3;
       const smokePos = visual.smoke.geometry.getAttribute('position') as THREE.BufferAttribute;
       visual.smokeData.forEach((particle, i) => {
         const life = (t * 0.14 * particle.speed * smokeBoost + particle.phase) % 1;

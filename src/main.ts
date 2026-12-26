@@ -40,6 +40,27 @@ const smallScreen = (): boolean =>
 // Opções gráficas (v18) lidas do save antes de montar o
 // renderizador: a escolha já vale na abertura, sem piscar padrão.
 let graphics: GraphicsSettings = loadGraphicsSettings(smallScreen());
+// Novo jogo confirmado no menu inicial (v9): save apagado e
+// página recarregada limpa, configurações preservadas e
+// entrada direto no jogo, sem passar pelo menu de novo.
+const directStart = (() => {
+  try {
+    const flag = window.sessionStorage.getItem('ilha-iniciar-direto');
+    if (!flag) return false;
+    window.sessionStorage.removeItem('ilha-iniciar-direto');
+    const savedGraphics = window.sessionStorage
+      .getItem('ilha-configuracoes');
+    window.sessionStorage.removeItem('ilha-configuracoes');
+    if (savedGraphics) {
+      graphics = normalizeGraphicsSettings(
+        JSON.parse(savedGraphics), smallScreen(),
+      );
+    }
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 // Resolução interna ajustável (v17) com chave explícita (v18):
@@ -220,7 +241,119 @@ const graphicsMenu = new GraphicsMenu(
 );
 applyGraphics(graphics, false);
 
+// --- Menu inicial (v9) -------------------------------------------
+// O mundo monta atrás do menu (carregamento não trava) e fica
+// pausado: relógio, bichos e jogador só andam dentro do jogo.
+const SAVE_KEYS = [
+  'da-ilha-as-estrelas-camada3-v1', 'da-ilha-as-estrelas-camada2-v1',
+];
+const hasSaveNow = (): boolean => {
+  try {
+    return SAVE_KEYS.some((key) => !!window.localStorage.getItem(key));
+  } catch {
+    return false;
+  }
+};
+let mainMenuOpen = !directStart;
+const mainMenuEl = document.getElementById('main-menu');
+const menuStartBtn = document.getElementById('btn-menu-start');
+const menuSubEl = document.getElementById('menu-sub');
+const menuNoteEl = document.getElementById('menu-note');
+const menuConfirmEl = document.getElementById('menu-confirm');
+function refreshMainMenu(): void {
+  document.body.classList.toggle('menu-open', mainMenuOpen);
+  mainMenuEl?.classList.toggle('hidden', !mainMenuOpen);
+  if (menuStartBtn) {
+    menuStartBtn.textContent = hasSaveNow() ? 'Continuar' : 'Iniciar';
+  }
+  if (menuSubEl) {
+    menuSubEl.textContent = hasSaveNow()
+      ? 'Progresso guardado nesta ilha — continue de onde parou.'
+      : 'Sobreviva, construa e explore — da ilha desolada ao céu.';
+  }
+}
+function openMainMenu(): void {
+  // Sair do jogo volta ao menu sem perder o save (v9).
+  resources.saveNow();
+  player.clearInput();
+  if (document.pointerLockElement) document.exitPointerLock();
+  sounds.weather(0, climate.wind, false);
+  mainMenuOpen = true;
+  menuConfirmEl?.classList.add('hidden');
+  refreshMainMenu();
+  menuStartBtn?.focus();
+}
+function startGame(): void {
+  sounds.ui('confirmar');
+  mainMenuOpen = false;
+  menuConfirmEl?.classList.add('hidden');
+  refreshMainMenu();
+}
+menuStartBtn?.addEventListener('click', startGame);
+document.getElementById('btn-menu-settings')
+  ?.addEventListener('click', () => {
+    sounds.ui('confirmar');
+    graphicsMenu.open();
+  });
+document.getElementById('btn-menu-new')
+  ?.addEventListener('click', () => {
+    sounds.ui('voltar');
+    menuConfirmEl?.classList.remove('hidden');
+    document.getElementById('btn-menu-new-cancel')?.focus();
+  });
+document.getElementById('btn-menu-new-cancel')
+  ?.addEventListener('click', () => {
+    sounds.ui('voltar');
+    menuConfirmEl?.classList.add('hidden');
+    menuStartBtn?.focus();
+  });
+document.getElementById('btn-menu-new-confirm')
+  ?.addEventListener('click', () => {
+    sounds.ui('confirmar');
+    try {
+      // Configurações gerais ficam; progresso apaga (v9).
+      window.sessionStorage.setItem(
+        'ilha-configuracoes', JSON.stringify(graphics),
+      );
+      window.sessionStorage.setItem('ilha-iniciar-direto', '1');
+      for (const key of SAVE_KEYS) window.localStorage.removeItem(key);
+    } catch {
+      // Sem armazenamento: recarregar já recomeça limpo.
+    }
+    window.location.reload();
+  });
+document.getElementById('btn-menu-exit')
+  ?.addEventListener('click', () => {
+    sounds.ui('voltar');
+    resources.saveNow();
+    window.close();
+    if (menuNoteEl) {
+      menuNoteEl.textContent =
+        'Progresso guardado. Feche a aba para sair do jogo.';
+    }
+  });
+for (const id of ['btn-exit-graphics', 'btn-exit-backpack']) {
+  document.getElementById(id)?.addEventListener('click', () => {
+    sounds.ui('voltar');
+    if (graphicsMenu.isOpen) graphicsMenu.close();
+    openMainMenu();
+  });
+}
+refreshMainMenu();
+if (mainMenuOpen) menuStartBtn?.focus();
+
 window.addEventListener('keydown', (event) => {
+  if (mainMenuOpen && !graphicsMenu.isOpen) {
+    if (event.code === 'Escape') {
+      menuConfirmEl?.classList.add('hidden');
+    }
+    if (event.code === 'Enter'
+      && menuConfirmEl?.classList.contains('hidden')) {
+      startGame();
+    }
+    event.stopPropagation();
+    return;
+  }
   if (graphicsMenu.isOpen) {
     if (event.code === 'Escape' || event.code === 'KeyO') {
       event.preventDefault();
@@ -289,7 +422,7 @@ function animate(): void {
     sky.setBillboardQuality(effectiveGraphics.billboardQuality);
     resources.setGraphicsSettings(graphics, false, effectiveGraphics);
   }
-  if (!graphicsMenu.isOpen && !benchViewFrozen) player.update(dt);
+  if (!mainMenuOpen && !graphicsMenu.isOpen && !benchViewFrozen) player.update(dt);
   vegetation.updateGrass(player.position, elapsed);
   const streamChanges = vegetation.updateCulling(camera.position);
   // Portal suave (v16): dentro da cabana/caverna, grama e mato
@@ -305,7 +438,7 @@ function animate(): void {
   // quadro — chuva/calor/névoa mudam em minutos de jogo, e o
   // custo sai do caminho do quadro e do pico do golpe/bloco.
   climateT += dt;
-  if (climateT >= 0.25) {
+  if (!mainMenuOpen && climateT >= 0.25) {
     climateT = 0;
     const coast = coastMetrics(player.position.x, player.position.z);
     const ground = terrainHeight(player.position.x, player.position.z);
@@ -329,18 +462,27 @@ function animate(): void {
     terrainLodLow = updateTerrainLod(
       terrain, camera.position, seabedAmount,
     );
-    resources.setWeather(climate);
+    resources.setWeather(climate, (x, z) => sky.rainAt(x, z));
     sky.setWeather(climate);
-    sounds.weather(climate.rain, climate.wind, climate.thunder);
+    // Som acompanha estar sob a cortina (v9): fora da célula
+    // só vento; trovão se a frente densa está por perto.
+    const localRain = sky.rainAt(player.position.x, player.position.z);
+    const nearCell = sky.rainCells().some((cell) => cell.intensity > 0.25
+      && Math.hypot(cell.x - player.position.x, cell.z - player.position.z)
+        < cell.radius + 90);
+    sounds.weather(
+      localRain, climate.wind, climate.thunder && nearCell,
+    );
     if (Math.abs(climate.wetness - appliedWetness) > 0.01) {
       appliedWetness = climate.wetness;
       setTerrainWetness(terrain, climate.wetness);
     }
   }
-  resources.update(dt, camera, player.position);
-  weatherVisual.update(
+  if (!mainMenuOpen) resources.update(dt, camera, player.position);
+  if (!mainMenuOpen) weatherVisual.update(
     dt, elapsed, climate, player.position,
     (x, z) => resources.groundHeightAt(x, z),
+    sky.rainCells(),
   );
   sky.update(
     elapsed, player.position,
@@ -387,11 +529,17 @@ function animate(): void {
     resources.setBillboardTint(billboardTint);
   }
   fogAbove.color.setRGB(...palette.fog);
-  // Clima manda na causa da névoa; o menu continua teto do jogador.
-  fogAbove.near = effectiveGraphics.fogNear * (climate.fogNear / 160);
-  fogAbove.far = effectiveGraphics.fogFar * (climate.fogFar / 460);
-  if (climate.rain > 0.03) {
-    fogAbove.color.lerp(FOG_RAIN, climate.rain * 0.55);
+  // Névoa da cortina só para quem está sob ela (v9); fora da
+  // célula manda a nebulosidade, sem fechar o mundo inteiro.
+  const localRainNow = sky.rainAt(player.position.x, player.position.z);
+  const rainRatio = climate.rain > 0.03
+    ? Math.min(1, localRainNow / climate.rain) : 1;
+  fogAbove.near = effectiveGraphics.fogNear
+    * (0.8 + (climate.fogNear / 160 - 0.8) * rainRatio);
+  fogAbove.far = effectiveGraphics.fogFar
+    * (0.84 + (climate.fogFar / 460 - 0.84) * rainRatio);
+  if (localRainNow > 0.03) {
+    fogAbove.color.lerp(FOG_RAIN, localRainNow * 0.55);
   } else if (climate.heat > 0.03) {
     fogAbove.color.lerp(FOG_HEAT, climate.heat * 0.38);
   } else if (climate.duskDust > 0.03) {
@@ -428,6 +576,15 @@ function animate(): void {
       .reduce((sum, n) => sum + n, 0),
   },
   climate,
+  mainMenuOpen,
+  localRain: sky.rainAt(player.position.x, player.position.z),
+  rainCells: sky.rainCells()
+    .filter((cell) => cell.intensity > 0.02)
+    .map((cell) => ({
+      x: Math.round(cell.x), z: Math.round(cell.z),
+      radius: Math.round(cell.radius),
+      intensity: Number(cell.intensity.toFixed(2)),
+    })),
   terrainLodLow,
   seabed: terrain.userData.seabedStats ?? null,
   player: {

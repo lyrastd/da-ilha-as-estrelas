@@ -91,6 +91,8 @@ export function billboardTexture(kind: BillboardKind): THREE.CanvasTexture {
         blob(ctx, s * 0.64, s * 0.5, s * 0.32, s * 0.24, 'rgba(255,255,255,1)', 0.95);
         blob(ctx, s * 0.5, s * 0.4, s * 0.28, s * 0.22, 'rgba(255,255,255,1)', 1);
         blob(ctx, s * 0.5, s * 0.66, s * 0.38, s * 0.13, 'rgba(214,226,238,0.8)', 0.55);
+        blob(ctx, s * 0.42, s * 0.3, s * 0.2, s * 0.18, 'rgba(255,255,255,0.95)', 0.9);
+        blob(ctx, s * 0.6, s * 0.34, s * 0.17, s * 0.15, 'rgba(255,255,255,0.9)', 0.85);
       });
     case 'arvore':
       return canvasTexture(kind, (ctx, s) => {
@@ -376,6 +378,7 @@ export class BillboardInstances {
     active: boolean;
   }> = [];
   private readonly alphaAttrs: THREE.InstancedBufferAttribute[] = [];
+  private readonly colorAttrs: THREE.InstancedBufferAttribute[] = [];
   private readonly offsetAttrs: THREE.InstancedBufferAttribute[] = [];
   private readonly sizeAttrs: THREE.InstancedBufferAttribute[] = [];
   private readonly slotChunk: number[] = [];
@@ -397,6 +400,8 @@ export class BillboardInstances {
       cellSize?: number;
       /** Quad centrado no ponto (nuvem); padrão é pé no chão. */
       centered?: boolean;
+      /** Névoa da cena no impostor; nuvem fica fora (v9). */
+      fog?: boolean;
     },
   ) {
     this.count = items.length;
@@ -418,7 +423,7 @@ export class BillboardInstances {
       fragmentShader: BILLBOARD_FRAG,
       transparent: true,
       depthWrite: options.depthWrite ?? true,
-      fog: true,
+      fog: options.fog ?? true,
       side: THREE.DoubleSide,
     });
     // UniformsUtils.merge clona: textura volta por referência.
@@ -462,7 +467,8 @@ export class BillboardInstances {
       geo.setAttribute('instanceOffset', offsetAttr);
       const sizeAttr = new THREE.InstancedBufferAttribute(sizes, 2);
       geo.setAttribute('instanceSize', sizeAttr);
-      geo.setAttribute('instanceColor', new THREE.InstancedBufferAttribute(colors, 3));
+      const colorAttr = new THREE.InstancedBufferAttribute(colors, 3);
+      geo.setAttribute('instanceColor', colorAttr);
       geo.setAttribute('instanceSeedAlpha', seedAlphaAttr);
       geo.instanceCount = indices.length;
       const mesh = new THREE.Mesh(geo, this.material);
@@ -473,6 +479,7 @@ export class BillboardInstances {
       this.offsetAttrs.push(offsetAttr);
       this.sizeAttrs.push(sizeAttr);
       this.alphaAttrs.push(seedAlphaAttr);
+      this.colorAttrs.push(colorAttr);
       this.chunks.push({
         mesh,
         centerX: (cx + 0.5) * cell,
@@ -534,6 +541,14 @@ export class BillboardInstances {
     offset.needsUpdate = true;
     size.needsUpdate = true;
     seedAlpha.needsUpdate = true;
+  }
+
+  /** Cor viva por instância (nuvem densa escurece, v9). */
+  setColor(index: number, color: THREE.Color): void {
+    const attr = this.colorAttrs[this.slotChunk[index]];
+    if (!attr) return;
+    attr.setXYZ(this.slotLocal[index], color.r, color.g, color.b);
+    attr.needsUpdate = true;
   }
 
   updateVisibility(camPos: THREE.Vector3, force = false): number {
