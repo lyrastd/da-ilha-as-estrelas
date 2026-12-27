@@ -311,15 +311,13 @@ export const DEFAULT_COLLAR_ADJUST: AnimalCollarAdjust = {
 };
 
 /**
- * Coleira aplicada no jogo (v18, números exatos do Thiago no
- * editor de bichos): cachorro inteiro; gato só o tamanho do
- * aro (1, como estava) — a posição da coleira do gato ele
- * NÃO mandou aplicar: bateu nos limites do editor (±0,35) e
- * vai regular de novo com a faixa de posição maior.
+ * Coleira aplicada no jogo (v19, números exatos do Thiago no
+ * editor de bichos): cachorro e gato inteiros, como ele
+ * regulou de novo com a faixa de posição maior.
  */
 export const COLLAR_ADJUST_APPLIED: Record<string, AnimalCollarAdjust> = {
-  cachorro: { altura: -0.04, frente: -0.03, tamanho: 0.67, inclinacao: 0.91 },
-  gato: { altura: 0, frente: 0, tamanho: 1, inclinacao: 0 },
+  cachorro: { altura: -0.09, frente: -0.06, tamanho: 0.81, inclinacao: 0.96 },
+  gato: { altura: 0.37, frente: 1.14, tamanho: 1.04, inclinacao: -1.71 },
 };
 
 /** Detalhe por sexo que não é modelo: coleira, chifre, tom, porte. */
@@ -500,7 +498,7 @@ export function createImportedAnimal(
       collarHome.tagPos.z + adjust.frente * h,
     );
   };
-  // Coleira como o Thiago regulou (v18) já no nascimento.
+  // Coleira como o Thiago regulou (v19) já no nascimento.
   const collarApplied = COLLAR_ADJUST_APPLIED[species];
   if (collarApplied) applyCollarAdjust(collarApplied);
 

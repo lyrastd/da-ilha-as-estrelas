@@ -2733,3 +2733,18 @@ novo. O editor de bichos ganhou chave de armazenamento nova
 (os fatores antigos já estão no jogo; reaplicá-los
 encolheria duas vezes) e nasce com a coleira como está no
 jogo. Selo Camada 7 · v18.
+
+## Camada 7 · v19 — coleiras do Thiago aplicadas
+
+O Thiago regulou de novo no editor de bichos com a faixa de
+posição maior e colou o JSON
+(`bichos-thiago-2026-12-27-v18.json`), mandando aplicar
+tudo. Coleiras aplicadas **exatamente**, inteiras:
+**cachorro** altura −0,09, frente −0,06, tamanho 0,81,
+inclinação 0,96; **gato** altura 0,37, frente 1,14,
+tamanho 1,04, inclinação −1,71 — já no nascimento. Os
+tamanhos vieram com fator 1 (já aplicados na v18) e não
+foram reaplicados, para não encolher duas vezes; nenhuma
+malha excluída. O editor de bichos ganhou chave de
+armazenamento nova e nasce com as coleiras como estão no
+jogo. Selo Camada 7 · v19.
