@@ -67,9 +67,11 @@ import {
   type ExperimentPiece, type Layer5Save, type LogSize, type PhysicalLog,
 } from './logs';
 import { footstepStride } from './sound-events';
+import { wheelSteps } from './hand-cycle';
 import {
-  SHELL_HAND_ENTRY, nextHandEntry, wheelSteps,
-} from './hand-cycle';
+  HOTBAR_SLOTS, emptyHotbar, hotbarIndexOf, nextHotbarIndex,
+  normalizeHotbar, placeHotbarEntry, seedHotbar, type HotbarEntry,
+} from './hotbar';
 import {
   handUseAction, withinAimReach, type HandUseAction,
 } from './hand-use';
@@ -326,6 +328,9 @@ interface SaveData {
   equippedId?: string | null;
   /** Concha-recipiente na mão (save antigo sem o campo = guardada). */
   shellEquipped?: boolean;
+  /** Barra de segurar (v7): 5 espaços + selecionado (-1 = mão vazia). */
+  hotbar?: HotbarEntry[];
+  hotbarIndex?: number;
   bookTaken?: boolean;
   pagesTaken?: BookSpot[];
   /** Página do livro onde o jogador parou de ler. */
@@ -396,6 +401,9 @@ export interface TravelerState {
   discoveries: string[];
   equippedId: string | null;
   shellEquipped: boolean;
+  /** Barra de segurar viaja com o jogador (v7). */
+  hotbar: HotbarEntry[];
+  hotbarIndex: number;
   bookTaken: boolean;
   pagesTaken: BookSpot[];
   bookPage: number;
@@ -419,6 +427,7 @@ export interface TravelerState {
   hand: {
     group: THREE.Group;
     models: Map<ToolKind, THREE.Group>;
+    itemModels: Map<ItemId, THREE.Group>;
     shell: THREE.Group | null;
     shellWater: THREE.Mesh | null;
     skewerMeat: THREE.Mesh | null;
@@ -917,6 +926,11 @@ export class ResourceSystem {
   private looseParts: LoosePart[] = [];
   private discoveries = new Set<string>();
   private equippedId: string | null = null;
+  /** Barra de segurar (v7): poucos espaços, arrastar da mochila. */
+  private hotbar: HotbarEntry[] = emptyHotbar();
+  private hotbarIndex = -1;
+  /** Item empilhável na mão (pedra p/ fricção, comida, etc.). */
+  private heldItemId: ItemId | null = null;
   /** Criativo já semeou a mão uma vez: mão vazia do scroll fica vazia (v6). */
   private creativeHandSeeded = false;
   /** Resto do scroll do mouse aguardando virar passo (v4). */
@@ -964,6 +978,7 @@ export class ResourceSystem {
   private rockState = new Map<number, { remaining: number; respawnAt: number }>();
   private handGroup = new THREE.Group();
   private handModels = new Map<ToolKind, THREE.Group>();
+  private handItemModels = new Map<ItemId, THREE.Group>();
   private swingT = 1;
   /** Balanço de andar do viewmodel (mão + ferramenta). */
   // Fase alinhada ao passo: pé toca quando sin(2φ) está no vale.
@@ -1385,6 +1400,8 @@ export class ResourceSystem {
       discoveries: [...this.discoveries],
       equippedId: this.equippedId,
       shellEquipped: this.shellEquipped,
+      hotbar: this.hotbar.map((entry) => (entry ? { ...entry } : null)),
+      hotbarIndex: this.hotbarIndex,
       bookTaken: this.exploration.state.bookTaken,
       pagesTaken: [...this.exploration.state.pagesTaken],
       bookPage: this.bookPage,
@@ -1405,6 +1422,7 @@ export class ResourceSystem {
       hand: {
         group: handGroup,
         models: this.handModels,
+        itemModels: this.handItemModels,
         shell: this.shellModel,
         shellWater: this.shellWaterMesh,
         skewerMeat: this.fallbackSkewerMeat,
@@ -1428,6 +1446,14 @@ export class ResourceSystem {
     this.discoveries.add(this.islandId === 'vila' ? 'vila' : 'retorno');
     this.equippedId = state.equippedId;
     this.shellEquipped = state.shellEquipped;
+    this.hotbar = normalizeHotbar(
+      state.hotbar,
+      new Set(this.crafted.map((tool) => tool.id)),
+      new Set(ITEM_IDS),
+    );
+    this.hotbarIndex = Math.max(-1, Math.min(
+      HOTBAR_SLOTS - 1, Math.floor(state.hotbarIndex ?? -1),
+    ));
     this.creativeHandSeeded = true;
     this.exploration.state.bookTaken = state.bookTaken;
     this.exploration.state.pagesTaken = [...state.pagesTaken];
@@ -1471,6 +1497,7 @@ export class ResourceSystem {
     if (state.hand) {
       this.handGroup = state.hand.group;
       this.handModels = state.hand.models;
+      this.handItemModels = state.hand.itemModels;
       this.shellModel = state.hand.shell;
       this.shellWaterMesh = state.hand.shellWater;
       this.fallbackSkewerMeat = state.hand.skewerMeat;
@@ -3563,10 +3590,35 @@ export class ResourceSystem {
       this.equippedId =
         typeof data.equippedId === 'string' && this.crafted.some((c) => c.id === data.equippedId)
           ? data.equippedId
-          : (this.crafted[0]?.id ?? null);
+          : data.equippedId === undefined
+            ? (this.crafted[0]?.id ?? null)
+            : null;
       this.shellEquipped = data.shellEquipped === true
         && (this.inventory.concha > 0 || this.inventory.concha_agua > 0);
       if (this.shellEquipped) this.equippedId = null;
+      // Barra de segurar (v7): save novo lê os espaços; save
+      // antigo semeia com as ferramentas/concha que já existiam
+      // e seleciona o que estava na mão — nada some ao atualizar.
+      if (Array.isArray(data.hotbar)) {
+        this.hotbar = normalizeHotbar(
+          data.hotbar,
+          new Set(this.crafted.map((tool) => tool.id)),
+          new Set(ITEM_IDS),
+        );
+        this.hotbarIndex = typeof data.hotbarIndex === 'number'
+          ? Math.max(-1, Math.min(HOTBAR_SLOTS - 1, Math.floor(data.hotbarIndex)))
+          : -1;
+      } else {
+        const seeded = seedHotbar(
+          this.crafted.map((tool) => tool.id),
+          this.inventory.concha > 0 || this.inventory.concha_agua > 0,
+          this.equippedId,
+          this.shellEquipped,
+        );
+        this.hotbar = seeded.slots;
+        this.hotbarIndex = seeded.index;
+      }
+      this.syncHandFromHotbar();
       this.exploration.state.bookTaken = data.bookTaken === true;
       this.bookPage = typeof data.bookPage === 'number' && Number.isFinite(data.bookPage)
         ? Math.max(0, Math.floor(data.bookPage))
@@ -3951,6 +4003,8 @@ export class ResourceSystem {
         discoveries: [...this.discoveries],
         equippedId: this.equippedId,
         shellEquipped: this.shellEquipped,
+        hotbar: this.hotbar.map((entry) => (entry ? { ...entry } : null)),
+        hotbarIndex: this.hotbarIndex,
         bookTaken: this.exploration.state.bookTaken,
         pagesTaken: [...this.exploration.state.pagesTaken],
         bookPage: this.bookPage,
@@ -4379,6 +4433,24 @@ export class ResourceSystem {
         }
         const actions = document.createElement('div');
         actions.className = 'cell-actions';
+        // Arrastar para a barra de segurar (v7); no toque, o
+        // botão "Na barra" faz o mesmo sem arrastar.
+        if (this.total(id) > 0) {
+          this.attachDragSource(cell, { kind: 'item', id });
+          cell.title += ' — arraste para um espaço de segurar';
+          if (id !== 'concha') {
+            const barBtn = document.createElement('button');
+            barBtn.type = 'button';
+            const at = hotbarIndexOf(this.hotbar, { kind: 'item', id });
+            barBtn.textContent = at >= 0 && at === this.hotbarIndex
+              ? 'Na mão' : 'Na barra';
+            barBtn.addEventListener('click', () => {
+              this.putInHotbar({ kind: 'item', id });
+              this.refreshPanel();
+            });
+            actions.appendChild(barBtn);
+          }
+        }
         if (id === 'patio' && this.inventory[id] > 0) {
           const placeBtn = document.createElement('button');
           placeBtn.type = 'button';
@@ -4451,7 +4523,8 @@ export class ResourceSystem {
           fuelBtn.addEventListener('click', () => this.refuelMotor(id));
           actions.appendChild(fuelBtn);
         }
-        if (id === 'concha' && this.inventory[id] > 0) {
+        if ((id === 'concha' || id === 'concha_agua')
+          && this.inventory.concha + this.inventory.concha_agua > 0) {
           const holdBtn = document.createElement('button');
           holdBtn.type = 'button';
           holdBtn.textContent = this.shellEquipped ? 'Na mão' : 'Segurar';
@@ -4472,6 +4545,7 @@ export class ResourceSystem {
     this.refreshFusionUi();
     this.refreshCraftedUi();
     this.refreshDiaryUi();
+    this.refreshHotbar();
     const bookBtn = document.getElementById('btn-book');
     if (bookBtn) bookBtn.style.display = this.exploration.state.bookTaken ? '' : 'none';
   }
@@ -4776,7 +4850,7 @@ export class ResourceSystem {
         tool.lit = false;
       }
       this.crafted.push(tool);
-      if (!this.equippedId) this.equippedId = tool.id;
+      if (!this.equippedId && !this.shellEquipped && !this.heldItemId) this.equippedId = tool.id;
       this.showTextPopup(`${toolDisplayName(tool)}!`, tool.kind);
     }
     if (result.discovery && !this.discoveries.has(result.discovery)) {
@@ -5498,7 +5572,7 @@ export class ResourceSystem {
         reinforcements: {},
       };
       this.crafted.push(tool);
-      if (!this.equippedId) this.equippedId = tool.id;
+      if (!this.equippedId && !this.shellEquipped && !this.heldItemId) this.equippedId = tool.id;
       this.showTextPopup(`${toolDisplayName(tool)}!`, tool.kind);
     } else if (project.productItem) {
       this.inventory[project.productItem]++;
@@ -5584,11 +5658,15 @@ export class ResourceSystem {
       fill.className = `cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}`;
       fill.style.width = `${Math.round(cond * 100)}%`;
       bar.appendChild(fill);
+      this.attachDragSource(cell, { kind: 'tool', id: tool.id });
+      cell.title += ' — arraste para um espaço de segurar';
       const actions = document.createElement('div');
       actions.className = 'cell-actions';
       const equipBtn = document.createElement('button');
       equipBtn.type = 'button';
-      equipBtn.textContent = this.equippedId === tool.id ? 'Na mão' : 'Equipar';
+      equipBtn.textContent = this.equippedId === tool.id ? 'Na mão'
+        : hotbarIndexOf(this.hotbar, { kind: 'tool', id: tool.id }) >= 0
+          ? 'Segurar' : 'Na barra';
       equipBtn.addEventListener('click', () => this.equip(tool.id));
       const dismantleBtn = document.createElement('button');
       dismantleBtn.type = 'button';
@@ -5853,11 +5931,11 @@ export class ResourceSystem {
           this.onEscapeMenu?.();
         }
       }
-      if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'].includes(e.code)) {
-        const index = Number(e.code.slice(-1)) - 1;
-        const tool = this.crafted[index];
-        if (tool) this.equip(tool.id);
-        else if (index === this.crafted.length) this.equipShell();
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].includes(e.code)) {
+        // Teclas 1–5 selecionam os espaços da barra (v7).
+        if (!this.heldLog()) {
+          this.selectHotbar(Number(e.code.slice(-1)) - 1, true);
+        }
       }
     }, { signal });
     // Clique conforme o que está na mão (Camada 6 · v5):
@@ -5991,6 +6069,9 @@ export class ResourceSystem {
     this.discoveries.clear();
     this.equippedId = null;
     this.shellEquipped = false;
+    this.hotbar = emptyHotbar();
+    this.hotbarIndex = -1;
+    this.heldItemId = null;
     this.shellAnim = null;
     this.fusionSelection = {};
     this.fusionMsg = '';
@@ -6136,7 +6217,7 @@ export class ResourceSystem {
       status.textContent = fire.state === 'acesa'
         ? `Queimando — combustível para mais ${formatBurnTime(total)}. Carne só assa no espeto segurado sobre o fogo ou pendurada no tripé.`
         : fire.state === 'apagada'
-          ? `Armada e apagada, com combustível para ${formatBurnTime(total)}. Acenda por fricção quando quiser.`
+          ? `Armada e apagada, com combustível para ${formatBurnTime(total)}. Acenda por fricção com uma pedra segurada na mão.`
           : 'Só restam cinzas e as pedras da borda. Coloque combustível novo ou desmonte para recuperar as pedras.';
     }
     const fuelEl = document.getElementById('campfire-fuel');
@@ -6184,10 +6265,14 @@ export class ResourceSystem {
         actions.appendChild(btn);
       };
       if (fire.state === 'apagada') {
+        const holdingStone = this.heldItemId === 'pedra';
         addAction(
-          total > 0 ? `Acender por fricção (${formatBurnTime(igniteSeconds(fire))})` : 'Sem combustível para acender',
+          total <= 0 ? 'Sem combustível para acender'
+            : holdingStone
+              ? `Acender por fricção com a pedra (${formatBurnTime(igniteSeconds(fire))})`
+              : 'Segure uma pedra na mão para a fricção (arraste para a barra)',
           () => this.startFireGesture('acender', pl),
-          total <= 0 || this.fireGesture !== null,
+          total <= 0 || this.fireGesture !== null || !holdingStone,
         );
       }
       if (fire.state === 'acesa') {
@@ -6299,7 +6384,7 @@ export class ResourceSystem {
     const index = this.crafted.indexOf(tool);
     if (index < 0) return;
     this.crafted.splice(index, 1);
-    if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
+    if (this.equippedId === tool.id) this.equippedId = null;
     const returned: string[] = [];
     for (const part of tool.parts) {
       if (isFuel(part.item)) {
@@ -6373,6 +6458,18 @@ export class ResourceSystem {
 
   private startFireGesture(kind: 'acender' | 'abafar', pl: PlacedStructure): void {
     if (this.fireGesture) return;
+    // Fricção com pedra na mão (regra do Thiago, v7): sem pedra
+    // segurada num espaço da barra, não acende — orienta e para.
+    if (kind === 'acender' && this.heldItemId !== 'pedra') {
+      sounds.swing();
+      this.showTextPopup(
+        this.total('pedra') > 0
+          ? 'Segure uma pedra na mão para a fricção — arraste a pedra para a barra (M)'
+          : 'Precisa de uma pedra na mão para a fricção',
+        'pedra',
+      );
+      return;
+    }
     const duration = kind === 'acender'
       ? igniteSeconds(pl.fire!) * (1 + this.rainHere(pl.x, pl.z) * 1.4) : 1.6;
     if (!Number.isFinite(duration)) return;
@@ -6668,9 +6765,12 @@ export class ResourceSystem {
       };
     }
     if (fire.state === 'apagada') {
-      return totalFuelSeconds(fire) > 0
-        ? { label: 'Acender a fogueira por fricção (F — combustível e ações)', button: 'ACENDER' }
-        : { label: 'Fogueira sem combustível (F — colocar combustível)', button: 'FOGUEIRA' };
+      if (totalFuelSeconds(fire) <= 0) {
+        return { label: 'Fogueira sem combustível (F — colocar combustível)', button: 'FOGUEIRA' };
+      }
+      return this.heldItemId === 'pedra'
+        ? { label: 'Clique/E acender por fricção com a pedra (F — combustível e ações)', button: 'ACENDER' }
+        : { label: 'Segure uma pedra na mão para acender por fricção — arraste a pedra para a barra (M)', button: 'FOGUEIRA' };
     }
     if (fire.state === 'cinzas') {
       return collectableAsh(fire) > 0
@@ -6700,6 +6800,27 @@ export class ResourceSystem {
         ? `Armar a fogueira aqui (${this.placement.reason.toLowerCase()})`
         : this.placement.reason;
     }
+    // Clique conforme a mão (v5/v7): comida pronta no espeto,
+    // comida na mão e água na concha mandam no clique,
+    // indiferente de onde a mira aponta — o prompt nomeia
+    // comer/beber mesmo mirando alvo, barco ou fogueira.
+    else if (this.currentHandUse() === 'comer-espeto'
+      && !this.aimedCampfire) {
+      action = 'Clique';
+      interactable = false;
+      label = `comer ${ITEM_META[this.roastResultItem(this.skewerMeat!.roast)].label.toLowerCase()} do espeto`;
+    }
+    else if (this.currentHandUse() === 'comer-item' && this.heldItemId) {
+      action = 'Clique';
+      interactable = false;
+      label = `comer ${ITEM_META[this.heldItemId].label.toLowerCase()} da mão`;
+    }
+    else if (this.currentHandUse() === 'beber-concha'
+      && !this.aimedCampfire) {
+      action = 'Clique';
+      interactable = false;
+      label = 'beber a água da concha';
+    }
     else if (this.boatAboard) {
       action = 'nenhum';
       label = this.boatAboard.kind === 'barco_motor'
@@ -6722,20 +6843,6 @@ export class ResourceSystem {
     else if (this.fishing) {
       action = 'nenhum';
       label = 'Esperando beliscar… clique recolhe a linha';
-    }
-    // Clique conforme a mão (v5): comida pronta no espeto e
-    // água na concha mandam no clique, mesmo mirando um alvo —
-    // o prompt nomeia comer/beber, E continua no alvo.
-    else if (this.currentHandUse() === 'comer-espeto'
-      && !this.aimedCampfire) {
-      action = 'Clique';
-      interactable = false;
-      label = `comer ${ITEM_META[this.roastResultItem(this.skewerMeat!.roast)].label.toLowerCase()} do espeto`;
-    }
-    else if (this.currentHandUse() === 'beber-concha') {
-      action = 'Clique';
-      interactable = false;
-      label = 'beber a água da concha';
     }
     else if (this.aimedBoat) {
       label = this.aimedBoat.kind === 'barco_motor'
@@ -6912,15 +7019,19 @@ export class ResourceSystem {
       }
     }
     this.useBtn?.classList.toggle(
-      'visible', this.equipped() !== null || this.shellEquipped,
+      'visible',
+      this.equipped() !== null || this.shellEquipped
+        || this.heldItemId !== null,
     );
     if (this.useBtn) {
       const handAction = this.currentHandUse();
       const useText = this.roastHold || handAction === 'assar-espeto'
         ? 'ASSAR'
-        : handAction === 'comer-espeto' ? 'COMER'
+        : handAction === 'comer-espeto' || handAction === 'comer-item'
+          ? 'COMER'
           : handAction === 'beber-concha' ? 'BEBER'
-            : handAction === 'encher-concha' ? 'ENCHER' : 'USAR';
+            : handAction === 'encher-concha' ? 'ENCHER'
+              : handAction === 'friccao-pedra' ? 'ACENDER' : 'USAR';
       if (this.useBtn.textContent !== useText) this.useBtn.textContent = useText;
     }
   }
@@ -7264,33 +7375,118 @@ export class ResourceSystem {
     return this.crafted.find((c) => c.id === this.equippedId) ?? null;
   }
 
-  private equip(id: string): void {
-    if (this.heldLog()) {
-      this.showTextPopup('Mãos ocupadas com o tronco — pouse antes de equipar', 'madeira');
-      return;
-    }
-    sounds.equip();
-    this.stopRoastHold();
+  // --- Barra de segurar (v7) -------------------------------------------
+  // Poucos espaços estilo Minecraft (pedido do Thiago): arrastar
+  // itens/ferramentas da mochila para os espaços, scroll cicla
+  // os espaços, pedra na mão para a fricção da fogueira. A
+  // mochila guarda tudo; a barra é só o que está à mão.
+
+  /** Mão lê do espaço selecionado: ferramenta, concha, item ou vazia. */
+  private syncHandFromHotbar(): void {
+    const entry = this.hotbarIndex >= 0
+      ? this.hotbar[this.hotbarIndex] : null;
+    this.equippedId = null;
     this.shellEquipped = false;
-    this.equippedId = this.equippedId === id ? null : id;
+    this.heldItemId = null;
+    // Tronco nas mãos guarda o espaço selecionado; ao pousar,
+    // o espaço volta para a mão (dropHeldLog sincroniza).
+    if (!entry || this.heldLogId) return;
+    if (entry.kind === 'tool') {
+      if (this.crafted.some((tool) => tool.id === entry.id)) {
+        this.equippedId = entry.id;
+      }
+    } else if (entry.id === 'concha' || entry.id === 'concha_agua') {
+      this.shellEquipped = this.inventory.concha > 0
+        || this.inventory.concha_agua > 0;
+    } else if (this.total(entry.id) > 0) {
+      this.heldItemId = entry.id;
+    }
+  }
+
+  /**
+   * Mantém barra e mão coerentes quando outro sistema mexe na
+   * mão direto (criar ferramenta, recolher lampião, bancada):
+   * o que foi posto na mão ganha espaço e fica selecionado;
+   * ferramenta que sumiu sai do espaço.
+   */
+  private reconcileHotbar(): void {
+    this.hotbar = this.hotbar.map((entry) =>
+      entry?.kind === 'tool'
+        && !this.crafted.some((tool) => tool.id === entry.id)
+        ? null : entry);
+    const selected = this.hotbarIndex >= 0
+      ? this.hotbar[this.hotbarIndex] : null;
+    if (this.equippedId
+      && !(selected?.kind === 'tool' && selected.id === this.equippedId)) {
+      this.hotbarIndex = this.ensureHotbarEntry(
+        { kind: 'tool', id: this.equippedId },
+      );
+    } else if (this.shellEquipped
+      && !(selected?.kind === 'item' && selected.id === 'concha')) {
+      this.hotbarIndex = this.ensureHotbarEntry(
+        { kind: 'item', id: 'concha' },
+      );
+    }
+    this.syncHandFromHotbar();
+  }
+
+  /** Garante a entrada num espaço (livre, ou o selecionado). */
+  private ensureHotbarEntry(
+    entry: Exclude<HotbarEntry, null>,
+  ): number {
+    const existing = hotbarIndexOf(this.hotbar, entry);
+    if (existing >= 0) return existing;
+    const free = this.hotbar.findIndex((slot) => slot === null);
+    const at = free >= 0 ? free
+      : this.hotbarIndex >= 0 ? this.hotbarIndex : HOTBAR_SLOTS - 1;
+    this.hotbar = placeHotbarEntry(this.hotbar, at, entry);
+    return at;
+  }
+
+  private hotbarEntryLabel(entry: HotbarEntry): { name: string; icon: string } {
+    if (!entry) return { name: 'Mão vazia', icon: 'mao' };
+    if (entry.kind === 'tool') {
+      const tool = this.crafted.find((c) => c.id === entry.id);
+      return tool
+        ? { name: toolDisplayName(tool), icon: tool.kind }
+        : { name: 'Mão vazia', icon: 'mao' };
+    }
+    if (entry.id === 'concha' && this.inventory.concha_agua > 0) {
+      return { name: 'Concha com água', icon: 'concha_agua' };
+    }
+    return { name: ITEM_META[entry.id].label, icon: entry.id };
+  }
+
+  /** Seleciona um espaço (-1 = mão vazia) com som da troca. */
+  private selectHotbar(index: number, announce = false): string {
+    this.stopRoastHold();
+    this.shellAnim = null;
+    this.hotbarIndex = Math.max(-1, Math.min(HOTBAR_SLOTS - 1, index));
+    this.syncHandFromHotbar();
+    const { name, icon } = this.hotbarEntryLabel(
+      this.hotbarIndex >= 0 ? this.hotbar[this.hotbarIndex] : null,
+    );
+    sounds.equip();
+    if (announce) {
+      this.showTextPopup(name, icon, {
+        durationMs: 1150, replaceKey: 'troca-ferramenta',
+      });
+    }
     this.refreshHotbar();
     this.refreshHand();
     this.refreshCraftedUi();
     this.refreshPrompt();
     this.save();
+    return name;
   }
 
-  /** Segura/guarda a concha-recipiente (barra ou célula da mochila). */
-  private equipShell(): void {
-    if (this.heldLog()) {
-      this.showTextPopup('Mãos ocupadas com o tronco — pouse antes', 'madeira');
-      return;
-    }
-    if (this.inventory.concha <= 0 && this.inventory.concha_agua <= 0) return;
-    this.shellEquipped = !this.shellEquipped;
-    if (this.shellEquipped) this.equippedId = null;
-    // Segurar pela mochila fecha o painel: a mão com a concha aparece.
-    if (this.shellEquipped) this.togglePanel(false);
+  /** Arrastar para um espaço: troca de lugar, nunca duplica. */
+  private assignHotbar(
+    index: number, entry: Exclude<HotbarEntry, null>,
+  ): void {
+    this.hotbar = placeHotbarEntry(this.hotbar, index, entry);
+    this.syncHandFromHotbar();
+    sounds.equip();
     this.refreshHotbar();
     this.refreshHand();
     this.refreshPanel();
@@ -7298,11 +7494,75 @@ export class ResourceSystem {
     this.save();
   }
 
+  /** Botão "Na barra" (toque, sem arrastar): põe e seleciona. */
+  private putInHotbar(entry: Exclude<HotbarEntry, null>): void {
+    if (this.heldLog()) {
+      this.showTextPopup('Mãos ocupadas com o tronco — pouse antes de equipar', 'madeira');
+      return;
+    }
+    const at = this.ensureHotbarEntry(entry);
+    this.selectHotbar(at);
+  }
+
+  private clearHotbarSlot(index: number): void {
+    if (index < 0 || !this.hotbar[index]) return;
+    this.hotbar[index] = null;
+    this.syncHandFromHotbar();
+    sounds.equip();
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshPanel();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Fonte de arrastar (célula da mochila ou espaço da barra). */
+  private attachDragSource(
+    el: HTMLElement, entry: Exclude<HotbarEntry, null>,
+  ): void {
+    el.draggable = true;
+    el.addEventListener('dragstart', (e) => {
+      e.dataTransfer?.setData('text/plain', JSON.stringify(entry));
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    });
+  }
+
+  private equip(id: string): void {
+    if (this.heldLog()) {
+      this.showTextPopup('Mãos ocupadas com o tronco — pouse antes de equipar', 'madeira');
+      return;
+    }
+    const selected = this.hotbarIndex >= 0
+      ? this.hotbar[this.hotbarIndex] : null;
+    if (selected?.kind === 'tool' && selected.id === id) {
+      this.selectHotbar(-1);
+      return;
+    }
+    this.putInHotbar({ kind: 'tool', id });
+  }
+
+  /** Segura/guarda a concha-recipiente pelo espaço dela na barra. */
+  private equipShell(): void {
+    if (this.heldLog()) {
+      this.showTextPopup('Mãos ocupadas com o tronco — pouse antes', 'madeira');
+      return;
+    }
+    if (this.inventory.concha <= 0 && this.inventory.concha_agua <= 0) return;
+    const selected = this.hotbarIndex >= 0
+      ? this.hotbar[this.hotbarIndex] : null;
+    if (selected?.kind === 'item' && selected.id === 'concha') {
+      this.selectHotbar(-1);
+      return;
+    }
+    this.putInHotbar({ kind: 'item', id: 'concha' });
+    // Segurar pela mochila fecha o painel: a mão com a concha aparece.
+    this.togglePanel(false);
+  }
+
   /**
-   * Scroll do mouse (v4): cicla pelas ferramentas equipáveis
-   * da mochila — e pela concha-recipiente quando existe — com
-   * a mão vazia no ciclo. Nome breve no HUD e som da troca no
-   * evento; rolar para baixo avança, para cima volta.
+   * Scroll do mouse (v7): cicla os espaços da barra de segurar
+   * — e a mão vazia — não mais todas as ferramentas da mochila.
+   * Rolar para baixo avança, para cima volta; nome breve no HUD.
    */
   cycleHand(direction: 1 | -1): string {
     if (this.heldLog()) {
@@ -7313,45 +7573,9 @@ export class ResourceSystem {
       );
       return 'ocupada';
     }
-    const entries = this.crafted.map((tool) => tool.id);
-    if (this.inventory.concha > 0 || this.inventory.concha_agua > 0) {
-      entries.push(SHELL_HAND_ENTRY);
-    }
-    const current = this.shellEquipped
-      ? SHELL_HAND_ENTRY : this.equippedId;
-    const next = nextHandEntry(entries, current, direction);
-    this.stopRoastHold();
-    this.shellAnim = null;
-    let name: string;
-    let icon: string;
-    if (next === SHELL_HAND_ENTRY) {
-      this.shellEquipped = true;
-      this.equippedId = null;
-      name = this.inventory.concha_agua > 0
-        ? 'Concha com água' : 'Concha';
-      icon = this.inventory.concha_agua > 0 ? 'concha_agua' : 'concha';
-    } else if (next === null) {
-      this.shellEquipped = false;
-      this.equippedId = null;
-      name = 'Mão vazia';
-      icon = 'mao';
-    } else {
-      const tool = this.crafted.find((c) => c.id === next)!;
-      this.shellEquipped = false;
-      this.equippedId = tool.id;
-      name = toolDisplayName(tool);
-      icon = tool.kind;
-    }
-    sounds.equip();
-    this.showTextPopup(name, icon, {
-      durationMs: 1150, replaceKey: 'troca-ferramenta',
-    });
-    this.refreshHotbar();
-    this.refreshHand();
-    this.refreshCraftedUi();
-    this.refreshPrompt();
-    this.save();
-    return name;
+    return this.selectHotbar(
+      nextHotbarIndex(this.hotbarIndex, direction), true,
+    );
   }
 
   /** Desmonta devolvendo todas as partes COM o desgaste atual. */
@@ -7368,7 +7592,6 @@ export class ResourceSystem {
     sounds.dismantle();
     const parts = disassemble(this.inventory, tool, this.looseParts);
     this.crafted = this.crafted.filter((c) => c.id !== id);
-    if (this.equippedId === id) this.equippedId = this.crafted[0]?.id ?? null;
     this.showTextPopup(
       `Desmontado: ${parts.map((p) => `+${p.qty} ${ITEM_META[p.item].label} (${Math.round(p.condition * 100)}%)`).join(', ')}`,
     );
@@ -7393,7 +7616,6 @@ export class ResourceSystem {
       sounds.toolBroke(this.lastPlayerPos);
       const { scraps } = breakTool(this.inventory, this.looseParts, tool, broken);
       this.crafted = this.crafted.filter((c) => c.id !== tool.id);
-      if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
       const brokenNames = broken.map((p) => p.origin).join(', ');
       this.showTextPopup(
         `Quebrou: ${brokenNames} — resto e demais partes recuperados (${scraps.map((p) => ITEM_META[p.item].label).join(', ')})`, 'quebra',
@@ -7410,34 +7632,78 @@ export class ResourceSystem {
     this.save();
   }
 
+  /**
+   * Barra de segurar (v7): cinco espaços no HUD e a mesma barra
+   * dentro da mochila, onde dá para arrastar itens/ferramentas
+   * para os espaços (toque usa o botão "Na barra"). Clicar num
+   * espaço seleciona; clicar de novo, mão vazia; clique duplo
+   * esvazia o espaço sem apagar nada da mochila.
+   */
   private refreshHotbar(): void {
-    const bar = document.getElementById('hotbar');
-    if (!bar) return;
-    bar.innerHTML = '';
-    const hasShell = this.inventory.concha > 0 || this.inventory.concha_agua > 0;
-    bar.classList.toggle('visible', this.crafted.length > 0 || hasShell);
-    this.crafted.forEach((tool, i) => {
-      const slot = document.createElement('div');
-      slot.className = `hot-slot${tool.id === this.equippedId ? ' equipped' : ''}`;
-      const cond = toolIntegrity(tool);
-      slot.title = `${toolDisplayName(tool)} · integridade ${Math.round(cond * 100)}%`;
-      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>${iconSvg(tool.kind, 30)}`
-        + `<span class="hot-cond"><span class="hot-cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}" style="width:${Math.round(cond * 100)}%"></span></span>`;
-      slot.addEventListener('click', () => this.equip(tool.id));
-      bar.appendChild(slot);
-    });
-    // Concha-recipiente na barra, depois das ferramentas: segurar
-    // para encher/beber vendo a mão com a concha. Não mexe na faca
-    // curta de concha, que continua ferramenta construída à parte.
-    if (hasShell) {
-      const i = this.crafted.length;
-      const slot = document.createElement('div');
-      slot.className = `hot-slot${this.shellEquipped ? ' equipped' : ''}`;
-      slot.title = this.inventory.concha_agua > 0 ? 'Concha com água' : 'Concha (recipiente)';
-      slot.innerHTML = `<span class="hot-key">${i < 9 ? i + 1 : '·'}</span>${iconSvg(this.inventory.concha_agua > 0 ? 'concha_agua' : 'concha', 30)}`;
-      slot.addEventListener('click', () => this.equipShell());
-      bar.appendChild(slot);
-    }
+    this.reconcileHotbar();
+    const renderInto = (bar: HTMLElement | null): void => {
+      if (!bar) return;
+      bar.innerHTML = '';
+      bar.classList.add('visible');
+      this.hotbar.forEach((entry, i) => {
+        const slot = document.createElement('div');
+        const selected = i === this.hotbarIndex;
+        slot.className = `hot-slot${selected ? ' equipped' : ''}${entry ? '' : ' empty-slot'}`;
+        const { name, icon } = this.hotbarEntryLabel(entry);
+        slot.title = entry
+          ? `${name} — espaço ${i + 1} (scroll/tecla ${i + 1}; clique duplo esvazia)`
+          : `Espaço ${i + 1} vazio — arraste um item ou ferramenta da mochila`;
+        let inner = `<span class="hot-key">${i + 1}</span>`;
+        if (entry) {
+          inner += iconSvg(icon, 30);
+          if (entry.kind === 'item') {
+            const qty = entry.id === 'concha'
+              ? this.inventory.concha + this.inventory.concha_agua
+              : this.total(entry.id);
+            inner += `<span class="hot-qty">${qty}</span>`;
+            if (qty <= 0) slot.classList.add('depleted');
+          } else {
+            const tool = this.crafted.find((c) => c.id === entry.id);
+            if (tool) {
+              const cond = toolIntegrity(tool);
+              inner += `<span class="hot-cond"><span class="hot-cond-fill${cond < 0.25 ? ' critical' : cond < 0.55 ? ' worn' : ''}" style="width:${Math.round(cond * 100)}%"></span></span>`;
+            }
+          }
+        }
+        slot.innerHTML = inner;
+        if (entry) this.attachDragSource(slot, entry);
+        slot.addEventListener('click', () => {
+          if (this.heldLog()) {
+            this.showTextPopup('Mãos ocupadas com o tronco — pouse antes de trocar', 'madeira');
+            return;
+          }
+          this.selectHotbar(selected ? -1 : i);
+        });
+        slot.addEventListener('dblclick', () => this.clearHotbarSlot(i));
+        slot.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          slot.classList.add('drop-target');
+        });
+        slot.addEventListener('dragleave', () => {
+          slot.classList.remove('drop-target');
+        });
+        slot.addEventListener('drop', (e) => {
+          e.preventDefault();
+          slot.classList.remove('drop-target');
+          try {
+            const entry = JSON.parse(
+              e.dataTransfer?.getData('text/plain') ?? '',
+            ) as Exclude<HotbarEntry, null>;
+            if (entry && (entry.kind === 'tool' || entry.kind === 'item')) {
+              this.assignHotbar(i, entry);
+            }
+          } catch { /* arrastar de fora do jogo: ignora */ }
+        });
+        bar.appendChild(slot);
+      });
+    };
+    renderInto(document.getElementById('hotbar'));
+    renderInto(document.getElementById('backpack-hotbar-slots'));
   }
 
   /**
@@ -7476,11 +7742,13 @@ export class ResourceSystem {
   private *buildHandModelsSteps(): Generator<void, void> {
     const built = yield* buildHandViewModelsSteps();
     this.handModels = built.models;
+    this.handItemModels = built.items;
     this.shellModel = built.shell;
     this.fallbackSkewerMeat = built.skewerMeat;
     this.shellWaterMesh = built.shellWater;
     this.handGroup.add(built.shell);
     for (const model of built.models.values()) this.handGroup.add(model);
+    for (const model of built.items.values()) this.handGroup.add(model);
     yield;
     // Braço importado por cima: quando o GLB carrega, ele assume o
     // viewmodel; se falhar, a mão procedural continua (nunca invisível).
@@ -7492,8 +7760,9 @@ export class ResourceSystem {
 
   private refreshHand(): void {
     if (this.heldLog()) {
-      // Mãos no tronco: ferramenta/concha guardadas, nada na vista.
+      // Mãos no tronco: ferramenta/concha/item guardados.
       for (const model of this.handModels.values()) model.visible = false;
+      for (const model of this.handItemModels.values()) model.visible = false;
       if (this.shellModel) this.shellModel.visible = false;
       if (this.fallbackSkewerMeat) this.fallbackSkewerMeat.visible = false;
       this.armView?.show(null, false, false);
@@ -7508,8 +7777,12 @@ export class ResourceSystem {
     const meatColor = meatVisible ? meatColorHex(this.skewerMeat!.roast) : 0xc9574a;
     if (this.armView?.ready) {
       for (const model of this.handModels.values()) model.visible = false;
+      for (const model of this.handItemModels.values()) model.visible = false;
       if (this.shellModel) this.shellModel.visible = false;
-      this.armView.show(tool?.kind ?? null, showShell, waterVisible);
+      this.armView.show(
+        tool?.kind ?? null, showShell, waterVisible,
+        showShell || tool ? null : this.heldItemId,
+      );
       this.armView.setSkewerMeat(meatVisible, meatColor, this.skewerFlipAngle);
       return;
     }
@@ -7521,6 +7794,9 @@ export class ResourceSystem {
     }
     for (const [kind, model] of this.handModels) {
       model.visible = !showShell && tool?.kind === kind;
+    }
+    for (const [id, model] of this.handItemModels) {
+      model.visible = !showShell && !tool && this.heldItemId === id;
     }
     if (this.shellModel) this.shellModel.visible = showShell;
     if (this.shellWaterMesh) this.shellWaterMesh.visible = waterVisible;
@@ -7613,6 +7889,11 @@ export class ResourceSystem {
       shellEquipped: this.shellEquipped,
       shellHasWater: this.inventory.concha_agua > 0,
       waterAction: this.waterAction,
+      heldItemId: this.heldItemId,
+      heldItemFood: this.heldItemId !== null && isFoodId(this.heldItemId),
+      aimedUnlitCampfire: !!this.aimedCampfire
+        && this.aimedCampfire.fire?.state === 'apagada'
+        && totalFuelSeconds(this.aimedCampfire.fire) > 0,
     });
   }
 
@@ -7642,6 +7923,37 @@ export class ResourceSystem {
     }
     if (action === 'encher-concha') {
       this.fillShellWater();
+      return;
+    }
+    if (action === 'comer-item' && this.heldItemId) {
+      // Comida na mão: clique come, mire onde mirar (v7).
+      sounds.swing();
+      this.swingT = 0;
+      this.eatItem(this.heldItemId);
+      this.refreshHotbar();
+      this.refreshHand();
+      return;
+    }
+    if (action === 'friccao-pedra' && this.aimedCampfire) {
+      // Pedra segurada mirando a fogueira apagada: fricção.
+      this.startFireGesture('acender', this.aimedCampfire);
+      this.refreshPrompt();
+      return;
+    }
+    if (action === 'golpear-item' && this.heldItemId) {
+      // Golpe com o item segurado: anima e bate no alvo mirado,
+      // sem consumir o item nem desgastar nada.
+      sounds.swing();
+      this.swingT = 0;
+      const pos = this.aimed ?? this.aimedLog ?? this.aimedCampfire
+        ?? this.aimedExtra?.position ?? null;
+      if (pos) {
+        sounds.impact(
+          this.heldItemId === 'pedra' || this.heldItemId === 'metal'
+            ? 'pedra' : 'arbusto',
+          pos,
+        );
+      }
       return;
     }
     if (action === 'gesto' || !tool) {
@@ -7886,9 +8198,13 @@ export class ResourceSystem {
     return {
       name: this.shellEquipped
         ? (this.inventory.concha_agua > 0 ? 'Concha com água' : 'Concha')
-        : tool ? toolDisplayName(tool) : 'Mão vazia',
+        : tool ? toolDisplayName(tool)
+          : this.heldItemId ? ITEM_META[this.heldItemId].label : 'Mão vazia',
       equippedId: this.equippedId,
       shellEquipped: this.shellEquipped,
+      heldItemId: this.heldItemId,
+      hotbar: this.hotbar.map((entry) => (entry ? { ...entry } : null)),
+      hotbarIndex: this.hotbarIndex,
       handUse: this.currentHandUse(),
       swingT: this.swingT,
       armSwing: this.armView?.swingFraction ?? null,
@@ -7896,7 +8212,9 @@ export class ResourceSystem {
       // Um braço só (v6): importado visível XOR procedural.
       armVisible: !!this.armView?.group.visible,
       fallbackVisible: [...this.handModels.values()]
-        .filter((model) => model.visible).length,
+        .filter((model) => model.visible).length
+        + [...this.handItemModels.values()]
+          .filter((model) => model.visible).length,
       tools: this.crafted.map((c) => toolDisplayName(c)),
     };
   }
@@ -8436,7 +8754,7 @@ export class ResourceSystem {
       ? shelter.y + (shelter.kind === 'abrigo_reforcado' ? 1.85 : 1.5)
       : this.groundHeightAt(x, z);
     this.crafted = this.crafted.filter((c) => c.id !== tool.id);
-    if (this.equippedId === tool.id) this.equippedId = this.crafted[0]?.id ?? null;
+    if (this.equippedId === tool.id) this.equippedId = null;
     this.placed.push({
       kind: 'lampiao', x, y, z,
       rot: Math.atan2(dir.x, dir.z),
@@ -11364,6 +11682,8 @@ export class ResourceSystem {
       sounds.logLand(log.size, log);
       this.showTextPopup(`${spec.label} pousado`, 'madeira');
     }
+    this.syncHandFromHotbar();
+    this.refreshHotbar();
     this.refreshHand();
     this.refreshPrompt();
     this.updateObjective();

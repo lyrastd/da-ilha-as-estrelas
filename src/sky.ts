@@ -3,8 +3,10 @@ import { CONFIG } from './config';
 import { moonState, skyPalette, sunState } from './daynight';
 import { clamp, lerp, makeRng, smoothstep } from './noise';
 import {
-  lightningFlashScale, rainCoverageAt, rainCurtainAlphaScale,
-  rainFrontBandFactor, type ClimateState, type RainCell,
+  FRONT_WINDOW_HOURS, lightningFlashScale, rainAccumulationIntensity,
+  rainAccumulationWeight, rainChargeChance, rainChargeRoll,
+  rainCoverageAt, rainCurtainAlphaScale, rainFrontBandFactor,
+  rainParallaxSpeed, type ClimateState, type RainCell,
 } from './climate';
 import { BillboardInstances } from './billboard';
 
@@ -205,35 +207,42 @@ const OCEAN_FRAG = /* glsl */ `
 `;
 
 const CURTAIN_VERT = /* glsl */ `
+  attribute float aRainPhase;
   varying vec2 vUv;
   varying float vIntensity;
   varying float vRadius;
   varying float vDistanceScale;
+  varying float vRainPhase;
   void main() {
     vUv = uv;
     vIntensity = instanceColor.r;
     vRadius = instanceColor.g;
     vDistanceScale = instanceColor.b;
+    vRainPhase = aRainPhase;
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 const CURTAIN_FRAG = /* glsl */ `
-  uniform float uTime;
   varying vec2 vUv;
   varying float vIntensity;
   varying float vRadius;
   varying float vDistanceScale;
+  varying float vRainPhase;
   void main() {
     // Cortina de chuva sob a nuvem densa: fios verticais
     // descendo, borda do cilindro dissolvendo em cima/embaixo.
     // O espaçamento dos fios é em metros da circunferência real
     // da célula — cortina larga não vira grade fina, estreita
     // não vira véu liso; longe, o alfa afina com a distância.
+    // A fase de queda vem integrada na CPU (aRainPhase) com a
+    // velocidade de paralaxe da distância (rainParallaxSpeed):
+    // cortina perto desce rápido, longe devagar, sem a fase
+    // pular quando a distância muda.
     float circumference = 6.28318 * max(vRadius, 1.0);
     float streak = 0.55 + 0.45 * sin(vUv.x * circumference * 1.9
       + sin(vUv.x * 57.0) * 3.0);
-    float fall = fract(vUv.y * 3.0 + uTime * 0.55
+    float fall = fract(vUv.y * 3.0 + vRainPhase
       + fract(vUv.x * 31.0));
     float body = smoothstep(0.0, 0.16, vUv.y)
       * (1.0 - smoothstep(0.82, 1.0, vUv.y));
@@ -285,10 +294,17 @@ export function buildSky(): SkyRig {
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
   const starMat = new THREE.PointsMaterial({
     color: 0xdfe8ff, size: 1.6, sizeAttenuation: false,
-    transparent: true, opacity: 0, depthWrite: false, fog: false,
+    transparent: true, opacity: 0, depthWrite: false,
+    depthTest: true, fog: false,
   });
   const stars = new THREE.Points(starGeo, starMat);
   stars.name = 'estrelas';
+  // Ordem do céu noturno: halo (0) → disco da lua (1, escreve
+  // profundidade) → estrelas (1,5, testam profundidade) →
+  // nuvens/oceano (2). Estrela a 1050 m atrás do disco a
+  // 980 m falha no teste e não vaza pela parte escura; fora
+  // do disco, o halo não escreve profundidade e ela aparece.
+  stars.renderOrder = 1.5;
   group.add(stars);
 
   // Lua (v12): disco com manchas lunares desenhadas em canvas e
@@ -367,10 +383,21 @@ export function buildSky(): SkyRig {
         float limb = 0.82 + 0.18 * sqrt(max(0.0, 1.0 - r2));
         vec3 col = tex * limb * mix(0.06, 1.0, lit);
         float edge = smoothstep(1.0, 0.96, r2);
-        gl_FragColor = vec4(col, uOpacity * edge * mix(0.25, 1.0, lit));
+        float alpha = uOpacity * edge * mix(0.25, 1.0, lit);
+        // Fragmento quase invisível (lua sumindo no crepúsculo/
+        // nuvem) não escreve profundidade: sem buraco de
+        // estrelas onde o disco já não se lê. O disco visível,
+        // inclusive a parte escura, escreve e oclui a estrela.
+        if (alpha < 0.02) discard;
+        gl_FragColor = vec4(col, alpha);
       }`,
     transparent: true,
-    depthWrite: false,
+    // O corpo da lua é opaco para o que está atrás dele:
+    // escreve profundidade mesmo com alfa baixo na parte
+    // escura, e as estrelas (renderOrder 1,5) testam contra
+    // ele. Halo (0) fica atrás/ao redor, sem cobrir o disco.
+    depthWrite: true,
+    depthTest: true,
     fog: false,
   });
   const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(46, 40), moonMat);
@@ -396,6 +423,9 @@ export function buildSky(): SkyRig {
   const moonHalo = new THREE.Sprite(moonHaloMat);
   moonHalo.name = 'halo-lua';
   moonHalo.scale.setScalar(300);
+  // Atrás do disco (1) e das estrelas (1,5), sem escrever
+  // profundidade: brilha ao redor, nunca por cima da lua.
+  moonHalo.renderOrder = 0;
   group.add(moonHalo);
 
   // Oceano.
@@ -581,10 +611,17 @@ export function buildSky(): SkyRig {
   }));
   const curtainGeo = new THREE.CylinderGeometry(1, 1.06, 1, 28, 1, true);
   curtainGeo.translate(0, 0.5, 0);
+  // Fase de queda por cortina, integrada na CPU com a
+  // velocidade de paralaxe da distância dela (ver update).
+  const curtainPhase = new THREE.InstancedBufferAttribute(
+    new Float32Array(CLOUD_COUNT), 1,
+  );
+  curtainPhase.setUsage(THREE.DynamicDrawUsage);
+  curtainGeo.setAttribute('aRainPhase', curtainPhase);
   const curtainMat = new THREE.ShaderMaterial({
     vertexShader: CURTAIN_VERT,
     fragmentShader: CURTAIN_FRAG,
-    uniforms: { uTime: { value: 0 } },
+    uniforms: {},
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -886,8 +923,14 @@ export function buildSky(): SkyRig {
     const cloudiness = weather?.cloudiness ?? 0.35;
     const meanDensity = weather?.cloudDensity ?? 0.2;
     const rainPotential = weather?.rain ?? 0;
-    curtainMat.uniforms.uTime.value = elapsed;
     curtains.visible = rainPotential > 0.02 && cloudAmount > 0.01;
+    // Acúmulo carregado (regra do Thiago): a janela da frente
+    // (6 h de jogo) sorteia deterministicamente quais
+    // acúmulos chovem; chance pela variação da frente.
+    const frontWindow = Math.floor(
+      (totalHours ?? hour) / FRONT_WINDOW_HOURS,
+    );
+    const chargeChance = rainChargeChance(weather?.stormKind ?? 'nenhuma');
 
     let instance = 0;
     let cloudIndex = 0;
@@ -979,8 +1022,43 @@ export function buildSky(): SkyRig {
         * (0.8 + cloud.density * 0.22)
         * lerp(0.86, 1.08, cloud.cohesion));
       cell.height = baseHeight;
+      // Intensidade lendo o acúmulo no lugar (regra do
+      // Thiago): soma ponderada das nuvens densas vizinhas
+      // (peso pelo alcance dos raios) e só chove se ESTE
+      // acúmulo estiver carregado na janela da frente —
+      // nebulosidade/acúmulo sozinhos não garantem chuva, em
+      // nenhum tamanho: isolada carregada é fraca (0,24 do
+      // potencial), poucas juntas fraca/média, muitas juntas
+      // forte e a cortina fecha; não carregado, zero mesmo
+      // nublado. 34 nuvens: varredura completa sem alocação,
+      // só com frente ativa e nuvem densa.
+      const denseOwn = smoothstep(0.52, 0.85, cloud.density) * presence;
+      let accumulation = denseOwn;
+      if (rainPotential > 0.02 && denseOwn > 0.01) {
+        for (let other = 0; other < clouds.length; other++) {
+          if (other === cloudIndex) continue;
+          const neighbor = clouds[other];
+          const neighborPresence = clamp(
+            (cloudiness * 1.18 - neighbor.rank) / 0.24, 0, 1,
+          ) * cloudAmount;
+          const denseNeighbor = smoothstep(0.52, 0.85, neighbor.density)
+            * neighborPresence
+            * rainFrontBandFactor(
+              neighbor.pos.x, neighbor.pos.z, windAngle, front,
+            );
+          if (denseNeighbor <= 0.01) continue;
+          const dist = Math.hypot(
+            neighbor.pos.x - cloud.pos.x, neighbor.pos.z - cloud.pos.z,
+          );
+          accumulation += denseNeighbor * rainAccumulationWeight(
+            dist, (cloud.radius + neighbor.radius) * 1.9,
+          );
+        }
+      }
+      const charged = rainChargeRoll(CONFIG.seed, cloudIndex, frontWindow)
+        < chargeChance ? 1 : 0;
       cell.intensity = rainPotential
-        * smoothstep(0.52, 0.85, cloud.density) * presence
+        * rainAccumulationIntensity(accumulation, cloudiness, charged)
         * rainFrontBandFactor(cloud.pos.x, cloud.pos.z, windAngle, front)
         * recycleFade;
       curtainPos.set(cell.x, 0, cell.z);
@@ -989,14 +1067,21 @@ export function buildSky(): SkyRig {
       );
       curtainMatrix.compose(curtainPos, curtainQuat, curtainScale);
       curtains.setMatrixAt(cloudIndex, curtainMatrix);
+      const focusDist = Math.hypot(cell.x - focus.x, cell.z - focus.z);
       curtainColor.setRGB(
         cell.intensity,
         cell.radius,
-        rainCurtainAlphaScale(Math.hypot(
-          cell.x - focus.x, cell.z - focus.z,
-        )),
+        rainCurtainAlphaScale(focusDist),
       );
       curtains.setColorAt(cloudIndex, curtainColor);
+      // Paralaxe da cortina: fase integrada com a velocidade
+      // da distância efetiva da parede (centro + raio), para
+      // perto descer rápido e longe devagar sem pulo de fase.
+      const phaseArray = curtainPhase.array as Float32Array;
+      phaseArray[cloudIndex] = (phaseArray[cloudIndex]
+        + dt * 0.55 * rainParallaxSpeed(
+          Math.hypot(focusDist, cell.radius * 0.7),
+        )) % 1;
       cloudIndex++;
 
       for (const lobe of cloud.lobes) {
@@ -1039,6 +1124,7 @@ export function buildSky(): SkyRig {
     }
     curtains.instanceMatrix.needsUpdate = true;
     if (curtains.instanceColor) curtains.instanceColor.needsUpdate = true;
+    curtainPhase.needsUpdate = true;
 
     // Tempestade elétrica (v12): raio só dela, irregular —
     // clarão em pulsos curtos iluminando nuvem e ilha; o

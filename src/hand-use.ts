@@ -18,6 +18,12 @@ export type HandUseAction =
   | 'beber-concha'
   /** Concha vazia na água/chuva: encher. */
   | 'encher-concha'
+  /** Comida empilhável na mão: clique come, mire onde mirar. */
+  | 'comer-item'
+  /** Pedra na mão mirando fogueira apagada: fricção (v7). */
+  | 'friccao-pedra'
+  /** Item empilhável: golpe com o item, sem consumir nem desgastar. */
+  | 'golpear-item'
   /** Ferramenta: golpe/uso no alvo mirado dentro do alcance. */
   | 'golpear'
   /** Mão vazia, espeto sem comida pronta, concha vazia fora
@@ -37,6 +43,12 @@ export interface HandUseState {
   shellHasWater: boolean;
   /** Ação de água contextual: encher na água/chuva, ou nenhuma. */
   waterAction: 'encher' | 'encher-chuva' | 'beber' | null;
+  /** Item empilhável segurado (barra de segurar, v7), ou null. */
+  heldItemId?: string | null;
+  /** O item segurado é comida (clique come). */
+  heldItemFood?: boolean;
+  /** Mira numa fogueira apagada com combustível (fricção). */
+  aimedUnlitCampfire?: boolean;
 }
 
 /**
@@ -45,6 +57,9 @@ export interface HandUseState {
  * transforma comer/beber em golpe; E continua coletando.
  */
 export function handUseAction(state: HandUseState): HandUseAction {
+  // Espeto com comida pronta manda no clique indiferente da
+  // mira (regra do Thiago, reforçada na v7): comer do espeto
+  // é só clicar segurando o espeto com a carne.
   if (state.toolKind === 'espeto') {
     if (state.skewerStage === 'pronta'
       || state.skewerStage === 'queimada') return 'comer-espeto';
@@ -58,6 +73,13 @@ export function handUseAction(state: HandUseState): HandUseAction {
     return 'gesto';
   }
   if (state.toolKind) return 'golpear';
+  if (state.heldItemId) {
+    if (state.heldItemFood) return 'comer-item';
+    if (state.heldItemId === 'pedra' && state.aimedUnlitCampfire) {
+      return 'friccao-pedra';
+    }
+    return 'golpear-item';
+  }
   return 'gesto';
 }
 

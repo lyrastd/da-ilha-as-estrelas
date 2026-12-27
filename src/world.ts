@@ -327,7 +327,8 @@ export function arrivalPoint(
 export const SHARED_SAVE_FIELDS = [
   'creative',
   'inventory', 'crafted', 'looseParts', 'discoveries', 'equippedId',
-  'shellEquipped', 'bookTaken', 'pagesTaken', 'bookPage',
+  'shellEquipped', 'hotbar', 'hotbarIndex',
+  'bookTaken', 'pagesTaken', 'bookPage',
   'skewerMeat', 'gameHours', 'day', 'season', 'dayInSeason',
   'graphics', 'notebook', 'projects', 'completedSelections',
   'craftMode', 'craftTarget', 'voyage', 'survival',

@@ -1658,3 +1658,59 @@ amansada com a distância e costura só da diferença de altura
 — longe a ilha lê contínua, sem padrão de blocos repetidos.
 No modo criativo, mão vazia escolhida no scroll fica vazia:
 o criativo semeia a mão uma vez só, sem reequipar por cima.
+
+Na Camada 6 · v7, correções e regras da conferência do
+Thiago. A barra de ferramentas com todas as células virou
+barra de segurar estilo Minecraft com poucos espaços: cinco
+espaços no HUD e a mesma barra dentro da mochila, para
+arrastar itens ou ferramentas para os espaços (no toque, o
+botão "Na barra" faz o mesmo); arrastar troca de lugar sem
+duplicar, clique duplo esvazia o espaço sem apagar nada da
+mochila, scroll e teclas 1–5 ciclam os espaços com a mão
+vazia no ciclo, e a barra viaja entre ilhas e persiste no
+save (save antigo semeia os espaços com as ferramentas e a
+concha que já existiam, mantendo o que estava na mão). Item
+empilhável segurado aparece na mão — pedra legível, comida,
+galho, corda e o resto em forma coerente — e o clique segue
+o que está na mão: comida come, item golpeia sem consumir.
+Para a fricção da fogueira o jogador precisa segurar uma
+pedra na mão: clique/E mirando a fogueira apagada com a
+pedra acende; sem pedra, prompt e painel orientam arrastar
+a pedra para a barra, sem acender. Comer do espeto ficou
+reforçado como regra: clique segurando o espeto com a carne
+pronta (ou queimada) come indiferente de onde a mira
+aponta — alvo, barco ou fogueira — com prompt e botão COMER
+nomeando a ação.
+
+Estrela não aparece mais à frente da lua: o disco lunar
+escreve profundidade e desenha antes das estrelas, então
+estrela atrás do disco — inclusive da parte escura — fica
+ocluída; o halo continua atrás/ao redor. Chuva ganhou
+paralaxe de velocidade: gota perto cai mais rápida que a
+velocidade de antes (1,6× junto ao jogador, 1,31× a 3 m),
+longe mais lenta (0,69× na borda das gotas locais, 0,34× a
+170 m na cortina), mesma fórmula nas gotas locais e na
+cortina distante. E a regra de onde chove mudou para o
+acúmulo carregado decidir: chuva forte só em alguns
+acúmulos de nuvens em céu parcialmente nublado/nublado —
+mesmo nublado pode não chover; acúmulo de poucas nuvens
+pode dar chuva isolada fraca, mas também pode não chover.
+Só acúmulo carregado chove, em qualquer tamanho (sorteio
+determinístico por seed/nuvem/janela da frente: 18% na
+frente leve até 42% na elétrica, nunca todos); intensidade
+lê a densidade do acúmulo — nuvem isolada carregada no
+máximo fraca, várias densas juntas fecham a cortina e a
+chuva aperta. Sem frente, continua sem chuva.
+
+Monte de buraco cavado na grama agora é de terra: o
+material e a flag de grama vêm da origem do buraco, não do
+lugar onde o monte pousou — areia de origem arenosa
+continua areia e nunca reverdece. A superfície do monte e
+do buraco volta a ter grama com o tempo só onde era grama,
+mais rápido e por completo: monte maduro às 18 h de jogo,
+buraco às 36 h, verde pleno com a textura original
+voltando inteira onde a base já era grama. Sons acompanham
+os eventos reaproveitando o catálogo: trocar/arrastar
+espaço usa o som de equipar, comer da mão o de comer,
+fricção o de acender e golpe com item o impacto do
+material.

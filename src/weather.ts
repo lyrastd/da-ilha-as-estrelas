@@ -30,10 +30,17 @@ const RAIN_VERT = /* glsl */ `
   varying float vFade;
   varying float vCover;
   void main() {
-    float fall = fract(aSeed * 7.31 + uTime * (0.55 + fract(aSeed * 3.7) * 0.35));
     vec3 base = position;
     float angle = aSeed * 39.478;
     float radius = ${RADIUS.toFixed(1)} * sqrt(fract(aSeed * 5.13));
+    // Paralaxe: gota perto cai mais rápido que a velocidade
+    // base, longe mais devagar — mesma fórmula de
+    // rainParallaxSpeed (climate.ts) pelo raio da gota:
+    // 0 m → 1,60×, ~10 m → 0,98×, 27 m → 0,69×. O raio é fixo
+    // por semente, então a fase não pula ao andar.
+    float parallax = 0.14 + 1.46 / pow(1.0 + radius / 7.0, 0.62);
+    float fall = fract(aSeed * 7.31
+      + uTime * (0.55 + fract(aSeed * 3.7) * 0.35) * parallax);
     base.x = cos(angle) * radius;
     base.z = sin(angle) * radius;
     base.y = (1.0 - fall) * ${HEIGHT.toFixed(1)};
@@ -41,17 +48,23 @@ const RAIN_VERT = /* glsl */ `
     float stretch = position.y;
     base.x += uWind.x * (fall * 1.15 + stretch * 0.22);
     base.z += uWind.y * (fall * 1.15 + stretch * 0.22);
-    base.y += stretch * (0.3 + uRain * 0.22);
+    // Gota perto também estica um pouco mais (risco rápido).
+    base.y += stretch * (0.3 + uRain * 0.22) * (0.7 + 0.3 * parallax);
     vec3 world = uCenter + base;
     // Máscara da célula (v9): fora da nuvem densa, sem gota.
-    vCover = 0.0;
+    // Células sobrepostas acumulam com retorno decrescente,
+    // igual a rainCoverageAt: sob acúmulo de nuvens densas a
+    // chuva aperta; nuvem isolada fica fraca (a intensidade
+    // da célula já vem lida do acúmulo em sky.ts).
+    float dry = 1.0;
     for (int i = 0; i < 12; i++) {
       vec4 cell = uCells[i];
       if (cell.w <= 0.01) continue;
       float dist = distance(world.xz, cell.xy);
       float edge = 1.0 - smoothstep(cell.z * 0.72, cell.z, dist);
-      vCover = max(vCover, cell.w * edge);
+      dry *= 1.0 - clamp(cell.w, 0.0, 1.0) * edge;
     }
+    vCover = 1.0 - dry;
     vFade = (1.0 - radius / ${RADIUS.toFixed(1)}) * smoothstep(0.0, 0.08, fall);
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
   }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { buildToolModels } from './handview';
-import type { ToolKind } from './items';
+import type { ItemId, ToolKind } from './items';
 import { HandSwing } from './hand-use';
 // Braço importado enxugado (só direito, animações usadas, textura
 // 256px) embutido em base64 no HTML único via assetsInlineLimit.
@@ -300,11 +300,14 @@ export class ArmView {
   private relaxArmBase: { ombro: THREE.Quaternion; cotovelo: THREE.Quaternion } | null = null;
   private toolHolder = new THREE.Group();
   private shellHolder = new THREE.Group();
+  private itemHolder = new THREE.Group();
   private tools: Map<ToolKind, THREE.Group>;
+  private items: Map<ItemId, THREE.Group>;
   private skewerMeat: THREE.Mesh;
   private shell: THREE.Group;
   private shellWater: THREE.Mesh;
   private kind: ToolKind | null = null;
+  private itemId: ItemId | null = null;
   private showShell = false;
   private waterVisible = false;
   // Estado do golpe separado do segurar/prévia (v6): soltar o
@@ -328,14 +331,16 @@ export class ArmView {
   ) {
     const built = prebuilt ?? buildToolModels();
     this.tools = built.models;
+    this.items = built.items;
     this.skewerMeat = built.skewerMeat;
     this.shell = built.shell;
     this.shellWater = built.shellWater;
     for (const model of this.tools.values()) this.toolHolder.add(model);
+    for (const model of this.items.values()) this.itemHolder.add(model);
     this.shellHolder.add(this.shell);
     // Ferramenta e concha com profundidade real, igual ao braço:
     // o punho cobre o trecho do cabo que ele segura.
-    for (const holder of [this.toolHolder, this.shellHolder]) {
+    for (const holder of [this.toolHolder, this.shellHolder, this.itemHolder]) {
       holder.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -462,6 +467,7 @@ export class ArmView {
       }
       hand.add(this.toolHolder);
       hand.add(this.shellHolder);
+      hand.add(this.itemHolder);
       // Ancora o modelo pela mão: a origem do grupo é o punho, como
       // no viewmodel procedural, e o antebraço sai pelo canto.
       model.updateWorldMatrix(true, true);
@@ -506,9 +512,17 @@ export class ArmView {
     this.aspect = aspect;
   }
 
-  /** Mostra a ferramenta equipada ou a concha (null = nada na mão). */
-  show(kind: ToolKind | null, shell: boolean, waterVisible: boolean): void {
-    if (kind !== this.kind || shell !== this.showShell) {
+  /**
+   * Mostra ferramenta, concha ou item empilhável segurado
+   * (barra de segurar, v7; null = nada na mão). Item usa a
+   * pose inicial/final da adaga configurada pelo Thiago.
+   */
+  show(
+    kind: ToolKind | null, shell: boolean, waterVisible: boolean,
+    itemId: ItemId | null = null,
+  ): void {
+    if (kind !== this.kind || shell !== this.showShell
+      || itemId !== this.itemId) {
       // Trocar de ferramenta/concha no meio do golpe cancela a
       // interpolação: a nova empunhadura nasce na inicial dela.
       this.swingState.cancel();
@@ -516,6 +530,7 @@ export class ArmView {
       this.swingEmpty = false;
     }
     this.kind = kind;
+    this.itemId = itemId;
     this.showShell = shell;
     this.waterVisible = waterVisible;
     this.applyShow();
@@ -526,10 +541,14 @@ export class ArmView {
     // Visibilidade ANTES do retorno de mão vazia (v6): sem
     // isso, a concha da empunhadura anterior continuava
     // visível flutuando ao lado do punho no gesto vazio.
-    this.toolHolder.visible = !this.showShell;
+    this.toolHolder.visible = !this.showShell && !this.itemId;
+    this.itemHolder.visible = !this.showShell && !!this.itemId;
     this.shellHolder.visible = this.showShell;
     for (const [kind, model] of this.tools) {
-      model.visible = !this.showShell && kind === this.kind;
+      model.visible = !this.showShell && !this.itemId && kind === this.kind;
+    }
+    for (const [id, model] of this.items) {
+      model.visible = !this.showShell && id === this.itemId;
     }
     this.shell.visible = this.showShell;
     this.shellWater.visible = this.showShell && this.waterVisible;
@@ -553,7 +572,8 @@ export class ArmView {
         this.wrap.scale.setScalar(MODEL_SCALE);
       }
     }
-    const holder = this.showShell ? this.shellHolder : this.toolHolder;
+    const holder = this.showShell ? this.shellHolder
+      : this.itemId ? this.itemHolder : this.toolHolder;
     holder.position.set(encaixe.posicao.x, encaixe.posicao.y, encaixe.posicao.z);
     holder.rotation.set(
       encaixe.rotacaoGraus.x * DEG,
@@ -574,7 +594,7 @@ export class ArmView {
   swing(durationSeconds = 0.3): void {
     if (!this.ready || this.showShell) return;
     this.swingKind = this.kind;
-    this.swingEmpty = !this.kind;
+    this.swingEmpty = !this.kind && !this.itemId;
     this.swingState.start(
       this.clockMs, Math.max(1, durationSeconds * 1000),
     );
@@ -613,7 +633,7 @@ export class ArmView {
     if (amount !== null) {
       this.swingKind = null;
       // Prévia de mão vazia também aparece (close do gesto).
-      this.swingEmpty = !this.kind && !this.showShell;
+      this.swingEmpty = !this.kind && !this.itemId && !this.showShell;
       if (this.swingEmpty) this.group.visible = true;
     } else {
       this.swingEmpty = false;
@@ -640,7 +660,7 @@ export class ArmView {
   /** Pose atual: concha fixa, ou inicial↔final interpolada. */
   private currentPose(): Encaixe | null {
     if (this.showShell) return ENCAIXE_CONCHA;
-    if (!this.kind && !this.swingEmpty) return null;
+    if (!this.kind && !this.itemId && !this.swingEmpty) return null;
     const poses = POSES_GOLPE[this.kind ?? 'adaga'];
     const amount = this.swingAmount();
     if (amount <= 0) return poses.inicial;
@@ -655,7 +675,8 @@ export class ArmView {
    * ordem de composição do editor de encaixe.
    */
   private applyPose(encaixe: Encaixe): void {
-    const holder = this.showShell ? this.shellHolder : this.toolHolder;
+    const holder = this.showShell ? this.shellHolder
+      : this.itemId ? this.itemHolder : this.toolHolder;
     holder.position.set(encaixe.posicao.x, encaixe.posicao.y, encaixe.posicao.z);
     holder.rotation.set(
       encaixe.rotacaoGraus.x * DEG,

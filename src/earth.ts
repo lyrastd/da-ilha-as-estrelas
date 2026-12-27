@@ -840,13 +840,50 @@ export class EarthField {
 }
 
 /**
+ * Material do monte pela ORIGEM (não pelo lugar do depósito):
+ * buraco cavado onde era grama deposita TERRA — a camada pode
+ * ler areia num bolsão arenoso sob a grama, mas o monte na
+ * grama não nasce areia. Areia de origem arenosa continua
+ * areia; material duro (terra dura/cascalho/pedra/rocha)
+ * continua duro, é o que saiu do buraco.
+ */
+export function moundMaterialForOrigin(
+  material: EarthMaterial, originGrass: boolean,
+): EarthMaterial {
+  if (!originGrass) return material;
+  return material === 'areia' || material === 'raiz' ? 'terra' : material;
+}
+
+/**
  * Rebrota: fração de verde voltando na terra mexida, por horas
  * de jogo desde o golpe/depósito. Monte reverdece mais rápido
- * (terra solta por cima), parede de buraco mais devagar. Só
- * vale onde o solo original tinha textura de grama — quem
- * chama confere a flag; areia continua areia.
+ * (terra solta por cima: começa às 3 h, maduro às 18 h),
+ * parede de buraco mais devagar (começa às 8 h, madura às
+ * 36 h) — antes eram 35 h/74 h e nunca lia grama de verdade.
+ * Só vale onde a origem tinha grama — quem chama confere a
+ * flag vinda da origem; areia continua areia.
  */
 export function regrowthFactor(ageHours: number, mound: boolean): number {
-  if (mound) return clamp((ageHours - 5) / 30, 0, 1);
-  return clamp((ageHours - 14) / 60, 0, 1);
+  if (mound) return clamp((ageHours - 3) / 15, 0, 1);
+  return clamp((ageHours - 8) / 28, 0, 1);
+}
+
+/**
+ * Superfície madura lendo grama de verdade: como a rebrota
+ * mistura a cor exposta. `grassMix` é quanto a cor exposta
+ * vira verde pleno (1 na maturidade, não 0,85/0,7 de antes).
+ * `amountScale` é quanto da cor exposta ainda manda sobre a
+ * base do terreno: onde a base já é grama, vai a ~0 e a
+ * textura original volta inteira; onde o monte de origem
+ * gramada pousou sobre areia, fica alto e quem lê grama é a
+ * cor verde plena carregada com a terra.
+ */
+export function regrowthSurface(
+  green: number, baseIsGrass: boolean,
+): { grassMix: number; amountScale: number } {
+  const g = clamp(green, 0, 1);
+  return {
+    grassMix: g,
+    amountScale: baseIsGrass ? 1 - g : 1 - g * 0.15,
+  };
 }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ToolKind } from './items';
+import type { ItemId, ToolKind } from './items';
 
 /**
  * Viewmodel da mão + ferramenta/concha (primeira pessoa).
@@ -10,6 +10,8 @@ import type { ToolKind } from './items';
  */
 export interface HandViewModels {
   models: Map<ToolKind, THREE.Group>;
+  /** Item empilhável segurado na mão (barra de segurar, v7). */
+  items: Map<ItemId, THREE.Group>;
   shell: THREE.Group;
   shellWater: THREE.Mesh;
   /** Carne espetada (visível só com carne no espeto; cor = assado). */
@@ -684,9 +686,114 @@ function* buildPartsSteps(): Generator<void, ViewParts> {
   models.set('pa', shovel);
   yield;
 
+  // Item empilhável na mão (v7): pedra legível na mão para a
+  // fricção e forma coerente para o resto que o jogador arrastar
+  // para a barra — origem no punho, corpo acima dos dedos.
+  const items = new Map<ItemId, THREE.Group>();
+  const itemMat = (color: number, rough = 1): THREE.MeshStandardMaterial => {
+    const mat = new THREE.MeshStandardMaterial({
+      color, flatShading: true, roughness: rough,
+      emissive: new THREE.Color(color).multiplyScalar(0.12),
+    });
+    mat.depthTest = false; mat.depthWrite = false;
+    mat.transparent = true; mat.fog = false;
+    return mat;
+  };
+  const mkItem = (id: ItemId, build: (g: THREE.Group) => void): void => {
+    const g = new THREE.Group();
+    build(g);
+    g.visible = false;
+    items.set(id, g);
+  };
+  mkItem('pedra', (g) => {
+    add(g, new THREE.DodecahedronGeometry(0.085, 0), stone, 0, 0.1, 0, 0.4, 0.7, 0.2, 1, 0.85, 0.9);
+    add(g, new THREE.DodecahedronGeometry(0.045, 0), stone, 0.05, 0.16, 0.02, 1, 0.2, 0.5);
+  });
+  for (const [id, mat, len] of [
+    ['galho', greenWood, 0.62], ['galho_seco', wood, 0.58], ['bambu', leaf, 0.7],
+  ] as Array<[ItemId, THREE.Material, number]>) {
+    mkItem(id, (g) => {
+      add(g, new THREE.CylinderGeometry(0.02, 0.028, len, 7), mat, 0, len / 2 - 0.12, 0, 0, 0, 0.08);
+      if (id === 'galho') add(g, new THREE.CylinderGeometry(0.01, 0.016, 0.2, 6), greenWood, 0.07, 0.34, 0, 0, 0, -0.8);
+    });
+  }
+  for (const [id, color] of [
+    ['fruta', 0xd94f3d], ['fruta_dourada', 0xf2b83b], ['cinza', 0x9b968c],
+  ] as Array<[ItemId, number]>) {
+    mkItem(id, (g) => {
+      add(g, new THREE.SphereGeometry(0.075, 10, 8), itemMat(color, 0.7), 0, 0.1, 0, 0, 0, 0, 1, 0.92, 1);
+      if (id !== 'cinza') add(g, new THREE.CylinderGeometry(0.008, 0.012, 0.07, 5), wood, 0, 0.19, 0, 0, 0, 0.25);
+    });
+  }
+  for (const [id, mat] of [
+    ['fibra', leaf], ['erva', leaf], ['flor', itemMat(0xe87fb0, 0.7)],
+  ] as Array<[ItemId, THREE.Material]>) {
+    mkItem(id, (g) => {
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        add(g, new THREE.ConeGeometry(0.025, 0.3, 5), mat,
+          Math.cos(a) * 0.035, 0.16, Math.sin(a) * 0.035,
+          Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35);
+      }
+      if (id === 'flor') add(g, new THREE.SphereGeometry(0.045, 8, 6), itemMat(0xf6d860, 0.7), 0, 0.3, 0);
+    });
+  }
+  mkItem('madeira', (g) => add(g, new THREE.BoxGeometry(0.11, 0.42, 0.11), wood, 0, 0.14, 0, 0, 0.4, 0.05));
+  mkItem('tabua', (g) => add(g, new THREE.BoxGeometry(0.2, 0.46, 0.035), wood, 0, 0.16, 0, 0, 0.25, 0.04));
+  mkItem('metal', (g) => add(g, new THREE.DodecahedronGeometry(0.08, 0), metal, 0, 0.1, 0, 0.3, 0.9, 0.1, 1.15, 0.75, 0.9));
+  for (const [id, r] of [['corda', 0.075], ['corda_grossa', 0.095]] as Array<[ItemId, number]>) {
+    mkItem(id, (g) => {
+      add(g, new THREE.TorusGeometry(r, 0.028, 7, 18), rope, 0, 0.1, 0, 0.5, 0.2, 0);
+      add(g, new THREE.TorusGeometry(r * 0.8, 0.026, 7, 18), rope, 0.01, 0.16, 0.01, 0.9, 0.4, 0);
+    });
+  }
+  for (const [id, color] of [
+    ['carne_crua', 0xc9574a], ['carne_assada', 0x9a5a34],
+    ['carne_queimada', 0x3a3230], ['peixe', 0x7fa8b8], ['peixe_assado', 0xb8864a],
+  ] as Array<[ItemId, number]>) {
+    mkItem(id, (g) => {
+      const fish = id.startsWith('peixe');
+      add(g, new THREE.SphereGeometry(0.09, 10, 8), itemMat(color, 0.8), 0, 0.12, 0, 0, 0, fish ? 0.5 : 0.15, fish ? 1.5 : 1.15, 0.62, 0.8);
+      if (fish) add(g, new THREE.ConeGeometry(0.055, 0.11, 6), itemMat(color, 0.8), -0.15, 0.05, 0, 0, 0, 1.9, 1, 1, 0.35);
+    });
+  }
+  mkItem('couro', (g) => add(g, new THREE.BoxGeometry(0.24, 0.3, 0.03), itemMat(0xa97a4e), 0, 0.14, 0, 0.15, 0.3, 0.1));
+  mkItem('tecido', (g) => add(g, new THREE.BoxGeometry(0.22, 0.28, 0.035), itemMat(0xcfc4ae), 0, 0.13, 0, -0.1, -0.3, 0.12));
+  mkItem('osso', (g) => {
+    add(g, new THREE.CylinderGeometry(0.022, 0.022, 0.3, 7), itemMat(0xf0e8d8, 0.8), 0, 0.13, 0, 0, 0, 0.12);
+    for (const y of [-0.01, 0.27]) for (const x of [-0.035, 0.035]) {
+      add(g, new THREE.SphereGeometry(0.04, 8, 6), itemMat(0xf0e8d8, 0.8), x, y, 0);
+    }
+  });
+  mkItem('pena', (g) => add(g, new THREE.ConeGeometry(0.06, 0.42, 7), itemMat(0xf4f0e6, 0.8), 0, 0.2, 0, 0, 0, 0.18, 1, 1, 0.28));
+  for (const [id, color] of [
+    ['papel', 0xf6efdc], ['folha_projeto', 0xf2e6c8], ['caderno', 0x7a4a30],
+  ] as Array<[ItemId, number]>) {
+    mkItem(id, (g) => add(g, new THREE.BoxGeometry(0.22, 0.3, id === 'caderno' ? 0.05 : 0.012),
+      itemMat(color, 0.85), 0, 0.15, 0, -0.12, 0.3, 0.06));
+  }
+  // Construções/veículos na barra: miniatura legível do kit.
+  for (const id of [
+    'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa',
+    'tripe', 'patio', 'barco', 'jangada', 'barco_motor', 'prensa_papel',
+    'torre_vigia',
+  ] as ItemId[]) {
+    mkItem(id, (g) => {
+      add(g, new THREE.BoxGeometry(0.24, 0.07, 0.18), wood, 0, 0.06, 0, 0, 0.35, 0);
+      add(g, new THREE.BoxGeometry(0.2, 0.07, 0.15), itemMat(0xb08a58), 0.01, 0.13, 0, 0, 0.1, 0.04);
+      add(g, new THREE.TorusGeometry(0.07, 0.02, 6, 16), rope, -0.02, 0.2, 0.02, 1.1, 0.2, 0);
+      if (id === 'fogueira' || id === 'fogueira_grande') {
+        add(g, new THREE.ConeGeometry(0.05, 0.14, 7), itemMat(0xf08a3c, 0.6), 0, 0.24, 0);
+      }
+    });
+  }
+  mkItem('concha', (g) => add(g, new THREE.SphereGeometry(0.09, 10, 7), shell, 0, 0.1, 0, 0.4, 0, 0, 1.15, 0.55, 1));
+  mkItem('concha_agua', (g) => add(g, new THREE.SphereGeometry(0.09, 10, 7), shell, 0, 0.1, 0, 0.4, 0, 0, 1.15, 0.55, 1));
+  yield;
+
   for (const model of models.values()) model.visible = false;
   return {
-    models, shell: shellCup, shellWater, skewerMeat,
+    models, items, shell: shellCup, shellWater, skewerMeat,
     skewerMeatMat: meatMat, grips, buildHand, buildCupHand,
   };
 }
@@ -694,13 +801,13 @@ function* buildPartsSteps(): Generator<void, ViewParts> {
 /** Só as ferramentas e a concha, sem mão — para anexar ao osso da
  * mão do braço importado (armview.ts). */
 export function buildToolModels(): HandViewModels {
-  const { models, shell, shellWater, skewerMeat } = buildParts();
-  return { models, shell, shellWater, skewerMeat };
+  const { models, items, shell, shellWater, skewerMeat } = buildParts();
+  return { models, items, shell, shellWater, skewerMeat };
 }
 
 export function* buildToolModelsSteps(): Generator<void, HandViewModels> {
-  const { models, shell, shellWater, skewerMeat } = yield* buildPartsSteps();
-  return { models, shell, shellWater, skewerMeat };
+  const { models, items, shell, shellWater, skewerMeat } = yield* buildPartsSteps();
+  return { models, items, shell, shellWater, skewerMeat };
 }
 
 /** Mão procedural + ferramenta/concha: fallback se o GLB falhar. */
@@ -718,8 +825,12 @@ export function* buildHandViewModelsSteps(): Generator<void, HandViewModels> {
     yield;
   }
   parts.shell.add(parts.buildCupHand());
+  for (const model of parts.items.values()) {
+    model.add(parts.buildHand(0.05));
+    yield;
+  }
   return {
-    models: parts.models, shell: parts.shell,
+    models: parts.models, items: parts.items, shell: parts.shell,
     shellWater: parts.shellWater, skewerMeat: parts.skewerMeat,
   };
 }

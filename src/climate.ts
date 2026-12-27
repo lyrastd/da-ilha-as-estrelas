@@ -222,20 +222,117 @@ export interface RainCell {
  * Quanto chove num ponto do chão: só sob célula de nuvem
  * densa, com borda legível mas não cortada a faca — o núcleo
  * chove cheio e a margem desvanece em ~28% do raio, para o
- * jogador entrar e sair da chuva andando.
+ * jogador entrar e sair da chuva andando. Células sobrepostas
+ * ACUMULAM com retorno decrescente (1 − Π(1 − cᵢ)): o ponto
+ * sob várias nuvens densas juntas chove mais forte que sob
+ * uma só, sem passar de 1 — chuva forte é leitura do acúmulo
+ * no lugar, não de uma nuvem isolada (regra do Thiago).
  */
 export function rainCoverageAt(
   cells: readonly RainCell[], x: number, z: number,
 ): number {
-  let best = 0;
+  let dry = 1;
   for (const cell of cells) {
     if (cell.intensity <= 0.01) continue;
     const dist = Math.hypot(x - cell.x, z - cell.z);
     if (dist >= cell.radius) continue;
     const edge = 1 - smoothstep(cell.radius * 0.72, cell.radius, dist);
-    best = Math.max(best, cell.intensity * edge);
+    dry *= 1 - clamp(cell.intensity, 0, 1) * edge;
   }
-  return clamp(best, 0, 1);
+  return clamp(1 - dry, 0, 1);
+}
+
+/**
+ * Peso de uma nuvem densa vizinha no acúmulo de outra: 1
+ * encostada/sobreposta, 0 além do alcance (soma dos raios
+ * × 1,9, ~90–110 m entre nuvens típicas). Pura e testável;
+ * quem chama soma peso × densidade chuvosa de cada vizinha.
+ */
+export function rainAccumulationWeight(
+  distance: number, reach: number,
+): number {
+  if (!(reach > 0)) return 0;
+  return 1 - smoothstep(reach * 0.35, reach, Math.max(0, distance));
+}
+
+/**
+ * Intensidade pelo acúmulo de nuvens densas (regra do
+ * Thiago): chuva forte só em ALGUNS acúmulos, em céu
+ * parcialmente nublado/nublado — nebulosidade não garante
+ * chuva, o acúmulo CARREGADO decide. `accumulation` é a soma
+ * ponderada de nuvens densas equivalentes (a própria conta 1
+ * se estiver cheia; vizinha encostada, ~1; longe, 0) e
+ * `charged` é 1 só no acúmulo carregado (rainChargeRoll),
+ * 0 no denso que não chove:
+ *   1 isolada carregada → 0,24 (chuva isolada fraca, no máximo)
+ *   2 juntas carregadas → 0,50 (fraca/média)
+ *   3 → 0,70 · 4 → 0,83 · 6 → 0,95 (forte, cortina fecha)
+ *   qualquer acúmulo não carregado → 0, mesmo nublado
+ * Céu limpo (nebulosidade < ~0,30) não chove: o portão fecha
+ * até 0,40, já dentro do parcialmente nublado.
+ */
+export function rainAccumulationIntensity(
+  accumulation: number, cloudiness = 1, charged = 1,
+): number {
+  const a = Math.max(0, accumulation);
+  const gathered = 1 - Math.exp(-Math.pow(a / 2.6, 1.35));
+  return clamp(
+    gathered * smoothstep(0.30, 0.40, cloudiness) * clamp(charged, 0, 1),
+    0, 1,
+  );
+}
+
+/**
+ * Chance de um acúmulo estar carregado, pela variação da
+ * frente: nem toda nuvem densa chove — frente leve carrega
+ * poucos acúmulos, elétrica carrega mais, nenhuma carrega
+ * todos. Sem frente, nenhum.
+ */
+export function rainChargeChance(stormKind: StormKind): number {
+  switch (stormKind) {
+    case 'chuva-leve': return 0.18;
+    case 'chuva-forte': return 0.32;
+    case 'tempestade-vento': return 0.28;
+    case 'tempestade-eletrica': return 0.42;
+    default: return 0;
+  }
+}
+
+/**
+ * Sorteio determinístico do acúmulo carregado: seed do mundo
+ * + índice da célula/nuvem + janela da frente (6 h de jogo,
+ * a mesma do rainCycle) → [0,1). Mesmo save, mesma frente,
+ * mesmos acúmulos chovendo; a janela seguinte sorteia outros.
+ * A troca cai entre frentes (a chuva da janela termina antes
+ * das 6 h), então nenhum acúmulo liga/desliga no meio da chuva.
+ */
+export function rainChargeRoll(
+  seed: number, cellIndex: number, frontWindow: number,
+): number {
+  let h = (seed >>> 0)
+    ^ Math.imul((cellIndex | 0) + 1, 0x9e3779b1)
+    ^ Math.imul((frontWindow | 0) + 0x85eb, 0x27d4eb2d);
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+/**
+ * Paralaxe da chuva: multiplicador da velocidade de queda
+ * pela distância ao jogador — gota perto cruza a vista rápido,
+ * cortina longe desce devagar, como a perspectiva manda.
+ *   0 m → 1,60 · 3 m → 1,31 · ~10 m → 0,98 (cruza 1)
+ *   27 m (borda das gotas locais) → 0,69
+ *   170 m → 0,34 · 640 m → 0,23 (cortina distante)
+ * Monotônica decrescente. A mesma fórmula vive no shader das
+ * gotas locais (weather.ts, pelo raio da gota); a cortina
+ * (sky.ts) integra a fase na CPU com esta função, para a
+ * velocidade mudar com a distância sem a fase pular.
+ */
+export function rainParallaxSpeed(distance: number): number {
+  const d = Math.max(0, distance);
+  return 0.14 + 1.46 / Math.pow(1 + d / 7, 0.62);
 }
 
 /**

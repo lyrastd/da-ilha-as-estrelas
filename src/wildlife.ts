@@ -25,7 +25,8 @@ import {
 import { CONFIG } from './config';
 import { hourOfDay, START_HOUR, sunState } from './daynight';
 import {
-  EARTH_MATERIAL_COLOR, EarthField, digKernelVolume, regrowthFactor,
+  EARTH_MATERIAL_COLOR, EarthField, digKernelVolume,
+  moundMaterialForOrigin, regrowthFactor, regrowthSurface,
   type EarthMaterial,
 } from './earth';
 import { coastMetrics } from './density';
@@ -1602,16 +1603,27 @@ export class Wildlife {
           if (!entry) {
             const moundInfo = mound > 0.015 ? this.earth.moundInfoAt(x, z) : null;
             if (moundInfo && mound >= depth) {
-              const color = new THREE.Color(
-                EARTH_MATERIAL_COLOR[moundInfo.material],
-              );
+              // Material e grama vêm da ORIGEM do monte: monte
+              // de buraco gramado é terra (mesmo save antigo
+              // gravado areia) e reverdece; areia de origem
+              // arenosa continua areia, sem verde.
+              const color = new THREE.Color(EARTH_MATERIAL_COLOR[
+                moundMaterialForOrigin(moundInfo.material, moundInfo.grass)
+              ]);
               const green = moundInfo.grass
                 ? regrowthFactor(this.gameHours - moundInfo.bornHours, true)
                 : 0;
-              color.lerp(grassGreen, green * 0.85);
+              // Maduro lê grama de verdade: sobre base gramada
+              // a cor exposta some (amount→0) e a textura
+              // original volta; sobre areia, verde pleno.
+              const surface = regrowthSurface(
+                green, green > 0 && grassyAt(x, z),
+              );
+              color.lerp(grassGreen, surface.grassMix);
               entry = {
                 color,
-                amount: 0.97 * smoothstep(0, 0.55, mound) * (1 - green * 0.55),
+                amount: 0.97 * smoothstep(0, 0.55, mound)
+                  * surface.amountScale,
               };
             } else {
               const color = new THREE.Color(soilLayerAt(
@@ -1627,10 +1639,15 @@ export class Wildlife {
               const green = digInfo?.grass
                 ? regrowthFactor(this.gameHours - digInfo.bornHours, false)
                 : 0;
-              color.lerp(grassGreen, green * 0.7);
+              // Buraco gramado maduro: amount→0 devolve a
+              // textura de grama original à superfície/parede;
+              // buraco em areia (sem flag) nunca reverdece.
+              const surface = regrowthSurface(green, green > 0);
+              color.lerp(grassGreen, surface.grassMix);
               entry = {
                 color,
-                amount: 0.97 * smoothstep(0, 1.1, depth) * (1 - green * 0.5),
+                amount: 0.97 * smoothstep(0, 1.1, depth)
+                  * surface.amountScale,
               };
             }
             colorCache.set(key, entry);
@@ -1938,12 +1955,6 @@ export class Wildlife {
     return { x: (-dz / len) * sign, z: (dx / len) * sign };
   }
 
-  /** Rebrota do monte só onde o solo original tinha grama. */
-  private markMoundGrass(x: number, z: number): void {
-    const info = this.earth.moundInfoAt(x, z);
-    if (info) this.earth.moundGrass[info.index] = grassyAt(x, z) ? 1 : 0;
-  }
-
   /** Rótulo do prompt de escavação para a ferramenta na mão. */
   digLabel(
     playerPos: THREE.Vector3,
@@ -2056,15 +2067,19 @@ export class Wildlife {
         return { ok: false, hit: true, message: 'Monte já retirado', wear: 0.008, cooldown: 0.3 };
       }
       const side = this.depositSide(playerPos, target.x, target.z);
+      // Mover o monte carrega a origem dele: material e flag
+      // de grama do monte movido, não do lugar do depósito.
+      const movedMaterial = moundMaterialForOrigin(
+        moundInfo.material, moundInfo.grass,
+      );
       const placed = this.earth.deposit(
         taken, target.x, target.z, side.x, side.z,
-        moundInfo.material, this.gameHours, false,
+        movedMaterial, this.gameHours, moundInfo.grass,
         terrainHeight, terrainSlope,
       );
-      this.markMoundGrass(placed.x, placed.z);
-      sounds.dig(toolKind === 'pa' ? 'pa' : 'picareta', moundInfo.material, true, target.hit);
+      sounds.dig(toolKind === 'pa' ? 'pa' : 'picareta', movedMaterial, true, target.hit);
       sounds.mound({ x: placed.x, z: placed.z });
-      this.spawnDigParticles(target.hit, EARTH_MATERIAL_COLOR[moundInfo.material], 9);
+      this.spawnDigParticles(target.hit, EARTH_MATERIAL_COLOR[movedMaterial], 9);
       this.deformAround(target.x, target.z, placed.x, placed.z);
       this.cb.excavationChanged?.(target.x, target.z);
       this.cb.excavationChanged?.(placed.x, placed.z);
@@ -2145,12 +2160,16 @@ export class Wildlife {
       ...(layer.material === 'raiz' ? { root: true } : {}),
     });
     const side = this.depositSide(playerPos, target.x, target.z);
+    // Origem manda: buraco onde era grama deposita monte de
+    // terra com flag de grama (rebrota), mesmo se a camada
+    // leu areia; buraco em areia deposita areia sem rebrota.
+    const originGrass = grassyAt(target.x, target.z);
     const placed = this.earth.deposit(
       Math.max(volume, 0.02), target.x, target.z, side.x, side.z,
-      layer.material as EarthMaterial, this.gameHours, false,
+      moundMaterialForOrigin(layer.material as EarthMaterial, originGrass),
+      this.gameHours, originGrass,
       terrainHeight, terrainSlope, DIG_RADIUS,
     );
-    this.markMoundGrass(placed.x, placed.z);
     sounds.mound({ x: placed.x, z: placed.z });
     this.deformAround(target.x, target.z, placed.x, placed.z);
     this.cb.excavationChanged?.(placed.x, placed.z);
@@ -5316,13 +5335,14 @@ export class Wildlife {
         );
         if (volume > 0.02) {
           const angle = migratedIndex * 2.4;
-          const placed = this.earth.deposit(
+          // Flag de grama da origem (o buraco migrado), não
+          // do lugar onde o monte assentou.
+          this.earth.deposit(
             volume, stroke.x, stroke.z,
             Math.cos(angle), Math.sin(angle),
-            'terra', this.gameHours - 30, false,
+            'terra', this.gameHours - 30, grassyAt(stroke.x, stroke.z),
             terrainHeight, terrainSlope, stroke.r,
           );
-          this.markMoundGrass(placed.x, placed.z);
         }
         migratedIndex++;
       }
@@ -5507,10 +5527,9 @@ export class Wildlife {
       this.addStroke({ x, z, r: DIG_RADIUS, depth });
       const placed = this.earth.deposit(
         Math.max(volume, 0.02), x, z, 1, 0.35,
-        'terra', this.gameHours, false, terrainHeight, terrainSlope,
-        DIG_RADIUS,
+        'terra', this.gameHours, grassyAt(x, z),
+        terrainHeight, terrainSlope, DIG_RADIUS,
       );
-      this.markMoundGrass(placed.x, placed.z);
       this.deformAround(x, z, placed.x, placed.z);
       return;
     }
