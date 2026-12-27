@@ -56,7 +56,7 @@ export type NpcSupportProvider = (
   x: number, z: number, feetY: number | null,
 ) => VillageSupportHit;
 
-interface NpcTemplate {
+export interface HumanTemplate {
   scene: THREE.Group;
   clips: THREE.AnimationClip[];
   /** Altura e pé do modelo cru (para escalar à altura do morador). */
@@ -64,12 +64,12 @@ interface NpcTemplate {
   minY: number;
 }
 
-let templatesPromise: Promise<Record<'homem' | 'mulher', NpcTemplate>> | null = null;
+let templatesPromise: Promise<Record<'homem' | 'mulher', HumanTemplate>> | null = null;
 
-function loadTemplates(): Promise<Record<'homem' | 'mulher', NpcTemplate>> {
+export function loadHumanTemplates(): Promise<Record<'homem' | 'mulher', HumanTemplate>> {
   if (!templatesPromise) {
     const loader = new GLTFLoader();
-    const load = async (url: string): Promise<NpcTemplate> => {
+    const load = async (url: string): Promise<HumanTemplate> => {
       const gltf = await loader.loadAsync(url);
       const box = new THREE.Box3().setFromObject(gltf.scene);
       return {
@@ -278,6 +278,10 @@ const FACE_STYLES: Record<string, FaceStyle> = {
     iris: 0x2e4a5a, eyeScale: 1.05, browAngle: 0.12, browThick: 0.85,
     noseScale: 0.92, mouthWidth: 1.02, glasses: 'redondo',
   },
+  jogador: {
+    iris: 0x2e1c0e, eyeScale: 1, browAngle: -0.05, browThick: 1.2,
+    noseScale: 1, mouthWidth: 1, beard: 'cavanhaque',
+  },
   otto: {
     iris: 0x4a3a26, eyeScale: 0.9, browAngle: 0.04, browThick: 1.25,
     noseScale: 1.08, mouthWidth: 0.92, beard: 'branca',
@@ -286,7 +290,7 @@ const FACE_STYLES: Record<string, FaceStyle> = {
 };
 
 function buildFace(
-  def: (typeof NPC_DEFINITIONS)[number],
+  def: { id: string; palette: [number, number, number, number] },
 ): THREE.Mesh {
   const style = FACE_STYLES[def.id] ?? FACE_STYLES.marta;
   const hair = def.palette[2];
@@ -436,6 +440,104 @@ function buildFace(
   return mesh;
 }
 
+export interface HumanBodyDef {
+  id: string;
+  height: number;
+  palette: [number, number, number, number];
+}
+
+export interface HumanBody {
+  root: THREE.Group;
+  model: THREE.Group;
+  mixer: THREE.AnimationMixer;
+  actions: Map<string, THREE.AnimationAction>;
+  mesh: THREE.SkinnedMesh;
+  feet: THREE.Mesh[];
+  triangles: number;
+  bones: Map<string, THREE.Object3D>;
+}
+
+/**
+ * Corpo humano importado (morador e, na v16, jogador em
+ * terceira pessoa): mesmo modelo, paleta, rosto e pés — quem
+ * chama só posiciona a raiz e toca o clipe.
+ */
+export function buildHumanBody(
+  template: HumanTemplate,
+  def: HumanBodyDef,
+): HumanBody {
+  const model = cloneSkeleton(template.scene) as THREE.Group;
+  const scale = def.height / template.height;
+  model.scale.setScalar(scale);
+  model.position.y = -template.minY * scale;
+  const palette: Record<string, number> = {
+    Shirt: def.palette[0], Vest: def.palette[0], Hat: def.palette[0],
+    Pants: def.palette[1], Hair: def.palette[2],
+    Skin: def.palette[3], Face: def.palette[3],
+  };
+  // Corpo mesclado (v13): 1 chamada de desenho por morador.
+  let source: THREE.SkinnedMesh | null = null;
+  model.traverse((object) => {
+    const mesh = object as THREE.SkinnedMesh;
+    if (mesh.isSkinnedMesh && !source) source = mesh;
+  });
+  if (!source) throw new Error('modelo de morador sem malha skinada');
+  const body = source as THREE.SkinnedMesh;
+  const { geometry, triangles } = mergeSkinnedBody(body, palette);
+  geometry.boundingSphere = new THREE.Sphere(
+    new THREE.Vector3(0, template.minY + template.height / 2, 0),
+    template.height * 0.72,
+  );
+  const mesh = new THREE.SkinnedMesh(
+    geometry,
+    new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.92, metalness: 0,
+    }),
+  );
+  mesh.name = `corpo-${def.id}`;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = true;
+  const parent = body.parent ?? model;
+  parent.add(mesh);
+  mesh.bind(body.skeleton, body.bindMatrix);
+  parent.remove(body);
+  const root = new THREE.Group();
+  root.name = `morador-${def.id}`;
+  root.add(model);
+  // Rosto variado (v14): nasce na frente da cabeça e o osso
+  // Head adota — acompanha gesto, aceno e conversa.
+  const face = buildFace(def);
+  face.position.set(0, def.height * 0.905, 0.108);
+  root.add(face);
+  let headBone: THREE.Object3D | null = null;
+  model.traverse((object) => {
+    if (object.name === 'Head') headBone = object;
+  });
+  if (headBone) {
+    root.updateMatrixWorld(true);
+    (headBone as THREE.Object3D).attach(face);
+  }
+  // Pés (v15): o modelo termina a perna afilada, sem pé;
+  // pé descalço procedural preso ao osso FootL/FootR, sola
+  // em y=0 assentando na superfície do apoio.
+  const feet = attachNpcFeet(root, model, def);
+  const mixer = new THREE.AnimationMixer(model);
+  const actions = new Map<string, THREE.AnimationAction>();
+  for (const clip of template.clips) {
+    const action = mixer.clipAction(clip);
+    if (clip.name === 'PickUp' || clip.name === 'Victory') {
+      action.setLoop(THREE.LoopOnce, 1);
+      action.clampWhenFinished = true;
+    }
+    actions.set(clip.name, action);
+  }
+  actions.get('Idle')?.play();
+  const bones = new Map<string, THREE.Object3D>();
+  model.traverse((object) => { bones.set(object.name, object); });
+  return { root, model, mixer, actions, mesh, feet, triangles, bones };
+}
+
 export class VillageNpcs {
   readonly group = new THREE.Group();
   private states: NpcState[] = NPC_DEFINITIONS.map((_, i) => createNpcState(i));
@@ -460,7 +562,7 @@ export class VillageNpcs {
   ) {
     this.settings = { ...settings };
     this.group.name = 'moradores-da-vila';
-    void loadTemplates().then((templates) => {
+    void loadHumanTemplates().then((templates) => {
       if (this.disposed) return;
       NPC_DEFINITIONS.forEach((def, i) => {
         this.visuals[i] = this.buildVisual(templates[def.model], i);
@@ -502,81 +604,16 @@ export class VillageNpcs {
     }
   }
 
-  private buildVisual(template: NpcTemplate, index: number): NpcVisual {
+  private buildVisual(template: HumanTemplate, index: number): NpcVisual {
     const def = NPC_DEFINITIONS[index];
-    const model = cloneSkeleton(template.scene) as THREE.Group;
-    const scale = def.height / template.height;
-    model.scale.setScalar(scale);
-    model.position.y = -template.minY * scale;
-    const palette: Record<string, number> = {
-      Shirt: def.palette[0], Vest: def.palette[0], Hat: def.palette[0],
-      Pants: def.palette[1], Hair: def.palette[2],
-      Skin: def.palette[3], Face: def.palette[3],
-    };
-    // Corpo mesclado (v13): 1 chamada de desenho por morador.
-    let source: THREE.SkinnedMesh | null = null;
-    model.traverse((object) => {
-      const mesh = object as THREE.SkinnedMesh;
-      if (mesh.isSkinnedMesh && !source) source = mesh;
-    });
-    if (!source) throw new Error('modelo de morador sem malha skinada');
-    const body = source as THREE.SkinnedMesh;
-    const { geometry, triangles } = mergeSkinnedBody(body, palette);
-    geometry.boundingSphere = new THREE.Sphere(
-      new THREE.Vector3(0, template.minY + template.height / 2, 0),
-      template.height * 0.72,
-    );
-    const mesh = new THREE.SkinnedMesh(
-      geometry,
-      new THREE.MeshStandardMaterial({
-        vertexColors: true, roughness: 0.92, metalness: 0,
-      }),
-    );
-    mesh.name = `corpo-${def.id}`;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.frustumCulled = true;
-    const parent = body.parent ?? model;
-    parent.add(mesh);
-    mesh.bind(body.skeleton, body.bindMatrix);
-    parent.remove(body);
-    const root = new THREE.Group();
-    root.name = `morador-${def.id}`;
-    root.add(model);
-    // Rosto variado (v14): nasce na frente da cabeça e o osso
-    // Head adota — acompanha gesto, aceno e conversa.
-    const face = buildFace(def);
-    face.position.set(0, def.height * 0.905, 0.108);
-    root.add(face);
-    let headBone: THREE.Object3D | null = null;
-    model.traverse((object) => {
-      if (object.name === 'Head') headBone = object;
-    });
-    if (headBone) {
-      root.updateMatrixWorld(true);
-      (headBone as THREE.Object3D).attach(face);
-    }
-    // Pés (v15): o modelo termina a perna afilada, sem pé;
-    // pé descalço procedural preso ao osso FootL/FootR, sola
-    // em y=0 assentando na superfície do apoio.
-    const feet = attachNpcFeet(root, model, def);
+    const built = buildHumanBody(template, def);
+    const { root, mixer, actions, mesh, feet, triangles } = built;
     // Rótulo do nome (v12/v13): nasce invisível; só aparece para
     // conhecido, mirado e dentro do alcance ajustado.
     const { sprite: label, material: labelMaterial } = nameLabelSprite(def.name);
     label.position.y = def.height + 0.34;
     label.visible = false;
     root.add(label);
-    const mixer = new THREE.AnimationMixer(model);
-    const actions = new Map<string, THREE.AnimationAction>();
-    for (const clip of template.clips) {
-      const action = mixer.clipAction(clip);
-      if (clip.name === 'PickUp' || clip.name === 'Victory') {
-        action.setLoop(THREE.LoopOnce, 1);
-        action.clampWhenFinished = true;
-      }
-      actions.set(clip.name, action);
-    }
-    actions.get('Idle')?.play();
     const state = this.states[index];
     const support = this.supportAt(state.x, state.z, null);
     return {

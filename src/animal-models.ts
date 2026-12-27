@@ -188,6 +188,30 @@ const MODELS: Record<string, ModelDef> = {
   },
 };
 
+/** Espécies do editor de tamanho (v16): tamanho atual no jogo,
+ * para o Thiago regular comparando ao NPC e exportar JSON —
+ * nada aqui muda até ele mandar aplicar os números dele. */
+export const ANIMAL_SIZE_SPECIES: Array<{
+  key: string; label: string;
+  kind: 'altura' | 'comprimento'; current: number;
+}> = [
+  ['caranguejo', 'Caranguejo'], ['gaivota', 'Gaivota'],
+  ['tartaruga', 'Tartaruga'], ['porco', 'Porco do mato'],
+  ['peixe', 'Peixe'], ['lagarto', 'Lagarto'], ['cabra', 'Cabra/bode'],
+  ['garca', 'Garça'], ['borboleta', 'Borboleta'], ['onca', 'Onça'],
+  ['javali', 'Javali'], ['cachorro', 'Cachorro/cadela'],
+  ['gato', 'Gato/gata'], ['papagaio', 'Papagaio/papagaia'],
+  ['cobra', 'Cobra'], ['macaco', 'Macaco/macaca'],
+  ['boi', 'Boi'], ['vaca', 'Vaca'],
+].map(([key, label]) => {
+  const def = MODELS[key];
+  return {
+    key, label,
+    kind: def.height ? 'altura' as const : 'comprimento' as const,
+    current: def.height ?? def.length ?? 1,
+  };
+});
+
 /** Chave do modelo: boi/vaca são os únicos com modelo por sexo. */
 export function animalModelKey(species: Species, sex: AnimalSex): string {
   return species === 'boi' && sex === 'femea' ? 'vaca' : species;
@@ -261,7 +285,25 @@ export interface ImportedAnimalVisual {
   update: (dt: number, state: ImportedAnimalState) => void;
   setFlash: (flash: boolean, singed: number) => void;
   setCarcassStage: (stage: string) => void;
+  /** Ajuste fino da coleira (editor de bichos, v16). */
+  setCollarAdjust: (adjust: AnimalCollarAdjust) => void;
 }
+
+/**
+ * Ajuste da coleira do cachorro/gato (editor, v16): desloca
+ * em fração da altura do bicho e escala/inclina o aro. O jogo
+ * usa o padrão zerado até o Thiago regular e colar o JSON.
+ */
+export interface AnimalCollarAdjust {
+  altura: number;
+  frente: number;
+  tamanho: number;
+  inclinacao: number;
+}
+
+export const DEFAULT_COLLAR_ADJUST: AnimalCollarAdjust = {
+  altura: 0, frente: 0, tamanho: 1, inclinacao: 0,
+};
 
 /** Detalhe por sexo que não é modelo: coleira, chifre, tom, porte. */
 function sexDetail(
@@ -281,12 +323,14 @@ function sexDetail(
       new THREE.TorusGeometry(h * 0.21, h * 0.045, 6, 14),
       mat(sex === 'macho' ? 0x2e5aa8 : 0xb03a3a),
     );
+    collar.name = 'coleira-aro';
     collar.position.set(0, h * 0.78, h * 0.52);
     collar.rotation.x = Math.PI / 2 - 0.35;
     const tag = new THREE.Mesh(
       new THREE.CylinderGeometry(h * 0.055, h * 0.055, 0.012, 10),
       mat(0xd8b84e),
     );
+    tag.name = 'coleira-plaquinha';
     tag.position.set(0, h * 0.58, h * 0.62);
     tag.rotation.x = Math.PI / 2;
     group.add(collar, tag);
@@ -346,6 +390,17 @@ export function createImportedAnimal(
       ? mesh.material : [mesh.material];
     const cloned = list.map((m) => {
       const c = (m as THREE.MeshStandardMaterial).clone();
+      // Gato doméstico (v16): o modelo é gato-maracajá e lia
+      // onça pintada; pelagem cinza de gato de casa, manchas
+      // viram listra suave da mesma família de cor.
+      if (species === 'gato') {
+        const pelagem: Record<string, number> = {
+          fulvo: 0x8a8d90, caramelo: 0x74777c, preto: 0x5a5d61,
+          creme_ventre: 0xe8e2d4,
+        };
+        const cor = pelagem[c.name];
+        if (cor !== undefined) c.color.setHex(cor);
+      }
       c.flatShading = true;
       c.roughness = 0.92;
       // Tom por sexo: fêmea mais clara, macho mais fechado;
@@ -380,7 +435,34 @@ export function createImportedAnimal(
   group.name = 'importado';
   group.add(inner);
   const detail = sexDetail(species, sex, def);
-  if (detail) group.add(detail);
+  if (detail) {
+    group.add(detail);
+    // Coleira/chifre acompanham a animação (v16): preso ao nó
+    // animado do modelo (pescoço do cachorro, corpo do gato),
+    // não flutuando parado em volta do bicho andando.
+    const anchorName = species === 'cachorro' ? 'Neck2'
+      : species === 'gato' ? 'rig_corpo' : null;
+    if (anchorName) {
+      let anchor: THREE.Object3D | null = null;
+      inner.traverse((obj) => {
+        if (obj.name === anchorName) anchor = obj;
+      });
+      if (anchor) {
+        group.updateMatrixWorld(true);
+        (anchor as THREE.Object3D).attach(detail);
+      }
+    }
+  }
+  const collarBase = detail?.getObjectByName('coleira-aro')
+    ? {
+      aro: detail.getObjectByName('coleira-aro') as THREE.Mesh,
+      plaquinha: detail.getObjectByName('coleira-plaquinha') as THREE.Mesh,
+    } : null;
+  const collarHome = collarBase ? {
+    aroPos: collarBase.aro.position.clone(),
+    aroRotX: collarBase.aro.rotation.x,
+    tagPos: collarBase.plaquinha.position.clone(),
+  } : null;
 
   const mixer = new THREE.AnimationMixer(inner);
   const actions = new Map<ClipRole, THREE.AnimationAction>();
@@ -468,6 +550,25 @@ export function createImportedAnimal(
         current = null;
         mixer.stopAllAction();
       }
+    },
+    setCollarAdjust(adjust) {
+      if (!collarBase || !collarHome) return;
+      const h = def.height ?? 0.6;
+      collarBase.aro.position.set(
+        collarHome.aroPos.x,
+        collarHome.aroPos.y + adjust.altura * h,
+        collarHome.aroPos.z + adjust.frente * h,
+      );
+      collarBase.aro.scale.setScalar(
+        Math.max(0.4, Math.min(2, adjust.tamanho)),
+      );
+      collarBase.aro.rotation.x = collarHome.aroRotX + adjust.inclinacao;
+      collarBase.plaquinha.position.set(
+        collarHome.tagPos.x,
+        collarHome.tagPos.y + adjust.altura * h
+          - (adjust.tamanho - 1) * h * 0.2,
+        collarHome.tagPos.z + adjust.frente * h,
+      );
     },
   };
 }

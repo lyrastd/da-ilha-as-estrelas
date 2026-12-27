@@ -9,6 +9,9 @@ import {
 import {
   creativeFlightSpeed, creativeFlightVerticalVelocity, isDoubleTap,
 } from './creative';
+import {
+  cameraRetreatFraction, smoothCameraDistance,
+} from './third-person';
 
 /** Raio do corpo do jogador para colisão com troncos/pedras grandes. */
 const PLAYER_RADIUS = 0.35;
@@ -67,6 +70,45 @@ export class Player {
    * O main sincroniza do resources a cada quadro.
    */
   deckMode = false;
+  /**
+   * Terceira pessoa (Camada 7 · v16): câmera recua sobre o
+   * ombro e o corpo (modelo do morador, em resources) aparece;
+   * a mira continua a mesma — recuo paralelo ao olhar, sem
+   * mudar direção nem alcance de interação.
+   */
+  thirdPerson = false;
+  private cameraDistance = 0;
+  onThirdPersonChange: ((on: boolean) => void) | null = null;
+
+  setThirdPerson(on: boolean): void {
+    if (this.thirdPerson === on) return;
+    this.thirdPerson = on;
+    this.onThirdPersonChange?.(on);
+    this.applyCamera();
+  }
+
+  toggleThirdPerson(): boolean {
+    this.setThirdPerson(!this.thirdPerson);
+    return this.thirdPerson;
+  }
+
+  /** Bancada: distância atual da câmera atrás do olho. */
+  get cameraRetreat(): number {
+    return this.cameraDistance;
+  }
+
+  get groundedNow(): boolean {
+    return this.grounded;
+  }
+
+  get verticalVelocity(): number {
+    return this.flying ? this.flightVelocityY
+      : this.mode === 'swim' ? this.swimVelocityY : this.velocityY;
+  }
+
+  get viewPitch(): number {
+    return this.pitch;
+  }
   /**
    * Fraqueza da Camada 6: resources calcula fome/sede/saúde e
    * entrega só os efeitos — velocidade menor e tremor de mira,
@@ -863,8 +905,78 @@ export class Player {
     this.applyCamera();
   }
 
+  /**
+   * Ponto bloqueia a câmera? Parede (colisor com faixa vertical),
+   * chão/plataforma acima do ponto e teto de plataforma: o recuo
+   * para antes, nunca atravessa. Água não bloqueia (nadar olhando
+   * para cima põe a câmera submersa, como o olho).
+   */
+  private cameraBlocked(x: number, y: number, z: number): boolean {
+    const ground = this.groundAt(x, z);
+    if (y < ground + 0.22) return true;
+    const platform = this.platformHeightAt?.(x, z, y - 0.4) ?? null;
+    if (platform !== null && y < platform + 0.18
+      && platform > ground + 0.3) return true;
+    const near: CircleCollider[] = [];
+    cachedGrid(this.colliders).forEachNear(x, z, 3, (c) => near.push(c));
+    const all = this.dynamicColliders
+      ? [...near, ...this.dynamicColliders()] : near;
+    for (const c of all) {
+      if (c.animalOnly || c.radius <= 0) continue;
+      if (c.topY !== undefined && y > c.topY + 0.1) continue;
+      if (c.bottomY !== undefined && y < c.bottomY - 0.1) continue;
+      const radius = colliderRadiusAt(c, y - 0.4, 0.8);
+      if (radius <= 0) continue;
+      if (Math.hypot(x - c.x, z - c.z) < radius + 0.18) return true;
+    }
+    return false;
+  }
+
   private applyCamera(): void {
     this.camera.position.copy(this.position);
+    if (this.thirdPerson) {
+      // Recuo sobre o ombro direito, paralelo ao olhar: corpo
+      // fora do centro, mira idêntica à primeira pessoa.
+      const dist = 4.3;
+      const sin = Math.sin(this.yaw);
+      const cos = Math.cos(this.yaw);
+      const cp = Math.cos(this.pitch);
+      const forward = {
+        x: -sin * cp, y: Math.sin(this.pitch), z: -cos * cp,
+      };
+      const right = { x: cos, z: -sin };
+      const desired = {
+        x: this.position.x - forward.x * dist + right.x * 0.55,
+        y: this.position.y - forward.y * dist + 0.35,
+        z: this.position.z - forward.z * dist + right.z * 0.55,
+      };
+      const fraction = cameraRetreatFraction(
+        this.position, desired,
+        (x, y, z) => this.cameraBlocked(x, y, z),
+      );
+      const target = dist * fraction;
+      // dt nominal: applyCamera roda todo quadro; suavizar aqui
+      // evita salto ao encostar/sair da parede.
+      this.cameraDistance = smoothCameraDistance(
+        this.cameraDistance, target, 1 / 60,
+      );
+      const t = dist > 0 ? this.cameraDistance / dist : 0;
+      this.camera.position.set(
+        this.position.x + (desired.x - this.position.x) * t,
+        this.position.y + (desired.y - this.position.y) * t,
+        this.position.z + (desired.z - this.position.z) * t,
+      );
+      // Chão nunca corta a câmera, mesmo com recuo mínimo.
+      const floor = this.groundAt(
+        this.camera.position.x, this.camera.position.z,
+      );
+      if (this.camera.position.y < floor + 0.22
+        && floor > -0.4) {
+        this.camera.position.y = floor + 0.22;
+      }
+    } else {
+      this.cameraDistance = 0;
+    }
     let roll = 0;
     if (this.mode === 'swim' && this.submersion < 0.6) {
       // Balanço leve de onda na superfície (some ao submergir).

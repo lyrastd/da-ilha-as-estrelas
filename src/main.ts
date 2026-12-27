@@ -429,6 +429,7 @@ function rebaseCrossing(destination: IslandId): boolean {
   resources.boatInput = () => player.inputState();
   resources.onCrossingRequest = rebaseCrossing;
   bindResourcesUiCallbacks();
+  resources.setThirdPerson(player.thirdPerson);
   resources.activate();
   resources.saveNow();
   disposeBundle(old);
@@ -460,6 +461,31 @@ const player = new Player(
 resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
 resources.boatInput = () => player.inputState();
 bindResourcesUiCallbacks();
+// Terceira pessoa (Camada 7 · v16): P no desktop, botão no
+// celular; preferência guardada fora do save do mundo.
+const THIRD_PERSON_KEY = 'da-ilha-as-estrelas-terceira-pessoa-v16';
+const cameraBtn = document.getElementById('btn-camera');
+function applyThirdPerson(on: boolean): void {
+  player.setThirdPerson(on);
+  resources.setThirdPerson(on);
+  if (cameraBtn) {
+    cameraBtn.classList.toggle('active', on);
+    cameraBtn.setAttribute('aria-pressed', String(on));
+    cameraBtn.textContent = on ? '1ª pessoa' : '3ª pessoa';
+  }
+  try {
+    window.localStorage.setItem(THIRD_PERSON_KEY, on ? '1' : '0');
+  } catch { /* preferência vale na sessão */ }
+}
+try {
+  if (window.localStorage.getItem(THIRD_PERSON_KEY) === '1') {
+    applyThirdPerson(true);
+  }
+} catch { /* abre em primeira pessoa */ }
+cameraBtn?.addEventListener('click', () => {
+  sounds.ui('confirmar');
+  applyThirdPerson(!player.thirdPerson);
+});
 // Chegada de travessia (v14 embarcado, v15 também a nado):
 // olhando para a ilha de destino (vila/porto ao norte, origem ao
 // sul); a nado nasce na superfície, já no modo de nadar.
@@ -978,6 +1004,14 @@ window.addEventListener('keydown', (event) => {
     graphicsMenu.open();
     return;
   }
+  if (event.code === 'KeyP' && !event.repeat && gameStarted
+    && !resources.modalOpen) {
+    event.preventDefault();
+    event.stopPropagation();
+    sounds.ui('confirmar');
+    applyThirdPerson(!player.thirdPerson);
+    return;
+  }
   // Clima do criativo no desktop é tecla (v2): com o cursor
   // travado na mira, botão de HUD não é clicável. No celular
   // o botão fica na tela e faz o mesmo.
@@ -1213,6 +1247,12 @@ function animate(): void {
       setTerrainWetness(terrain, climate.wetness);
     }
   }
+  resources.playerMotion = {
+    swimming: player.swimming,
+    flying: player.isFlying,
+    airborne: !player.groundedNow && !player.boatMode
+      && !resources.isOnDeck && !player.swimming && !player.isFlying,
+  };
   if (!mainMenuOpen) resources.update(dt, camera, player.position);
   // Leme/convés (Camada 7 · v5): a visão é em relação à
   // embarcação — o jogador escolhe para onde olhar em relação
@@ -1395,6 +1435,8 @@ function animate(): void {
     swimFatigue: player.swimFatigue,
     survival: resources.survivalState(),
     dead: resources.isDead,
+    thirdPerson: resources.thirdPersonState(),
+    cameraRetreat: Number(player.cameraRetreat.toFixed(2)),
   },
   hostile: resources.hostileState(),
   resolutionScale: currentResolutionScale(),
@@ -1553,5 +1595,16 @@ function animate(): void {
   if (view) {
     player.placeForBench(view.x, view.y, view.z, view.yaw, view.pitch);
   }
+};
+(window as unknown as {
+  __ilhaTerceiraPessoa?: (on?: boolean) => unknown;
+}).__ilhaTerceiraPessoa = (on = true) => {
+  applyThirdPerson(on);
+  return {
+    ...resources.thirdPersonState(),
+    cameraRetreat: player.cameraRetreat,
+    camera: camera.position.toArray(),
+    player: player.position.toArray(),
+  };
 };
 animate();

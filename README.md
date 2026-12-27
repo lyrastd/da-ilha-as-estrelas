@@ -2628,3 +2628,55 @@ boi na escala nova e leme do importado com vela aberta).
 Inconclusivo até o olho do Thiago: leitura dos pés andando na
 vila, valor final no editor, escala dos bichos no aparelho e
 a vista do leme com o pano translúcido.
+
+## Camada 7 · v16 — terceira pessoa, editor de bichos, pé simples
+
+Desenho do Thiago: visão em terceira pessoa alternável (tecla
+**P** no desktop, botão **3ª pessoa** no celular; preferência
+guardada fora do save). O corpo do jogador é o **mesmo modelo
+importado dos moradores** (Quaternius CC0, paleta própria, rosto
+e pés), construído pelo mesmo `buildHumanBody` de `src/npcs.ts`
+(`src/player-body.ts`). O item que a mão segura em primeira
+pessoa continua na mão do corpo: mesmos modelos de
+`src/handview.ts` presos ao punho direito, espelhando ferramenta,
+concha, item empilhável, tocha acesa e carne no espeto; tronco
+segurado usa `Walk_Carry`. Andar/correr usam o `Walk` do modelo
+no ritmo do passo real (relativo ao convés); pular, nadar, voar
+no criativo, leme, convés e montado são poses do corpo inteiro
+sobre o `Idle`, sem clipe inventado (`src/third-person.ts` é a
+lógica pura, testada). A câmera recua sobre o ombro paralelo ao
+olhar — mira e alcance idênticos — amostrando o caminho contra
+colisores, plataforma e chão: encosta na parede, não atravessa;
+aproxima rápido ao bater e volta devagar. Em terceira pessoa a
+mão da câmera some; voltando, ela restaura exatamente. Sons são
+os existentes (passo/nado/golpe já nascem do estado real).
+
+**Editor de tamanho dos bichos** (`editor-bichos/`, HTML único
+em `publish/editor-bichos/` via `scripts/build-editor-bichos.mjs`,
+publicado como `editor-bichos/`): cada uma das 18 espécies/modelos
+no tamanho atual do jogo ao lado de um morador de **1,72 m**, com
+régua em metros, fator 0,30×–2,50× por espécie e exportação JSON
+(`bichos.tamanhos`, com altura/comprimento regulado e o atual).
+**Nenhum tamanho é aplicado no jogo antes de o Thiago regular e
+colar o JSON.**
+
+Defeitos do mesmo lote: **pé simples** — removidos dedos, unhas,
+peito e volta de tornozelo dos moradores (e do corpo do jogador);
+fica uma forma só, sola em y=0 (`src/npc-feet.ts`). **Coleira sem
+toco parado**: aro e plaquinha do cachorro/gato presos ao nó
+animado do modelo (pescoço/corpo), acompanhando a animação; o
+editor de bichos ganhou ajuste de coleira (altura, frente/trás,
+tamanho do aro, inclinação) exportado no mesmo JSON
+(`bichos.coleiras`), sem aplicar no jogo antes da regulagem dele.
+**Gato sem cara de onça**: o modelo é gato-maracajá; pelagem
+recolorida para cinza de gato de casa, manchas virando listra
+suave.
+
+Selo Camada 7 · v16. 260 verificações, build limpo. Bancada
+`preview-mao/v94-*` (editor: cachorro/gato/boi ao lado do
+morador; jogo: corpo em terceira pessoa com mão da câmera
+escondida e recuo limitado pelo naufrágio). Inconclusivo até o
+olho do Thiago: leitura do corpo andando/correndo/pulando/
+nadando/embarcado, item na mão do corpo em cada ferramenta,
+câmera em parede/convés/leme, tamanhos e coleira regulados por
+ele no editor.
