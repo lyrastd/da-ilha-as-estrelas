@@ -10,8 +10,24 @@ import {
   creativeFlightSpeed, creativeFlightVerticalVelocity, isDoubleTap,
 } from './creative';
 import {
-  cameraRetreatFraction, smoothCameraDistance,
+  THIRD_PERSON_ZOOM, advanceVehicleCamera, cameraRetreatFraction,
+  centerVehicleCameraAngles, initialVehicleCameraState,
+  noteVehicleCameraOrbit, smoothCameraDistance, zoomCameraDistance,
+  type VehicleCameraState,
 } from './third-person';
+
+/** Pose e propulsão da embarcação pilotada (resources entrega). */
+export interface VehicleCameraPose {
+  kind: string;
+  x: number; y: number; z: number; rot: number;
+  speed: number;
+  propelling: boolean;
+  throttle: number | null;
+  baseDistance: number;
+  minDistance: number;
+  maxDistance: number;
+  targetHeight: number;
+}
 
 /** Raio do corpo do jogador para colisão com troncos/pedras grandes. */
 const PLAYER_RADIUS = 0.35;
@@ -61,7 +77,55 @@ export class Player {
    */
   swimFatigue = 0;
   /** Embarcado (v12): o barco move o corpo; aqui só o olhar. */
-  boatMode = false;
+  private boatModeValue = false;
+  /**
+   * Câmera do veículo no leme (Camada 7 · v25): ao assumir o
+   * leme ela entra afastada/orbitando mesmo vindo da primeira
+   * pessoa; P/botão volta à primeira pessoa do leme sem mudar
+   * a preferência de fora da embarcação.
+   */
+  vehicleCameraEnabled = true;
+  private vehicleCameraPose: VehicleCameraPose | null = null;
+  private vehicleCameraState: VehicleCameraState =
+    initialVehicleCameraState();
+  private vehicleZoom: number | null = null;
+  private vehicleZoomShown = 0;
+
+  get boatMode(): boolean {
+    return this.boatModeValue;
+  }
+
+  set boatMode(on: boolean) {
+    if (this.boatModeValue === on) return;
+    this.boatModeValue = on;
+    if (on) {
+      // Cada vez que assume o leme, a câmera do veículo entra;
+      // voltar à primeira pessoa é gesto do jogador no leme.
+      this.vehicleCameraEnabled = true;
+      this.vehicleCameraState = initialVehicleCameraState();
+      this.vehicleZoom = null;
+      this.vehicleZoomShown = 0;
+    } else {
+      this.vehicleCameraPose = null;
+    }
+    this.applyCamera();
+  }
+
+  get vehicleCameraActive(): boolean {
+    return this.boatMode && this.vehicleCameraEnabled;
+  }
+
+  /** P/botão no leme: câmera do veículo ↔ primeira pessoa. */
+  toggleVehicleCamera(): boolean {
+    if (!this.boatMode) return false;
+    this.vehicleCameraEnabled = !this.vehicleCameraEnabled;
+    if (this.vehicleCameraEnabled) {
+      this.vehicleCameraState = initialVehicleCameraState();
+      this.pitch = clamp(this.pitch, -1.05, 0.4);
+    }
+    this.applyCamera();
+    return this.vehicleCameraEnabled;
+  }
   /**
    * Sobre o convés (Camada 7 · v7): anda livre em relação à
    * embarcação, mas o corpo pertence ao casco — corrente do
@@ -78,7 +142,12 @@ export class Player {
    */
   thirdPerson = false;
   private cameraDistance = 0;
+  /** Zoom da terceira pessoa no scroll (v25). */
+  private thirdPersonZoom: number = THIRD_PERSON_ZOOM.initial;
+  private thirdPersonZoomShown: number = THIRD_PERSON_ZOOM.initial;
   onThirdPersonChange: ((on: boolean) => void) | null = null;
+  /** Leme com controles na tela: mouse livre, sem pointer lock. */
+  pointerLockBlocked = false;
 
   setThirdPerson(on: boolean): void {
     if (this.thirdPerson === on) return;
@@ -95,6 +164,99 @@ export class Player {
   /** Bancada: distância atual da câmera atrás do olho. */
   get cameraRetreat(): number {
     return this.cameraDistance;
+  }
+
+  /**
+   * Scroll do mouse (v25): em terceira pessoa aproxima/afasta
+   * do personagem; na câmera do veículo, da embarcação. Na
+   * primeira pessoa devolve false e o scroll continua trocando
+   * o espaço da barra (resources).
+   */
+  handleCameraWheel(deltaY: number, deltaMode: number): boolean {
+    if (this.vehicleCameraActive) {
+      const pose = this.vehicleCameraPose;
+      const min = pose?.minDistance ?? 4;
+      const max = pose?.maxDistance ?? 24;
+      const current = this.vehicleZoom ?? pose?.baseDistance ?? 8;
+      this.vehicleZoom = zoomCameraDistance(
+        current, deltaY, deltaMode, min, max,
+      );
+      if (this.vehicleZoomShown <= 0) {
+        this.vehicleZoomShown = current;
+      }
+      this.applyCamera();
+      return true;
+    }
+    if (this.thirdPerson && !this.boatMode) {
+      this.thirdPersonZoom = zoomCameraDistance(
+        this.thirdPersonZoom, deltaY, deltaMode,
+        THIRD_PERSON_ZOOM.min, THIRD_PERSON_ZOOM.max,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Quadro da câmera do veículo (v25): resources entrega pose/
+   * propulsão reais depois de mover o casco; aqui a regra de
+   * centralizar (ao acelerar / após orbitar em movimento) e o
+   * zoom suavizado assentam antes do syncCamera do main.
+   */
+  updateVehicleCamera(
+    dt: number, pose: VehicleCameraPose | null,
+  ): void {
+    this.vehicleCameraPose = pose;
+    if (!this.vehicleCameraActive || !pose) return;
+    if (this.vehicleZoom === null) {
+      this.vehicleZoom = pose.baseDistance;
+      this.vehicleZoomShown = pose.baseDistance;
+    }
+    this.vehicleZoom = clamp(
+      this.vehicleZoom, pose.minDistance, pose.maxDistance,
+    );
+    this.vehicleCameraState = advanceVehicleCamera(
+      this.vehicleCameraState,
+      {
+        speed: pose.speed,
+        propelling: pose.propelling,
+        throttle: pose.throttle,
+      },
+      dt,
+    );
+    if (this.vehicleCameraState.centering) {
+      const centered = centerVehicleCameraAngles(
+        this.yaw, this.pitch, pose.rot, dt,
+      );
+      this.yaw = centered.yaw;
+      this.pitch = centered.pitch;
+      if (centered.done) {
+        this.vehicleCameraState = {
+          ...this.vehicleCameraState, centering: false,
+        };
+      }
+    }
+    const t = 1 - Math.exp(-Math.max(0, dt) * 10);
+    this.vehicleZoomShown += (this.vehicleZoom - this.vehicleZoomShown) * t;
+    this.applyCamera();
+  }
+
+  /** Estado da câmera para bancada/teste (v25). */
+  cameraState(): Record<string, unknown> {
+    return {
+      mode: this.vehicleCameraActive ? 'veiculo'
+        : this.boatMode ? 'primeira-leme'
+          : this.thirdPerson ? 'terceira' : 'primeira',
+      thirdPersonPreference: this.thirdPerson,
+      vehicleCameraEnabled: this.vehicleCameraEnabled,
+      thirdPersonZoom: Number(this.thirdPersonZoom.toFixed(2)),
+      vehicleZoom: this.vehicleZoom === null
+        ? null : Number(this.vehicleZoom.toFixed(2)),
+      orbitIdle: Number(this.vehicleCameraState.orbitIdle.toFixed(2)),
+      centering: this.vehicleCameraState.centering,
+      yaw: Number(this.yaw.toFixed(3)),
+      pitch: Number(this.pitch.toFixed(3)),
+    };
   }
 
   get groundedNow(): boolean {
@@ -359,13 +521,28 @@ export class Player {
 
   private look(dx: number, dy: number): void {
     this.yaw -= dx * 0.0023;
-    this.pitch = clamp(this.pitch - dy * 0.0023, -1.45, 1.45);
+    if (this.vehicleCameraActive) {
+      // Orbitar em torno do veículo: nem por baixo d'água nem
+      // de cabeça para baixo; gesto real cancela a centralização
+      // e reinicia a espera (v25).
+      this.pitch = clamp(this.pitch - dy * 0.0023, -1.05, 0.4);
+      if (Math.hypot(dx, dy) > 0.75) {
+        this.vehicleCameraState = noteVehicleCameraOrbit(
+          this.vehicleCameraState,
+        );
+      }
+    } else {
+      this.pitch = clamp(this.pitch - dy * 0.0023, -1.45, 1.45);
+    }
   }
 
   private bindMouse(): void {
     this.canvas.addEventListener('click', () => {
       this.markInteracted();
-      this.lockPointer();
+      // Arrastar para orbitar o veículo (v25) não trava o
+      // cursor no leme do motor/navio: alavanca/timão são
+      // com o mouse livre.
+      if (!this.pointerLockBlocked) this.lockPointer();
     });
 
     document.addEventListener('mousemove', (e) => {
@@ -685,6 +862,9 @@ export class Player {
 
   private updateStep(dt: number): void {
     this.tremorTime += dt;
+    // Zoom da terceira pessoa assenta suave no scroll (v25).
+    this.thirdPersonZoomShown += (this.thirdPersonZoom
+      - this.thirdPersonZoomShown) * (1 - Math.exp(-dt * 10));
     if (this.boatMode) {
       this.flying = false;
       this.flightVelocityY = 0;
@@ -934,10 +1114,39 @@ export class Player {
 
   private applyCamera(): void {
     this.camera.position.copy(this.position);
-    if (this.thirdPerson) {
+    if (this.vehicleCameraActive && this.vehicleCameraPose) {
+      // Câmera do veículo (v25): orbita o centro da embarcação
+      // à distância do zoom, olhando para ela; o corpo no leme
+      // continua encarando a proa (resources), não a órbita.
+      const pose = this.vehicleCameraPose;
+      const dist = this.vehicleZoomShown > 0
+        ? this.vehicleZoomShown : pose.baseDistance;
+      const sin = Math.sin(this.yaw);
+      const cos = Math.cos(this.yaw);
+      const cp = Math.cos(this.pitch);
+      const targetY = pose.y + pose.targetHeight;
+      this.camera.position.set(
+        pose.x + sin * cp * dist,
+        targetY - Math.sin(this.pitch) * dist,
+        pose.z + cos * cp * dist,
+      );
+      // Nem debaixo d'água nem dentro da terra/píer: o piso da
+      // órbita é a superfície; o próprio casco não bloqueia,
+      // senão mastro/cabine prenderiam a câmera no centro.
+      const floor = Math.max(
+        0.35,
+        this.groundAt(this.camera.position.x, this.camera.position.z)
+          + 0.25,
+      );
+      if (this.camera.position.y < floor) {
+        this.camera.position.y = floor;
+      }
+      this.cameraDistance = dist;
+    } else if (this.thirdPerson && !this.boatMode) {
       // Recuo sobre o ombro direito, paralelo ao olhar: corpo
       // fora do centro, mira idêntica à primeira pessoa.
-      const dist = 4.3;
+      // Distância é o zoom do scroll (v25).
+      const dist = this.thirdPersonZoomShown;
       const sin = Math.sin(this.yaw);
       const cos = Math.cos(this.yaw);
       const cp = Math.cos(this.pitch);
@@ -945,10 +1154,11 @@ export class Player {
         x: -sin * cp, y: Math.sin(this.pitch), z: -cos * cp,
       };
       const right = { x: cos, z: -sin };
+      const shoulder = Math.min(0.55, dist * 0.13);
       const desired = {
-        x: this.position.x - forward.x * dist + right.x * 0.55,
+        x: this.position.x - forward.x * dist + right.x * shoulder,
         y: this.position.y - forward.y * dist + 0.35,
-        z: this.position.z - forward.z * dist + right.z * 0.55,
+        z: this.position.z - forward.z * dist + right.z * shoulder,
       };
       const fraction = cameraRetreatFraction(
         this.position, desired,

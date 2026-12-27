@@ -425,11 +425,11 @@ function rebaseCrossing(destination: IslandId): boolean {
     ...vegetation.colliders, ...resources.colliders,
   ]);
   player.boatMode = resources.isAboardBoat;
-  resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
+  resources.onBoatMode = handleBoatMode;
   resources.boatInput = () => player.inputState();
   resources.onCrossingRequest = rebaseCrossing;
   bindResourcesUiCallbacks();
-  resources.setThirdPerson(player.thirdPerson);
+  syncCameraMode();
   resources.activate();
   resources.saveNow();
   disposeBundle(old);
@@ -458,7 +458,7 @@ const player = new Player(
   (x, z) => resources.groundHeightAt(x, z),
 );
 
-resources.onBoatMode = (aboard) => { player.boatMode = aboard; };
+resources.onBoatMode = handleBoatMode;
 resources.boatInput = () => player.inputState();
 bindResourcesUiCallbacks();
 // Terceira pessoa (Camada 7 · v16): P no desktop, botão no
@@ -467,15 +467,48 @@ const THIRD_PERSON_KEY = 'da-ilha-as-estrelas-terceira-pessoa-v16';
 const cameraBtn = document.getElementById('btn-camera');
 function applyThirdPerson(on: boolean): void {
   player.setThirdPerson(on);
-  resources.setThirdPerson(on);
-  if (cameraBtn) {
-    cameraBtn.classList.toggle('active', on);
-    cameraBtn.setAttribute('aria-pressed', String(on));
-    cameraBtn.textContent = on ? '1ª pessoa' : '3ª pessoa';
-  }
+  syncCameraMode();
   try {
     window.localStorage.setItem(THIRD_PERSON_KEY, on ? '1' : '0');
   } catch { /* preferência vale na sessão */ }
+}
+/**
+ * Câmera vigente (v25): fora do leme vale a preferência
+ * primeira/terceira; no leme entra a câmera do veículo, e
+ * P/botão volta à primeira pessoa do leme sem apagar a
+ * preferência — largar o leme restaura o que estava fora.
+ */
+function syncCameraMode(): void {
+  const vehicle = player.vehicleCameraActive;
+  player.pointerLockBlocked = resources.isMotorHelm;
+  resources.vehicleCameraActive = vehicle;
+  resources.setThirdPerson(
+    vehicle || (!player.boatMode && player.thirdPerson),
+  );
+  if (cameraBtn) {
+    const active = player.boatMode ? vehicle : player.thirdPerson;
+    cameraBtn.classList.toggle('active', active);
+    cameraBtn.setAttribute('aria-pressed', String(active));
+    cameraBtn.textContent = player.boatMode
+      ? (vehicle ? '1ª pessoa' : 'Câmera do veículo')
+      : (player.thirdPerson ? '1ª pessoa' : '3ª pessoa');
+  }
+  resources.noteCameraModeChanged();
+  if (player.boatMode) {
+    player.updateVehicleCamera(0, resources.vehicleCameraState());
+  }
+}
+function handleBoatMode(aboard: boolean): void {
+  player.boatMode = aboard;
+  syncCameraMode();
+}
+function toggleCameraView(): void {
+  if (player.boatMode) {
+    player.toggleVehicleCamera();
+    syncCameraMode();
+  } else {
+    applyThirdPerson(!player.thirdPerson);
+  }
 }
 try {
   if (window.localStorage.getItem(THIRD_PERSON_KEY) === '1') {
@@ -484,7 +517,7 @@ try {
 } catch { /* abre em primeira pessoa */ }
 cameraBtn?.addEventListener('click', () => {
   sounds.ui('confirmar');
-  applyThirdPerson(!player.thirdPerson);
+  toggleCameraView();
 });
 // Chegada de travessia (v14 embarcado, v15 também a nado):
 // olhando para a ilha de destino (vila/porto ao norte, origem ao
@@ -516,6 +549,8 @@ if (resources.arrival && resources.isAboardBoat) {
   player.boatMode = saved.mode === 'leme';
   player.placeForBench(saved.x, saved.y, saved.z, saved.yaw, saved.pitch);
 }
+
+syncCameraMode();
 
 // Névoa acima e abaixo d'água; a submersão mistura as duas. A de
 // cima lê o menu (v18); a de baixo continua fixa, é água.
@@ -699,6 +734,8 @@ function schedulePointerRelock(): void {
   player.schedulePointerRelock(canPointerRelock);
 }
 function bindResourcesUiCallbacks(): void {
+  resources.cameraWheel = (deltaY, deltaMode) =>
+    player.handleCameraWheel(deltaY, deltaMode);
   resources.onModalClosed = () => { player.clearInput(); schedulePointerRelock(); };
   resources.onEscapeMenu = () => openMainMenu();
   resources.onMotorControls = (active) => {
@@ -1009,7 +1046,7 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault();
     event.stopPropagation();
     sounds.ui('confirmar');
-    applyThirdPerson(!player.thirdPerson);
+    toggleCameraView();
     return;
   }
   // Clima do criativo no desktop é tecla (v2): com o cursor
@@ -1266,6 +1303,11 @@ function animate(): void {
     }
     viewBoatRef = boat;
     viewBoatRot = boat?.rot ?? 0;
+    // Câmera do veículo (v25): pose/propulsão reais do quadro,
+    // centralização e zoom antes de reassentar a câmera.
+    player.updateVehicleCamera(
+      modalNow ? 0 : dt, resources.vehicleCameraState(),
+    );
   }
   // Bicho carregando no dorso move o jogador dentro do
   // resources: câmera reassenta no mesmo quadro (v11).
@@ -1436,6 +1478,7 @@ function animate(): void {
     survival: resources.survivalState(),
     dead: resources.isDead,
     thirdPerson: resources.thirdPersonState(),
+    camera: player.cameraState(),
     cameraRetreat: Number(player.cameraRetreat.toFixed(2)),
   },
   hostile: resources.hostileState(),
@@ -1475,6 +1518,7 @@ function animate(): void {
   const info = resources.benchVoyage() as { x: number; z: number; rot: number };
   startIncoming(otherIsland(ACTIVE_ISLAND));
   player.boatMode = true;
+  syncCameraMode();
   player.placeForBench(
     info.x - Math.sin(info.rot) * 0.55, 1.26,
     info.z - Math.cos(info.rot) * 0.55, info.rot - Math.PI, -0.04,
@@ -1489,6 +1533,7 @@ function animate(): void {
     x: number; z: number; rot: number;
   };
   player.boatMode = false;
+  syncCameraMode();
   player.placeForBench(
     info.x, CONFIG.player.swimEyeHeight, info.z, info.rot - Math.PI, -0.04,
   );
@@ -1602,6 +1647,7 @@ function animate(): void {
   applyThirdPerson(on);
   return {
     ...resources.thirdPersonState(),
+    cameraState: player.cameraState(),
     cameraRetreat: player.cameraRetreat,
     camera: camera.position.toArray(),
     player: player.position.toArray(),

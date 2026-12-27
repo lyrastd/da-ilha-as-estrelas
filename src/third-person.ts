@@ -113,3 +113,128 @@ export function bodyAngleDelta(from: number, to: number): number {
   while (d < -Math.PI) d += Math.PI * 2;
   return d;
 }
+
+/** Zoom da terceira pessoa (Camada 7 · v25, desenho do Thiago). */
+export const THIRD_PERSON_ZOOM = {
+  min: 1.8,
+  max: 9,
+  initial: 4.3,
+} as const;
+
+/**
+ * Scroll vira distância multiplicativa: para cima aproxima,
+ * para baixo afasta; trackpad (delta pequeno) anda pouco e
+ * roda dentada (deltaMode linha/página) não salta de uma vez.
+ */
+export function zoomCameraDistance(
+  current: number,
+  deltaY: number,
+  deltaMode: number,
+  min: number,
+  max: number,
+): number {
+  if (!Number.isFinite(current) || !Number.isFinite(deltaY)
+    || deltaY === 0) {
+    return Math.max(min, Math.min(max, current));
+  }
+  const unit = deltaMode === 1 ? 16 : deltaMode === 2 ? 400 : 1;
+  const pixels = Math.max(-240, Math.min(240, deltaY * unit));
+  const next = current * Math.exp(pixels * 0.0016);
+  return Math.max(min, Math.min(max, next));
+}
+
+/** Espera depois de orbitar em movimento antes de centralizar. */
+export const VEHICLE_CAMERA_CENTER_DELAY = 2.5;
+/** Inclinação da câmera centrada atrás da embarcação. */
+export const VEHICLE_CAMERA_CENTER_PITCH = -0.18;
+
+export interface VehicleCameraInput {
+  speed: number;
+  /** Remo/motor/vela empurrando de verdade neste quadro. */
+  propelling: boolean;
+  /** Nível da alavanca quando há motor; null nos demais. */
+  throttle: number | null;
+}
+
+export interface VehicleCameraState {
+  /** Tempo desde o último gesto de orbitar. */
+  orbitIdle: number;
+  /** Centralizando atrás da embarcação agora. */
+  centering: boolean;
+  wasPropelling: boolean;
+  lastThrottle: number | null;
+}
+
+export function initialVehicleCameraState(): VehicleCameraState {
+  return {
+    orbitIdle: VEHICLE_CAMERA_CENTER_DELAY,
+    centering: false,
+    wasPropelling: false,
+    lastThrottle: null,
+  };
+}
+
+/** Gesto do mouse/touch: o jogador assumiu a órbita. */
+export function noteVehicleCameraOrbit(
+  state: VehicleCameraState,
+): VehicleCameraState {
+  return { ...state, orbitIdle: 0, centering: false };
+}
+
+/**
+ * Regra do Thiago (v25): começar a acelerar centraliza; se o
+ * jogador orbitar com a embarcação em movimento, a câmera só
+ * volta a centralizar depois que ele para de orbitar e passa
+ * o intervalo. Parado, orbitar é livre — nada puxa a câmera
+ * até a próxima aceleração. Subir a alavanca também é começar
+ * a acelerar, mesmo com o motor já empurrando.
+ */
+export function advanceVehicleCamera(
+  state: VehicleCameraState,
+  input: VehicleCameraInput,
+  dt: number,
+): VehicleCameraState {
+  const orbitIdle = state.orbitIdle + Math.max(0, dt);
+  const throttle = input.throttle;
+  const throttleRose = throttle !== null
+    && state.lastThrottle !== null
+    && ((throttle > 0 && throttle > state.lastThrottle)
+      || (throttle < 0 && state.lastThrottle >= 0));
+  const accelerationStarted = input.propelling
+    && (!state.wasPropelling || throttleRose);
+  const moving = Math.abs(input.speed) > 0.35;
+  const centering = accelerationStarted
+    || state.centering
+    || (moving && orbitIdle >= VEHICLE_CAMERA_CENTER_DELAY);
+  return {
+    orbitIdle,
+    centering,
+    wasPropelling: input.propelling,
+    lastThrottle: throttle,
+  };
+}
+
+/**
+ * Um passo da centralização: yaw mira a proa (câmera atrás da
+ * popa) e pitch assenta na inclinação de veículo, suaves e
+ * sem salto ao cruzar ±π. `done` quando já está centrada.
+ */
+export function centerVehicleCameraAngles(
+  yaw: number,
+  pitch: number,
+  heading: number,
+  dt: number,
+): { yaw: number; pitch: number; done: boolean } {
+  const targetYaw = heading - Math.PI;
+  const dyaw = bodyAngleDelta(yaw, targetYaw);
+  const dpitch = VEHICLE_CAMERA_CENTER_PITCH - pitch;
+  if (Math.abs(dyaw) < 0.002 && Math.abs(dpitch) < 0.002) {
+    return { yaw: targetYaw, pitch: VEHICLE_CAMERA_CENTER_PITCH, done: true };
+  }
+  const t = 1 - Math.exp(-Math.max(0, dt) * 2.4);
+  return {
+    yaw: yaw + dyaw * t,
+    pitch: pitch + dpitch * t,
+    done: false,
+  };
+}

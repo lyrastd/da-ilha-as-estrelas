@@ -2870,3 +2870,25 @@ ferimento — sem senta/deita. Sons novos nascem com o gesto:
 carinho/choramingo e plaquinha, ronrono, resposta do papagaio/
 macaco, fungada/cheirada do gado e roçada do recuo. Selo
 Camada 7 · v24.
+
+## Camada 7 · v25 — zoom e câmera do veículo
+
+Desenho do Thiago: em terceira pessoa, o scroll do mouse
+aproxima e afasta o zoom no personagem (1,8–9 m, suave, com a
+colisão de parede/chão de sempre); na primeira pessoa o scroll
+continua trocando o espaço da barra. Ao assumir o leme de
+qualquer embarcação — mesmo vindo da primeira pessoa — entra a
+câmera do veículo: afastada conforme o porte (barco 8 m,
+jangada 9 m, motor 11 m, navio 19 m), orbitando a embarcação
+com o mouse/arrastar e com zoom no scroll; o corpo aparece no
+leme encarando a proa, sem girar com a órbita, e a vela do
+navio aparece inteira (o pano translúcido fica só para a
+primeira pessoa do leme). Começar a acelerar — remar, subir a
+alavanca, motor/vela empurrando — centraliza a câmera atrás da
+popa olhando a proa; orbitando com a embarcação em movimento,
+ela só volta a centralizar depois que o jogador para de
+orbitar e passam 2,5 s; parado, orbitar é livre. P no desktop
+e o botão no celular voltam à primeira pessoa do jogador no
+leme (e de novo à câmera do veículo), sem apagar a preferência
+de fora: largar o leme restaura primeira/terceira pessoa como
+estava. Selo Camada 7 · v25.
