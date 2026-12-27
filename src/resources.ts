@@ -97,14 +97,19 @@ import {
   addFuel, advanceCampfire, campfirePlacement, campfireRadius, collectAsh,
   collectableAsh, dismantleReturns, fireIntensity, formatBurnTime, fuelSpec,
   igniteCampfire, igniteSeconds, initialCampfire, isFuel, makeFuelLoad,
-  normalizeCampfire, portableFuelSeconds, smotherCampfire, totalFuelSeconds,
+  normalizeCampfire, portableFireSubmerged, portableFuelSeconds,
+  smotherCampfire, totalFuelSeconds,
   type Campfire, type CampfireKind,
 } from './campfire';
 import { creativeStockValue } from './creative';
 import {
-  BOAT_DECK_SPECS, MOTOR_CABIN, boatCoastSpeed, boatDeckContains,
-  boatDeckHeightAt, boatHelmEye, boatLocalToWorld, boatWorldToLocal,
-  type BoatKind,
+  BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
+  advanceMotorSpeed, boatCoastSpeed, boatDeckContains,
+  boatDeckHeightAt, boatHelmEye, boatLocalToWorld, boatOverlapDepth,
+  boatWorldToLocal, motorFuelRate, motorTargetSpeed, motorTurnRate,
+  normalizeMotorRudder, normalizeMotorThrottle,
+  resolveBoatCollision, resolveBoatPlayerCollision,
+  type BoatCollisionBody, type BoatKind, type MotorThrottleLevel,
 } from './boats';
 import {
   WATCHTOWER, watchtowerGuardColliders, watchtowerLadderSteps,
@@ -293,6 +298,10 @@ export interface PlacedStructure {
     cargoLogId: string | null;
     /** Segundos de lenha na caldeira (só barco a motor). */
     fuel?: number;
+    /** Alavanca deixável do motor (v8): -1 ré … 4 máxima. */
+    throttle?: MotorThrottleLevel;
+    /** Timão/leme do motor (v8): -1 bombordo … 1 estibordo. */
+    rudder?: number;
   };
   /** Mesa de trabalho guardando itens/modo/alvo (v13). */
   workbench?: WorkbenchState;
@@ -857,6 +866,11 @@ export class ResourceSystem {
   private rowSoundT = 0;
   private hullSoundT = 0;
   onBoatMode: ((aboard: boolean) => void) | null = null;
+  /** Leme do motor ativo: main libera o mouse p/ controles (v8). */
+  onMotorControls: ((active: boolean) => void) | null = null;
+  private motorBraking = false;
+  private boatCollisionSoundT = 0;
+  private motorUiKey = '';
   /** Modal fechou de vez: main trava o cursor de volta na mira. */
   onModalClosed: (() => void) | null = null;
   /** Esc sem modal aberto: main abre o menu. */
@@ -945,6 +959,7 @@ export class ResourceSystem {
   private aimedPress: PlacedStructure | null = null;
   private motorSoundT = 0;
   private motorWasRunning = false;
+  private motorNoFuelWarned = false;
   private backpackTab: 'recursos' | 'ferramentas' | 'construir' | 'diario' = 'recursos';
   private fusionMsg = '';
   private placed: PlacedStructure[] = [];
@@ -1323,11 +1338,13 @@ export class ResourceSystem {
     this.updateObjective();
     this.refreshHand();
     this.refreshPrompt();
+    this.refreshMotorControls(true);
   }
 
   /** Sai de cena (v16): solta mão, listeners e livro. */
   deactivate(): void {
     this.active = false;
+    this.motorBraking = false;
     this.handGroup.removeFromParent();
     this.bookView.close(true);
     this.abort.abort();
@@ -1692,6 +1709,14 @@ export class ResourceSystem {
       speed: pl?.boat?.speed ?? 0,
       grounded: pl?.boat?.grounded ?? false,
       fuel: pl?.boat?.fuel ?? null,
+      throttle: pl?.kind === 'barco_motor'
+        ? normalizeMotorThrottle(pl.boat?.throttle) : null,
+      throttleLabel: pl?.kind === 'barco_motor'
+        ? MOTOR_THROTTLE_LABELS[normalizeMotorThrottle(pl.boat?.throttle)]
+        : null,
+      rudder: pl?.kind === 'barco_motor'
+        ? normalizeMotorRudder(pl.boat?.rudder) : null,
+      braking: this.motorBraking,
       x: pl?.x ?? null,
       z: pl?.z ?? null,
       rot: pl?.rot ?? null,
@@ -1700,6 +1725,20 @@ export class ResourceSystem {
       deckY: pl && isBoatKind(pl.kind)
         ? pl.y + BOAT_DECK_SPECS[pl.kind].deckY : null,
     };
+  }
+
+  /** No leme do barco a motor (controles na tela, v8). */
+  get isMotorHelm(): boolean {
+    return this.boatAboard?.kind === 'barco_motor';
+  }
+
+  /** Hora total escolhida no painel criativo (v8), salva no modo. */
+  setCreativeGameHours(totalHours: number): void {
+    if (!CREATIVE_MODE || !Number.isFinite(totalHours)) return;
+    this.gameHours = Math.max(0, totalHours);
+    this.wildlife.gameHours = this.gameHours;
+    this.lastClockText = '';
+    this.save();
   }
 
   /** Grava agora (sair para o menu inicial não perde progresso). */
@@ -3725,6 +3764,10 @@ export class ResourceSystem {
                     && Number.isFinite(pl.boat.fuel)
                     ? Math.max(0, pl.boat.fuel) : MOTOR_INITIAL_FUEL)
                   : undefined,
+                throttle: pl.kind === 'barco_motor'
+                  ? normalizeMotorThrottle(pl.boat?.throttle) : undefined,
+                rudder: pl.kind === 'barco_motor'
+                  ? normalizeMotorRudder(pl.boat?.rudder) : undefined,
               };
               placed.y = Math.max(placed.y, -0.12);
             }
@@ -3920,6 +3963,12 @@ export class ResourceSystem {
               grounded: false,
               cargoLogId: voyage.cargoLog?.id ?? null,
               fuel: voyage.boat.boat?.fuel,
+              throttle: voyage.boat.kind === 'barco_motor'
+                ? normalizeMotorThrottle(voyage.boat.boat?.throttle)
+                : undefined,
+              rudder: voyage.boat.kind === 'barco_motor'
+                ? normalizeMotorRudder(voyage.boat.boat?.rudder)
+                : undefined,
             },
           };
           this.placed.push(boat);
@@ -5893,6 +5942,7 @@ export class ResourceSystem {
     // Listeners morrem com a instância (v16): ilha antiga
     // descartada não responde input nem duplica toggles.
     const signal = this.abort.signal;
+    this.bindMotorControls(signal);
     window.addEventListener('keydown', (e) => {
       if (!this.active) return;
       if (this.bookView.isOpen) {
@@ -5957,6 +6007,8 @@ export class ResourceSystem {
         if (document.pointerLockElement) this.confirmCampfirePlacement();
         return;
       }
+      if (e.target instanceof Element
+        && e.target.closest('#motor-controls')) return;
       if (!document.pointerLockElement
         && !(e.target instanceof HTMLCanvasElement)) return;
       // Espeto assando: clique LONGO mantém sobre o fogo;
@@ -5970,6 +6022,8 @@ export class ResourceSystem {
       if (!this.active || this.bookView.isOpen || this.modalOpen) return;
       if (document.body.classList.contains('menu-open')) return;
       if (document.body.classList.contains('touch')) return;
+      if (e.target instanceof Element
+        && e.target.closest('#motor-controls')) return;
       const result = wheelSteps(
         this.wheelAccumulated, e.deltaY, e.deltaMode,
       );
@@ -6824,7 +6878,7 @@ export class ResourceSystem {
     else if (this.boatAboard) {
       action = 'nenhum';
       label = this.boatAboard.kind === 'barco_motor'
-        ? `Motor a lenha (${formatBurnTime(this.boatAboard.boat?.fuel ?? 0)}) — W acelera, A/D vira, S freia, E larga o leme`
+        ? `Motor a lenha (${formatBurnTime(this.boatAboard.boat?.fuel ?? 0)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme`
         : this.boatAboard.kind === 'jangada'
           ? 'Jangada a vela — W avança, A/D vira, S freia, E larga o leme'
           : this.boatAboard.boat?.grounded
@@ -8531,6 +8585,15 @@ export class ResourceSystem {
       ? tool : null;
   }
 
+  /** Dentro d'água de verdade (v8): convés/ar sobre o mar não conta. */
+  private portableFireInWater(pos: THREE.Vector3): boolean {
+    return portableFireSubmerged({
+      groundY: this.groundHeightAt(pos.x, pos.z),
+      feetY: pos.y - CONFIG.player.eyeHeight,
+      onBoat: !!(this.boatAboard || this.deckBoat),
+    });
+  }
+
   /** Clique com tocha/lampião: acende (fogueira/fricção) ou apaga. */
   private togglePortableFire(tool: CraftedItem): void {
     const kind = tool.kind as 'tocha' | 'lampiao';
@@ -8553,9 +8616,8 @@ export class ResourceSystem {
       );
       return;
     }
-    const ground = this.groundHeightAt(this.lastPlayerPos.x, this.lastPlayerPos.z);
-    if (ground < -0.45) {
-      this.showTextPopup('Na água não acende', kind);
+    if (this.portableFireInWater(this.lastPlayerPos)) {
+      this.showTextPopup('Dentro da água não acende', kind);
       return;
     }
     // Encostar numa fogueira acesa (ou lampião aceso) pega na hora.
@@ -8602,7 +8664,10 @@ export class ResourceSystem {
       if (gesture.t >= gesture.duration) {
         this.igniteGesture = null;
         const tool = this.crafted.find((c) => c.id === gesture.toolId);
-        if (tool && (tool.fuel ?? 0) > 0) {
+        if (tool && (tool.fuel ?? 0) > 0
+          && !this.portableFireInWater(playerPos)
+          && !(tool.kind === 'tocha'
+            && this.rainHere(playerPos.x, playerPos.z) > 0.68)) {
           tool.lit = true;
           sounds.portableFire(
             tool.kind as 'tocha' | 'lampiao', 'acender', playerPos,
@@ -8659,15 +8724,15 @@ export class ResourceSystem {
     // à chuva e só apaga mergulhando.
     const tool = this.portableTool();
     if (tool?.lit) {
-      const ground = this.groundHeightAt(playerPos.x, playerPos.z);
+      const submerged = this.portableFireInWater(playerPos);
       const rain = this.rainHere(playerPos.x, playerPos.z);
-      if (ground < -0.45 || (tool.kind === 'tocha' && rain > 0.68)) {
+      if (submerged || (tool.kind === 'tocha' && rain > 0.68)) {
         tool.lit = false;
         sounds.portableFire(
           tool.kind as 'tocha' | 'lampiao', 'apagar', playerPos,
         );
         this.showTextPopup(
-          ground < -0.45
+          submerged
             ? (tool.kind === 'tocha' ? 'A água apagou a tocha' : 'A água apagou o lampião')
             : 'A chuva apagou a tocha',
           tool.kind,
@@ -9074,16 +9139,35 @@ export class ResourceSystem {
     if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
     dir.normalize();
     let spot: { x: number; z: number } | null = null;
-    for (const dist of [4.2, 5.5, 3.2, 7]) {
-      const x = this.lastPlayerPos.x + dir.x * dist;
-      const z = this.lastPlayerPos.z + dir.z * dist;
-      if (this.groundHeightAt(x, z) < -0.4) {
-        spot = { x, z };
-        break;
+    let waterSpot = false;
+    for (const dist of [4.2, 5.5, 3.2, 7, 9]) {
+      for (const side of [0, -2.8, 2.8, -5.2, 5.2]) {
+        const x = this.lastPlayerPos.x + dir.x * dist - dir.z * side;
+        const z = this.lastPlayerPos.z + dir.z * dist + dir.x * side;
+        if (this.groundHeightAt(x, z) >= -0.4) continue;
+        waterSpot = true;
+        const candidate: BoatCollisionBody = {
+          kind, x, z, rot: Math.atan2(dir.x, dir.z), speed: 0,
+        };
+        const overlaps = this.placed.some((pl) =>
+          isBoatKind(pl.kind) && !!pl.boat && boatOverlapDepth(candidate, {
+            kind: pl.kind, x: pl.x, z: pl.z, rot: pl.rot,
+            speed: pl.boat.speed, grounded: pl.boat.grounded,
+          }) > 0);
+        if (!overlaps) {
+          spot = { x, z };
+          break;
+        }
       }
+      if (spot) break;
     }
     if (!spot) {
-      this.showTextPopup('Mire em água funda para colocar na água', kind);
+      this.showTextPopup(
+        waterSpot
+          ? 'Outra embarcação está ocupando esse espaço'
+          : 'Mire em água funda para colocar na água',
+        kind,
+      );
       return;
     }
     this.inventory[kind]--;
@@ -9093,6 +9177,8 @@ export class ResourceSystem {
       boat: {
         speed: 0, grounded: false, cargoLogId: null,
         fuel: kind === 'barco_motor' ? MOTOR_INITIAL_FUEL : undefined,
+        throttle: kind === 'barco_motor' ? 0 : undefined,
+        rudder: kind === 'barco_motor' ? 0 : undefined,
       },
     });
     sounds.boat('casco', spot, 1);
@@ -9102,6 +9188,318 @@ export class ResourceSystem {
     this.refreshCounts();
     this.refreshPanel();
     this.save();
+  }
+
+
+  // --- Controles do barco a motor na tela (Camada 6 · v8) -------
+  private hideMotorControls(): void {
+    const el = document.getElementById('motor-controls');
+    if (el) el.hidden = true;
+    if (this.motorUiKey !== 'oculto') {
+      this.motorUiKey = 'oculto';
+      this.onMotorControls?.(false);
+    }
+  }
+
+  private refreshMotorControls(force = false): void {
+    const el = document.getElementById('motor-controls');
+    const pl = this.boatAboard;
+    if (!el || !this.active || pl?.kind !== 'barco_motor' || !pl.boat
+      || this.modalOpen) {
+      if (el && this.active) this.hideMotorControls();
+      return;
+    }
+    el.hidden = false;
+    const throttle = normalizeMotorThrottle(pl.boat.throttle);
+    const rudder = normalizeMotorRudder(pl.boat.rudder);
+    const key = [
+      throttle, rudder.toFixed(2), this.motorBraking ? 1 : 0,
+      Math.round(pl.boat.speed * 2),
+      Math.round((pl.boat.fuel ?? 0) / 5),
+    ].join('|');
+    if (!force && key === this.motorUiKey) return;
+    const wasHidden = this.motorUiKey === 'oculto' || this.motorUiKey === '';
+    this.motorUiKey = key;
+    el.querySelectorAll<HTMLElement>('.motor-level').forEach((button) => {
+      const active = Number(button.dataset.level) === throttle;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    const readout = document.getElementById('motor-readout');
+    if (readout) {
+      const speed = Math.abs(pl.boat.speed).toFixed(1).replace('.', ',');
+      const target = motorTargetSpeed(throttle);
+      readout.innerHTML = '';
+      const main = document.createElement('span');
+      main.textContent = this.motorBraking
+        ? `FREIO · ${speed} m/s`
+        : `Alavanca ${MOTOR_THROTTLE_LABELS[throttle]} · ${speed} m/s`;
+      const small = document.createElement('small');
+      small.textContent = CREATIVE_MODE
+        ? `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · criativo sem consumo`
+        : `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · lenha ${formatBurnTime(pl.boat.fuel ?? 0)}`;
+      readout.append(main, small);
+    }
+    const rotor = document.getElementById('motor-wheel-rotor');
+    if (rotor) rotor.style.transform = `rotate(${rudder * 135}deg)`;
+    const wheel = document.getElementById('motor-wheel');
+    wheel?.setAttribute('aria-valuenow', String(Math.round(rudder * 100)));
+    const rudderReadout = document.getElementById('motor-rudder-readout');
+    if (rudderReadout) {
+      rudderReadout.textContent = Math.abs(rudder) < 0.04
+        ? 'Leme no centro'
+        : rudder > 0
+          ? `Leme a estibordo ${Math.round(rudder * 100)}%`
+          : `Leme a bombordo ${Math.round(-rudder * 100)}%`;
+    }
+    document.getElementById('motor-brake')
+      ?.classList.toggle('active', this.motorBraking);
+    if (wasHidden) this.onMotorControls?.(true);
+  }
+
+  private setMotorThrottle(level: MotorThrottleLevel): void {
+    const pl = this.boatAboard;
+    if (!this.active || pl?.kind !== 'barco_motor' || !pl.boat) return;
+    if (normalizeMotorThrottle(pl.boat.throttle) === level) return;
+    pl.boat.throttle = level;
+    sounds.motorControl('alavanca', pl, (level + 1) / 5);
+    this.refreshMotorControls(true);
+    this.refreshPrompt();
+    this.save();
+  }
+
+  private lastRudderSound = 0;
+  private setMotorRudder(value: number): void {
+    const pl = this.boatAboard;
+    if (!this.active || pl?.kind !== 'barco_motor' || !pl.boat) return;
+    const rudder = normalizeMotorRudder(value);
+    if (Math.abs(rudder - normalizeMotorRudder(pl.boat.rudder)) < 0.005) {
+      return;
+    }
+    pl.boat.rudder = rudder;
+    if (Math.abs(rudder - this.lastRudderSound) > 0.22) {
+      this.lastRudderSound = rudder;
+      sounds.motorControl('timao', pl, Math.abs(rudder));
+    }
+    this.refreshMotorControls(true);
+  }
+
+  private setMotorBraking(braking: boolean): void {
+    const pl = this.boatAboard;
+    if (!this.active || pl?.kind !== 'barco_motor' || !pl.boat) return;
+    if (this.motorBraking === braking) return;
+    this.motorBraking = braking;
+    if (braking) {
+      sounds.motorControl(
+        'freio', pl, Math.min(1, Math.abs(pl.boat.speed) / 6 + 0.25),
+      );
+    }
+    this.refreshMotorControls(true);
+  }
+
+  private bindMotorControls(signal: AbortSignal): void {
+    const root = document.getElementById('motor-controls');
+    if (!root) return;
+    root.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    }, { signal });
+    root.addEventListener('keydown', (e) => {
+      // Foco num controle não pula nem usa ferramenta com Espaço.
+      if (e.code === 'Space' || e.code === 'Enter') e.stopPropagation();
+    }, { signal });
+
+    root.querySelectorAll<HTMLElement>('.motor-level').forEach((button) => {
+      button.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setMotorThrottle(
+          normalizeMotorThrottle(Number(button.dataset.level)),
+        );
+      }, { signal });
+    });
+    const track = document.getElementById('motor-throttle-track');
+    const throttleFromPointer = (clientY: number): void => {
+      if (!track) return;
+      const rect = track.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1,
+        (clientY - rect.top) / Math.max(1, rect.height)));
+      const levels: MotorThrottleLevel[] = [4, 3, 2, 1, 0, -1];
+      this.setMotorThrottle(levels[Math.round(ratio * (levels.length - 1))]);
+    };
+    let throttleDragging = false;
+    track?.addEventListener('pointerdown', (e) => {
+      throttleDragging = true;
+      track.setPointerCapture(e.pointerId);
+      throttleFromPointer(e.clientY);
+    }, { signal });
+    track?.addEventListener('pointermove', (e) => {
+      if (throttleDragging) throttleFromPointer(e.clientY);
+    }, { signal });
+    const endThrottle = (): void => { throttleDragging = false; };
+    track?.addEventListener('pointerup', endThrottle, { signal });
+    track?.addEventListener('pointercancel', endThrottle, { signal });
+
+    const wheel = document.getElementById('motor-wheel');
+    let wheelDragging = false;
+    let lastWheelAngle = 0;
+    const wheelAngle = (e: PointerEvent): number => {
+      const rect = wheel!.getBoundingClientRect();
+      return Math.atan2(
+        e.clientY - (rect.top + rect.height / 2),
+        e.clientX - (rect.left + rect.width / 2),
+      );
+    };
+    wheel?.addEventListener('pointerdown', (e) => {
+      wheelDragging = true;
+      wheel.setPointerCapture(e.pointerId);
+      lastWheelAngle = wheelAngle(e);
+    }, { signal });
+    wheel?.addEventListener('pointermove', (e) => {
+      if (!wheelDragging) return;
+      const angle = wheelAngle(e);
+      let delta = angle - lastWheelAngle;
+      if (delta > Math.PI) delta -= Math.PI * 2;
+      if (delta < -Math.PI) delta += Math.PI * 2;
+      lastWheelAngle = angle;
+      const current = normalizeMotorRudder(this.boatAboard?.boat?.rudder);
+      this.setMotorRudder(current + delta / 2.1);
+    }, { signal });
+    const endWheel = (): void => { wheelDragging = false; };
+    wheel?.addEventListener('pointerup', endWheel, { signal });
+    wheel?.addEventListener('pointercancel', endWheel, { signal });
+    wheel?.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      this.setMotorRudder(0);
+    }, { signal });
+
+    const brake = document.getElementById('motor-brake');
+    brake?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      brake.setPointerCapture(e.pointerId);
+      this.setMotorBraking(true);
+    }, { signal });
+    const endBrake = (): void => this.setMotorBraking(false);
+    brake?.addEventListener('pointerup', endBrake, { signal });
+    brake?.addEventListener('pointercancel', endBrake, { signal });
+    brake?.addEventListener('lostpointercapture', endBrake, { signal });
+    brake?.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        this.setMotorBraking(true);
+      }
+    }, { signal });
+    brake?.addEventListener('keyup', (e) => {
+      if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        this.setMotorBraking(false);
+      }
+    }, { signal });
+    window.addEventListener('blur', endBrake, { signal });
+  }
+
+  private syncBoatVisual(pl: PlacedStructure): void {
+    if (!isBoatKind(pl.kind) || !pl.boat) return;
+    const group = this.placedGroups.get(pl);
+    if (group) {
+      group.position.set(pl.x, pl.y, pl.z);
+      group.rotation.order = 'YXZ';
+      group.rotation.y = pl.rot;
+    }
+    const cargo = pl.boat.cargoLogId
+      ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
+    if (cargo) {
+      const spec = BOAT_DECK_SPECS[pl.kind];
+      const at = boatLocalToWorld(
+        pl, spec.halfWidth * 0.55, spec.halfLength * 0.55,
+      );
+      cargo.x = at.x;
+      cargo.z = at.z;
+      cargo.y = pl.y + 0.42;
+      cargo.rot = pl.rot;
+      this.syncLogVisual(cargo);
+    }
+  }
+
+  /**
+   * Colisão sólida das embarcações (v8): casco × casco empurra e
+   * desliza sem sobrepor; casco × jogador fora do convés empurra
+   * o corpo e freia a atravessia. Quem está no leme/convés é
+   * carregado junto se o próprio casco for empurrado.
+   */
+  private resolveBoatCollisions(
+    dt: number,
+    playerPos: THREE.Vector3,
+  ): void {
+    this.boatCollisionSoundT -= dt;
+    const boats = this.placed.filter(
+      (pl): pl is PlacedStructure & { kind: BoatKind } =>
+        isBoatKind(pl.kind) && !!pl.boat,
+    );
+    if (boats.length === 0) return;
+    const playerBoat = this.boatAboard ?? this.deckBoat;
+    const deckLocal = this.deckBoat
+      ? boatWorldToLocal(this.deckBoat, playerPos.x, playerPos.z) : null;
+    const bodies = new Map<PlacedStructure, BoatCollisionBody>();
+    for (const pl of boats) {
+      bodies.set(pl, {
+        kind: pl.kind, x: pl.x, z: pl.z, rot: pl.rot,
+        speed: pl.boat!.speed, grounded: pl.boat!.grounded,
+      });
+    }
+    let impact = 0;
+    let impactAt: { x: number; z: number } | null = null;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < boats.length; i++) {
+        for (let j = i + 1; j < boats.length; j++) {
+          const a = bodies.get(boats[i])!;
+          const b = bodies.get(boats[j])!;
+          const hit = resolveBoatCollision(a, b);
+          if (hit > impact) {
+            impact = hit;
+            impactAt = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
+          }
+        }
+      }
+    }
+    const feetY = playerPos.y - CONFIG.player.eyeHeight;
+    if (!playerBoat) {
+      for (const pl of boats) {
+        const deckTop = pl.y + BOAT_DECK_SPECS[pl.kind].deckY;
+        if (feetY > deckTop + 0.28) continue;
+        const body = bodies.get(pl)!;
+        const hit = resolveBoatPlayerCollision(body, playerPos);
+        if (hit > impact) {
+          impact = hit;
+          impactAt = { x: playerPos.x, z: playerPos.z };
+        }
+      }
+    }
+    for (const pl of boats) {
+      const body = bodies.get(pl)!;
+      pl.x = body.x;
+      pl.z = body.z;
+      pl.boat!.speed = body.speed;
+      this.syncBoatVisual(pl);
+    }
+    if (this.boatAboard && isBoatKind(this.boatAboard.kind)) {
+      const eye = boatHelmEye(this.boatAboard.kind, this.boatAboard);
+      playerPos.set(eye.x, eye.y, eye.z);
+      this.lastPlayerPos.copy(playerPos);
+    } else if (this.deckBoat && deckLocal) {
+      const carried = boatLocalToWorld(
+        this.deckBoat, deckLocal.x, deckLocal.z,
+      );
+      this.deckCarry.x += carried.x - playerPos.x;
+      this.deckCarry.z += carried.z - playerPos.z;
+      playerPos.x = carried.x;
+      playerPos.z = carried.z;
+      this.lastPlayerPos.copy(playerPos);
+    }
+    if (impact > 0.45 && impactAt && this.boatCollisionSoundT <= 0) {
+      this.boatCollisionSoundT = 0.45;
+      sounds.boat('colisao', impactAt, Math.min(1, impact / 4));
+    }
   }
 
   private boardBoat(pl: PlacedStructure): void {
@@ -9128,7 +9526,7 @@ export class ResourceSystem {
       fromDeck
         ? 'De volta ao leme'
         : pl.kind === 'barco_motor'
-          ? `Embarcado — W acelera o motor, A/D vira, S freia, E larga o leme (lenha: ${formatBurnTime(pl.boat.fuel ?? 0)})`
+          ? `Embarcado — alavanca de aceleração, timão e FREIO na tela; E larga o leme (lenha: ${formatBurnTime(pl.boat.fuel ?? 0)})`
           : pl.kind === 'jangada'
             ? 'Embarcado — a vela empurra: W avança, A/D vira, S freia, E larga o leme'
             : 'Embarcado — W rema, A/D vira, S freia, E larga o leme',
@@ -9136,6 +9534,7 @@ export class ResourceSystem {
     );
     this.refreshHand();
     this.refreshPrompt();
+    this.refreshMotorControls(true);
     this.save();
   }
 
@@ -9161,8 +9560,10 @@ export class ResourceSystem {
     this.hasPrevPos = true;
     this.boatAboard = null;
     this.deckBoat = pl;
+    this.motorBraking = false;
     this.aimedBoat = null;
     this.onBoatMode?.(false);
+    this.hideMotorControls();
     sounds.boat('desembarcar', pl, 0.8);
     this.showTextPopup(
       'Sobre o convés — ande livre, E volta ao leme, pule ou saia pela borda',
@@ -9349,62 +9750,62 @@ export class ResourceSystem {
       const prevDeckLocal = onDeck
         ? boatWorldToLocal(pl, playerPos.x, playerPos.z) : null;
 
-      if (atHelm) {
-        const accel = isMotor ? 2.4 : isRaft ? 0.85 : 1.55;
-        if (forward > 0.05) {
-          if (isMotor) {
-            // Motor rudimentar: sem lenha na caldeira, não
-            // acelera; consumo cresce com a velocidade.
-            if (CREATIVE_MODE || (boat.fuel ?? 0) > 0) {
-              motorRunning = true;
-              if (!CREATIVE_MODE) {
-                boat.fuel = Math.max(0, (boat.fuel ?? 0)
-                  - dt * (0.55
-                    + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 1.15));
-              }
-              boat.speed += (boat.grounded ? 0.3 : accel) * forward * dt;
-              if (!CREATIVE_MODE && (boat.fuel ?? 0) <= 0) {
-                this.showTextPopup(
-                  'A lenha da caldeira acabou — abasteça pela mochila',
-                  'barco_motor',
-                );
-              }
-            } else if (!this.motorWasRunning) {
+      let motorDriving = false;
+      if (isMotor) {
+        // Controles na tela (v8): a alavanca fica no nível e o
+        // motor acelera sozinho até ele — no leme, sobre o
+        // convés ou largado. Freio segurado vence a alavanca;
+        // timão guardado continua virando enquanto anda.
+        const throttle = normalizeMotorThrottle(boat.throttle);
+        const rudder = normalizeMotorRudder(boat.rudder);
+        const fueled = CREATIVE_MODE || (boat.fuel ?? 0) > 0;
+        const braking = atHelm && this.motorBraking;
+        const advanced = advanceMotorSpeed(boat.speed, throttle, dt, {
+          fueled, braking, grounded: boat.grounded,
+        });
+        boat.speed = advanced.speed;
+        motorDriving = advanced.running;
+        if (advanced.running) {
+          motorRunning = true;
+          this.motorNoFuelWarned = false;
+          if (!CREATIVE_MODE && !braking) {
+            boat.fuel = Math.max(0, (boat.fuel ?? 0)
+              - dt * motorFuelRate(throttle, boat.speed));
+            if ((boat.fuel ?? 0) <= 0 && (atHelm || onDeck)) {
               this.showTextPopup(
-                'Caldeira sem lenha — abasteça pela mochila (galho seco/madeira)',
+                'A lenha da caldeira acabou — abasteça pela mochila',
                 'barco_motor',
               );
             }
-          } else {
-            boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
           }
+        } else if (throttle !== 0 && !fueled && atHelm
+          && !this.motorNoFuelWarned) {
+          this.motorNoFuelWarned = true;
+          this.showTextPopup(
+            'Caldeira sem lenha — abasteça pela mochila (galho seco/madeira)',
+            'barco_motor',
+          );
+        }
+        if (throttle === 0) this.motorNoFuelWarned = false;
+        if (throttle !== 0 || Math.abs(boat.speed) > 0.2) {
+          pl.rot += motorTurnRate(boat.speed, rudder) * dt;
+        }
+      } else if (atHelm) {
+        const accel = isRaft ? 0.85 : 1.55;
+        if (forward > 0.05) {
+          boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
         } else if (forward < -0.05) {
-          if (isMotor && (CREATIVE_MODE || (boat.fuel ?? 0) > 0)
-            && boat.speed <= 0.1) {
-            motorRunning = true;
-            if (!CREATIVE_MODE) {
-              boat.fuel = Math.max(0, (boat.fuel ?? 0) - dt * 0.5);
-            }
-          }
-          boat.speed += (isMotor ? 1.6 : 1.1) * forward * dt; // freio e ré
+          boat.speed += 1.1 * forward * dt; // freio e ré
         }
         // Virar: mais velocidade, mais resposta; parado, devagar.
         const turnRate = 0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16;
         pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
-      } else if (isMotor && Math.abs(boat.speed) > 0.25
-        && (CREATIVE_MODE || (boat.fuel ?? 0) > 0)) {
-        // Motor desembarcado continua girando e queimando lenha
-        // enquanto o casco anda — largar o leme não desliga nada.
-        motorRunning = true;
-        if (!CREATIVE_MODE) {
-          boat.fuel = Math.max(0, (boat.fuel ?? 0)
-            - dt * (0.4
-              + Math.abs(boat.speed) / MOTOR_MAX_SPEED * 0.9));
-        }
       }
-
       // Inércia: o casco desliza e perde velocidade devagar.
-      boat.speed = boatCoastSpeed(boat.speed, dt, boat.grounded);
+      // Motor empurrando/freando já mandou na velocidade do passo.
+      if (!motorDriving && !(isMotor && atHelm && this.motorBraking)) {
+        boat.speed = boatCoastSpeed(boat.speed, dt, boat.grounded);
+      }
       const maxSpeed = pl.kind === 'barco' && atHelm && !input.run
         ? 4.2 : spec.maxSpeed;
       boat.speed = Math.max(
@@ -9422,7 +9823,9 @@ export class ResourceSystem {
           sounds.boat('encalhar', pl, 1);
           if (atHelm || onDeck) {
             this.showTextPopup(
-              'Encalhou na areia — volte de ré (S) ou saia pelo convés',
+              pl.kind === 'barco_motor'
+              ? 'Encalhou na areia — alavanca em Ré ou saia pelo convés'
+              : 'Encalhou na areia — volte de ré (S) ou saia pelo convés',
               pl.kind,
             );
           }
@@ -9577,6 +9980,8 @@ export class ResourceSystem {
       }
     }
 
+    this.resolveBoatCollisions(dt, playerPos);
+    this.refreshMotorControls();
     if (motorRunning && !this.motorWasRunning) {
       const pl = this.boatAboard ?? this.deckBoat;
       if (pl) sounds.motor('ligar', pl);
@@ -9586,7 +9991,8 @@ export class ResourceSystem {
     if (motorRunning && this.motorSoundT <= 0) {
       const pl = this.placed.find(
         (candidate) => candidate.kind === 'barco_motor'
-          && Math.abs(candidate.boat?.speed ?? 0) > 0.2,
+          && (Math.abs(candidate.boat?.speed ?? 0) > 0.2
+            || normalizeMotorThrottle(candidate.boat?.throttle) !== 0),
       );
       if (pl?.boat) {
         this.motorSoundT = 0.55;

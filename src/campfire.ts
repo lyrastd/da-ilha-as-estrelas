@@ -416,3 +416,23 @@ export function portableFuelSeconds(
   }
   return total * PORTABLE_BURN_FACTOR[kind];
 }
+
+
+/**
+ * Luz portátil × água (Camada 6 · v8): o que apaga é estar
+ * DENTRO d'água, não estar SOBRE ela. Sobre embarcação, no
+ * ar (pulo/voo criativo) ou em pedra/convés acima da
+ * superfície, a tocha acende e continua acesa; nadando,
+ * mergulhando ou vadendo fundo com os pés abaixo da
+ * superfície, não acende e apaga. Chuva forte continua
+ * apagando a tocha por regra própria, fora daqui.
+ */
+export function portableFireSubmerged(input: {
+  groundY: number;
+  feetY: number;
+  onBoat?: boolean;
+}): boolean {
+  if (input.onBoat) return false;
+  if (input.feetY > 0.22) return false;
+  return input.groundY < -0.45 && input.feetY < 0.18;
+}

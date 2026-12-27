@@ -8,7 +8,7 @@ import {
   terrainHeight, updateTerrainLod, type Vegetation,
 } from './island';
 import { buildSky } from './sky';
-import { skyPalette, sunState } from './daynight';
+import { dayPeriod, formatHour, hourOfDay, skyPalette, sunState } from './daynight';
 import { Player } from './player';
 import { ResourceSystem } from './resources';
 import { DynamicResolution } from './resolution';
@@ -19,9 +19,19 @@ import {
 } from './graphics';
 import { GraphicsMenu } from './graphics-menu';
 import { sounds } from './audio';
-import { climateAt, humidityAt, type ClimateState } from './climate';
+import {
+  applyCreativeWeather, climateAt, humidityAt, normalizeCreativeWeather,
+  type ClimateState, type CreativeWeather,
+} from './climate';
 import { coastMetrics, sourceDensity } from './density';
-import { CREATIVE_MODE_KEY } from './creative';
+import {
+  CREATIVE_MODE_KEY, creativeHoursAtHour, creativeHoursAtSeason,
+} from './creative';
+import {
+  isEditableShortcutTarget, shouldBlockBrowserMouseShortcut,
+  shouldBlockBrowserShortcut,
+  shouldBlockBrowserWheel, type ShortcutTargetLike,
+} from './shortcuts';
 import {
   ACTIVE_ISLAND, ACTIVE_ISLAND_KEY, ACTIVE_PROFILE, CREATIVE_MODE,
   ISLAND_PROFILES, ISLAND_SAVE_KEYS, LEGACY_SAVE_KEYS, SHARED_SAVE_KEY,
@@ -592,6 +602,32 @@ const menuCreativeBtn = document.getElementById('btn-menu-creative');
 const menuSubEl = document.getElementById('menu-sub');
 const menuNoteEl = document.getElementById('menu-note');
 const menuConfirmEl = document.getElementById('menu-confirm');
+// Painel criativo de clima/hora/turno (v8): escolha de clima só
+// existe no namespace criativo; hora/turno gravam no save dele.
+const CREATIVE_WEATHER_KEY = 'da-ilha-as-estrelas-criativo-clima-v8';
+let creativeWeather: CreativeWeather = 'automatico';
+if (CREATIVE_MODE) {
+  document.body.classList.add('creative');
+  try {
+    creativeWeather = normalizeCreativeWeather(
+      window.localStorage.getItem(CREATIVE_WEATHER_KEY),
+    );
+  } catch { /* sem storage: automático */ }
+}
+let creativePanelOpen = false;
+const creativePanelEl = document.getElementById('creative-panel');
+const creativeWeatherEl = document.getElementById(
+  'creative-weather',
+) as HTMLSelectElement | null;
+const creativeHourEl = document.getElementById(
+  'creative-hour',
+) as HTMLInputElement | null;
+const creativeHourReadoutEl = document.getElementById(
+  'creative-hour-readout',
+);
+const creativeSeasonEl = document.getElementById(
+  'creative-season',
+) as HTMLSelectElement | null;
 function refreshMainMenu(): void {
   document.body.classList.toggle('menu-open', mainMenuOpen);
   mainMenuEl?.classList.toggle('hidden', !mainMenuOpen);
@@ -614,7 +650,8 @@ function refreshMainMenu(): void {
 }
 function canPointerRelock(): boolean {
   return gameStarted && !mainMenuOpen && !graphicsMenu.isOpen
-    && !resources.modalOpen;
+    && !creativePanelOpen && !resources.modalOpen
+    && !resources.isMotorHelm;
 }
 function schedulePointerRelock(): void {
   player.schedulePointerRelock(canPointerRelock);
@@ -622,6 +659,16 @@ function schedulePointerRelock(): void {
 function bindResourcesUiCallbacks(): void {
   resources.onModalClosed = schedulePointerRelock;
   resources.onEscapeMenu = () => openMainMenu();
+  resources.onMotorControls = (active) => {
+    // Timão/alavanca/freio são com o mouse livre (v8); largar
+    // o leme devolve o cursor travado na mira.
+    if (active) {
+      player.cancelPointerRelock();
+      if (document.pointerLockElement) document.exitPointerLock();
+    } else {
+      schedulePointerRelock();
+    }
+  };
 }
 function openMainMenu(playSound = true): void {
   if (mainMenuOpen) return;
@@ -639,6 +686,86 @@ function openMainMenu(playSound = true): void {
   refreshMainMenu();
   menuStartBtn?.focus();
 }
+
+function refreshCreativePanel(): void {
+  if (creativeWeatherEl) creativeWeatherEl.value = creativeWeather;
+  const hour = hourOfDay(resources.gameHours);
+  if (creativeHourEl) creativeHourEl.value = String(hour);
+  if (creativeHourReadoutEl) {
+    creativeHourReadoutEl.textContent =
+      `${formatHour(hour)} · ${dayPeriod(hour)}`;
+  }
+  document.querySelectorAll<HTMLElement>('.creative-period')
+    .forEach((button) => {
+      button.classList.toggle(
+        'active',
+        dayPeriod(Number(button.dataset.hour)) === dayPeriod(hour),
+      );
+    });
+  if (creativeSeasonEl) {
+    const day = Math.floor(resources.gameHours / 24);
+    creativeSeasonEl.value = String(Math.floor((day % 24) / 6));
+  }
+}
+function openCreativePanel(): void {
+  if (!CREATIVE_MODE || creativePanelOpen) return;
+  creativePanelOpen = true;
+  refreshCreativePanel();
+  if (creativePanelEl) creativePanelEl.hidden = false;
+  player.clearInput();
+  player.cancelPointerRelock();
+  if (document.pointerLockElement) document.exitPointerLock();
+  sounds.ui('confirmar');
+  creativeWeatherEl?.focus();
+}
+function closeCreativePanel(): void {
+  if (!creativePanelOpen) return;
+  creativePanelOpen = false;
+  if (creativePanelEl) creativePanelEl.hidden = true;
+  sounds.ui('voltar');
+  schedulePointerRelock();
+}
+function applyCreativeTotalHours(totalHours: number): void {
+  resources.setCreativeGameHours(totalHours);
+  climateT = 1; // clima/céu leem a hora nova no próximo quadro
+  refreshCreativePanel();
+}
+document.getElementById('creative-open')
+  ?.addEventListener('click', openCreativePanel);
+document.getElementById('btn-menu-creative-world')
+  ?.addEventListener('click', openCreativePanel);
+document.getElementById('creative-close')
+  ?.addEventListener('click', closeCreativePanel);
+creativeWeatherEl?.addEventListener('change', () => {
+  creativeWeather = normalizeCreativeWeather(creativeWeatherEl.value);
+  try {
+    window.localStorage.setItem(CREATIVE_WEATHER_KEY, creativeWeather);
+  } catch { /* escolha vale na sessão */ }
+  climateT = 1;
+  sounds.creativeWeather();
+});
+creativeHourEl?.addEventListener('input', () => {
+  applyCreativeTotalHours(creativeHoursAtHour(
+    resources.gameHours, Number(creativeHourEl.value),
+  ));
+});
+creativeHourEl?.addEventListener('change', () => sounds.creativeWeather());
+document.querySelectorAll<HTMLElement>('.creative-period')
+  .forEach((button) => {
+    button.addEventListener('click', () => {
+      applyCreativeTotalHours(creativeHoursAtHour(
+        resources.gameHours, Number(button.dataset.hour),
+      ));
+      sounds.creativeWeather();
+    });
+  });
+creativeSeasonEl?.addEventListener('change', () => {
+  applyCreativeTotalHours(creativeHoursAtSeason(
+    resources.gameHours, Number(creativeSeasonEl.value),
+  ));
+  sounds.creativeWeather();
+});
+
 function startGame(): void {
   sounds.ui('confirmar');
   gameStarted = true;
@@ -724,7 +851,65 @@ for (const id of ['btn-exit-graphics', 'btn-exit-backpack']) {
 refreshMainMenu();
 if (mainMenuOpen) menuStartBtn?.focus();
 
+
+// Atalhos do navegador bloqueados durante o jogo (v8): captura
+// só tira o comportamento padrão — a tecla continua chegando ao
+// jogo (Shift+S corre para trás, não salva página). Fora do jogo
+// e em campo de texto nada é bloqueado; em painel/modal, Tab,
+// Enter, Espaço e setas continuam navegando a interface.
+const shortcutTarget = (target: EventTarget | null): ShortcutTargetLike => {
+  if (!(target instanceof Element)) return {};
+  const input = target as HTMLInputElement;
+  return {
+    tagName: target.tagName,
+    type: typeof input.type === 'string' ? input.type : undefined,
+    isContentEditable: target instanceof HTMLElement
+      && (target.isContentEditable
+        || !!target.closest('[contenteditable="true"]')),
+  };
+};
+const shortcutContext = () => ({
+  inGame: gameStarted && !mainMenuOpen,
+  uiOpen: graphicsMenu.isOpen || creativePanelOpen || resources.modalOpen,
+});
+for (const type of ['keydown', 'keyup'] as const) {
+  window.addEventListener(type, (event) => {
+    if (shouldBlockBrowserShortcut(
+      event, shortcutTarget(event.target), shortcutContext(),
+    )) event.preventDefault();
+  }, true);
+}
+window.addEventListener('wheel', (event) => {
+  if (shouldBlockBrowserWheel(event, shortcutContext())) {
+    event.preventDefault();
+  }
+}, { capture: true, passive: false });
+for (const type of ['mousedown', 'auxclick', 'contextmenu'] as const) {
+  window.addEventListener(type, (event) => {
+    if (shouldBlockBrowserMouseShortcut(
+      event, shortcutTarget(event.target), shortcutContext(),
+    )) event.preventDefault();
+  }, true);
+}
+for (const type of ['copy', 'cut', 'paste', 'dragstart'] as const) {
+  window.addEventListener(type, (event) => {
+    const context = shortcutContext();
+    if (context.inGame && !context.uiOpen
+      && !isEditableShortcutTarget(shortcutTarget(event.target))) {
+      event.preventDefault();
+    }
+  }, true);
+}
+
 window.addEventListener('keydown', (event) => {
+  if (creativePanelOpen) {
+    if (event.code === 'Escape') {
+      event.preventDefault();
+      closeCreativePanel();
+    }
+    event.stopPropagation();
+    return;
+  }
   if (mainMenuOpen && !graphicsMenu.isOpen) {
     if (event.code === 'Escape') {
       if (menuConfirmEl && !menuConfirmEl.classList.contains('hidden')) {
@@ -773,7 +958,8 @@ window.addEventListener('keydown', (event) => {
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement) return;
   if (!gameStarted || mainMenuOpen || graphicsMenu.isOpen
-    || resources.modalOpen) return;
+    || creativePanelOpen || resources.modalOpen
+    || resources.isMotorHelm) return;
   if (resources.placementOpen) {
     resources.cancelPlacement();
     schedulePointerRelock();
@@ -857,7 +1043,8 @@ function animate(): void {
   const survivalEffects = resources.currentSurvivalEffects();
   player.survivalSpeedFactor = survivalEffects.speedFactor;
   player.survivalAimTremor = survivalEffects.aimTremor;
-  if (!mainMenuOpen && !graphicsMenu.isOpen && !benchViewFrozen) player.update(dt);
+  if (!mainMenuOpen && !graphicsMenu.isOpen && !creativePanelOpen
+    && !benchViewFrozen) player.update(dt);
   // Travessia contínua (v16): saiu da costa no canal, a ilha de
   // destino começa a pré-montar em fatias; voltou para a ilha,
   // a pré-montagem é descartada e recomeça na próxima saída.
@@ -910,14 +1097,17 @@ function animate(): void {
   // quadro — chuva/calor/névoa mudam em minutos de jogo, e o
   // custo sai do caminho do quadro e do pico do golpe/bloco.
   climateT += dt;
-  if (!mainMenuOpen && climateT >= 0.25) {
+  if (climateT >= 0.25) {
     climateT = 0;
     const coast = coastMetrics(player.position.x, player.position.z);
     const ground = terrainHeight(player.position.x, player.position.z);
     const forest = sourceDensity(player.position.x, player.position.z, ground);
-    const nextClimate = climateAt(
-      climateHourOverride ?? resources.gameHours,
-      { humidity: humidityAt(coast.inland, ground, forest) },
+    const nextClimate = applyCreativeWeather(
+      climateAt(
+        climateHourOverride ?? resources.gameHours,
+        { humidity: humidityAt(coast.inland, ground, forest) },
+      ),
+      CREATIVE_MODE ? creativeWeather : 'automatico',
     );
     if (Math.abs(nextClimate.streamScale - climate.streamScale) > 0.02) {
       vegetation.setDrawDistanceScale(
@@ -956,7 +1146,7 @@ function animate(): void {
       && Math.hypot(cell.x - player.position.x, cell.z - player.position.z)
         < cell.radius + 90);
     void nearCell;
-    sounds.weather(localRain, climate.wind, false);
+    sounds.weather(mainMenuOpen ? 0 : localRain, climate.wind, false);
     vegetation.setSeasonTint(climate.season.vegetationTint);
     if (Math.abs(climate.wetness - appliedWetness) > 0.01) {
       appliedWetness = climate.wetness;
@@ -1117,7 +1307,13 @@ function animate(): void {
     })),
   terrainLodLow,
   seabed: terrain.userData.seabedStats ?? null,
-  creative: resources.creativeState(),
+  creative: {
+    ...resources.creativeState(),
+    weather: creativeWeather,
+    panelOpen: creativePanelOpen,
+    gameHours: resources.gameHours,
+  },
+  motorHelm: resources.isMotorHelm,
   player: {
     position: player.position.toArray(),
     submersion: player.submersion,

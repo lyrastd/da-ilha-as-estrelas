@@ -194,6 +194,13 @@ export interface ClimateState {
    * encurtam a leitura e aliviam o desenho junto.
    */
   streamScale: number;
+  /**
+   * Clima forçado no modo criativo (Camada 6 · v8): acúmulo
+   * denso sempre carregado e faixa da frente centrada, para o
+   * teste ver a chuva/tempestade escolhida sem depender do
+   * sorteio. Fora do criativo, nunca vem ligado.
+   */
+  creativeForced?: boolean;
 }
 
 export interface ClimatePlace {
@@ -662,4 +669,87 @@ export function humidityAt(
       - smoothstep(7, 16, height) * 0.42,
     0, 1,
   );
+}
+
+
+// --- Controle de clima do modo criativo (Camada 6 · v8) ---------
+export type CreativeWeather =
+  | 'automatico' | 'limpo' | 'parcial' | 'nublado'
+  | 'chuva-leve' | 'chuva-forte' | 'tempestade-vento'
+  | 'tempestade-eletrica';
+
+export const CREATIVE_WEATHER_LABELS: Record<CreativeWeather, string> = {
+  automatico: 'Automático (clima do jogo)',
+  limpo: 'Limpo',
+  parcial: 'Parcialmente nublado',
+  nublado: 'Nublado (sem chuva)',
+  'chuva-leve': 'Chuva leve',
+  'chuva-forte': 'Chuva forte',
+  'tempestade-vento': 'Tempestade com vento',
+  'tempestade-eletrica': 'Tempestade elétrica',
+};
+
+export function normalizeCreativeWeather(value: unknown): CreativeWeather {
+  return typeof value === 'string'
+    && value in CREATIVE_WEATHER_LABELS
+    ? value as CreativeWeather : 'automatico';
+}
+
+/**
+ * Aplica a escolha do criativo sobre o clima calculado: hora,
+ * estação e lugar continuam os do jogo; nebulosidade, frente,
+ * chuva, vento e névoa passam a ser os escolhidos, estáveis
+ * enquanto o controle estiver ligado (sem a frente passar e
+ * levar o teste embora). Automático devolve o clima intacto.
+ */
+export function applyCreativeWeather(
+  base: ClimateState,
+  choice: CreativeWeather,
+): ClimateState {
+  if (choice === 'automatico') return base;
+  const stormKind: StormKind = choice === 'chuva-leve'
+    || choice === 'chuva-forte'
+    || choice === 'tempestade-vento'
+    || choice === 'tempestade-eletrica' ? choice : 'nenhuma';
+  const profile = stormKind === 'nenhuma' ? null : STORM_PROFILE[stormKind];
+  const rain = profile
+    ? (profile.peak[0] + profile.peak[1]) / 2 : 0;
+  const cloudiness = choice === 'limpo' ? 0.08
+    : choice === 'parcial' ? 0.5
+      : choice === 'nublado' ? 0.92
+        : 0.94;
+  const cloudDensity = choice === 'limpo' ? 0.08
+    : choice === 'parcial' ? 0.38
+      : choice === 'nublado' ? 0.72 : 1;
+  const wind = profile
+    ? clamp(profile.wind * (0.7 + rain * 0.5), 0, 1)
+    : choice === 'limpo' ? 0.24 : 0.42;
+  const fogNear = rain > 0 ? lerp(90, 16, rain)
+    : cloudiness > 0.8 ? 112 : 160;
+  const fogFar = rain > 0 ? lerp(330, 112, rain)
+    : cloudiness > 0.8 ? 372 : 460;
+  return {
+    ...base,
+    phase: rain > 0 ? 'chuva' : 'limpo',
+    stormKind,
+    stormLabel: STORM_LABELS[stormKind],
+    lightning: stormKind === 'tempestade-eletrica',
+    rain,
+    cloudCover: cloudiness,
+    cloudiness,
+    cloudinessLabel: cloudinessLabel(cloudiness),
+    cloudDensity,
+    heat: choice === 'limpo' ? base.heat : 0,
+    duskDust: rain > 0 ? 0 : base.duskDust,
+    wetness: rain > 0 ? Math.max(base.wetness, 0.75) : base.wetness,
+    wind,
+    thunder: stormKind === 'tempestade-eletrica',
+    // Faixa centrada na ilha: a frente forçada não atravessa
+    // e sai; quem manda é o controle, até voltar ao automático.
+    frontProgress: rain > 0 ? 0.48 : 0,
+    fogNear,
+    fogFar,
+    streamScale: clamp((fogFar + 38) / 500, 0.3, 1),
+    creativeForced: true,
+  };
 }

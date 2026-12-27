@@ -74,6 +74,9 @@ export const SOUND_EVENTS = [
   'experimento-ceder', 'experimento-entortar', 'experimento-desabar',
   // Camada 6 · v3: modo criativo (voo de teste)
   'criativo-voo-ligar', 'criativo-voo-desligar', 'criativo-pouso',
+  // Camada 6 · v8: cascos sólidos, controles do motor e painel criativo
+  'barco-colisao', 'motor-alavanca', 'motor-freio', 'motor-timao',
+  'criativo-clima',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

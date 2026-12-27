@@ -1,5 +1,5 @@
 /**
- * Embarcações e convés (Camada 6 · v4) — lógica pura.
+ * Embarcações e convés (Camada 6 · v4/v8) — lógica pura.
  *
  * Desembarcar não é teleportar para a margem nem frear o casco:
  * o jogador larga o leme e continua SOBRE a embarcação, livre
@@ -186,4 +186,294 @@ export function boatCoastSpeed(
 /** Distância que o casco ainda desliza até parar (água livre). */
 export function boatCoastDistance(speed: number): number {
   return Math.abs(speed) / 0.32;
+}
+
+
+// --- Colisão de cascos (Camada 6 · v8) ---------------------------
+// O casco é uma cápsula de círculos ao longo do comprimento:
+// jogador nadando, outra embarcação e o próprio movimento leem
+// a mesma pegada. Encostar separa os corpos e troca só a
+// componente do movimento ao longo da normal — o resto desliza,
+// sem sobrepor nem atravessar.
+export interface BoatCollisionBody {
+  kind: BoatKind;
+  x: number;
+  z: number;
+  rot: number;
+  speed: number;
+  grounded?: boolean;
+}
+
+export interface BoatCollisionCircle {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export function boatCollisionCircles(
+  kind: BoatKind,
+  pose: Pick<BoatPose, 'x' | 'z' | 'rot'>,
+): BoatCollisionCircle[] {
+  const spec = BOAT_DECK_SPECS[kind];
+  const radius = spec.halfWidth + 0.14;
+  const reach = Math.max(0, spec.halfLength - radius * 0.55);
+  return [-reach, 0, reach].map((localZ) => {
+    const at = boatLocalToWorld(
+      { x: pose.x, y: 0, z: pose.z, rot: pose.rot }, 0, localZ,
+    );
+    return { x: at.x, z: at.z, radius };
+  });
+}
+
+interface DeepestOverlap {
+  nx: number;
+  nz: number;
+  depth: number;
+}
+
+function deepestBoatOverlap(
+  a: BoatCollisionBody,
+  b: BoatCollisionBody,
+): DeepestOverlap | null {
+  let best: DeepestOverlap | null = null;
+  for (const ca of boatCollisionCircles(a.kind, a)) {
+    for (const cb of boatCollisionCircles(b.kind, b)) {
+      const dx = cb.x - ca.x;
+      const dz = cb.z - ca.z;
+      const dist = Math.hypot(dx, dz);
+      const depth = ca.radius + cb.radius - dist;
+      if (depth <= 0) continue;
+      if (!best || depth > best.depth) {
+        // Centros coincidentes: separa pelo rumo de A, sem NaN.
+        const nx = dist > 0.0001 ? dx / dist : Math.sin(a.rot);
+        const nz = dist > 0.0001 ? dz / dist : Math.cos(a.rot);
+        best = { nx, nz, depth };
+      }
+    }
+  }
+  return best;
+}
+
+/** Quanto os cascos se sobrepõem agora (0 = livres). */
+export function boatOverlapDepth(
+  a: BoatCollisionBody,
+  b: BoatCollisionBody,
+): number {
+  return deepestBoatOverlap(a, b)?.depth ?? 0;
+}
+
+function boatVelocity(body: BoatCollisionBody): { x: number; z: number } {
+  return {
+    x: Math.sin(body.rot) * body.speed,
+    z: Math.cos(body.rot) * body.speed,
+  };
+}
+
+function projectBoatSpeed(
+  body: BoatCollisionBody,
+  vx: number,
+  vz: number,
+): void {
+  const spec = BOAT_DECK_SPECS[body.kind];
+  const along = vx * Math.sin(body.rot) + vz * Math.cos(body.rot);
+  body.speed = Math.max(
+    -spec.maxReverseSpeed,
+    Math.min(spec.maxSpeed, along),
+  );
+}
+
+/**
+ * Resolve um par de cascos: separa até não sobrepor e, se
+ * estavam se aproximando, troca a componente normal do
+ * movimento com restituição pequena (batida de madeira, não
+ * borracha). Casco encalhado é quase parede: o outro recua e
+ * perde a aproximação. Devolve a força do impacto (0 só
+ * encostando/deslizando) para o som nascer do evento real.
+ */
+export function resolveBoatCollision(
+  a: BoatCollisionBody,
+  b: BoatCollisionBody,
+): number {
+  let impact = 0;
+  for (let pass = 0; pass < 4; pass++) {
+    const hit = deepestBoatOverlap(a, b);
+    if (!hit) break;
+    const aWeight = a.grounded ? 0.12 : 0.5;
+    const bWeight = b.grounded ? 0.12 : 0.5;
+    const totalWeight = aWeight + bWeight;
+    const push = hit.depth + 0.002;
+    a.x -= hit.nx * push * (aWeight / totalWeight);
+    a.z -= hit.nz * push * (aWeight / totalWeight);
+    b.x += hit.nx * push * (bWeight / totalWeight);
+    b.z += hit.nz * push * (bWeight / totalWeight);
+
+    if (pass === 0) {
+      const va = boatVelocity(a);
+      const vb = boatVelocity(b);
+      const closing = (va.x - vb.x) * hit.nx
+        + (va.z - vb.z) * hit.nz;
+      if (closing > 0) {
+        impact = closing;
+        // Impulso de massas iguais; encalhado recebe menos e
+        // devolve mais para quem bateu.
+        const restitution = 0.16;
+        const impulse = closing * (1 + restitution) / 2;
+        const aShare = a.grounded ? 1.65 : 1;
+        const bShare = b.grounded ? 1.65 : 1;
+        projectBoatSpeed(
+          a, va.x - hit.nx * impulse * aShare,
+          va.z - hit.nz * impulse * aShare,
+        );
+        projectBoatSpeed(
+          b, vb.x + hit.nx * impulse * bShare,
+          vb.z + hit.nz * impulse * bShare,
+        );
+      }
+    }
+  }
+  return impact;
+}
+
+/**
+ * Casco × jogador fora do convés (nadando, vadendo ou na
+ * margem): o jogador é empurrado para fora da pegada e o
+ * casco perde a componente que o atravessaria. Quem está
+ * sobre um convés não entra aqui — lá o apoio é a plataforma.
+ */
+export function resolveBoatPlayerCollision(
+  boat: BoatCollisionBody,
+  player: { x: number; z: number },
+  playerRadius = 0.38,
+): number {
+  let impact = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    let best: DeepestOverlap | null = null;
+    for (const circle of boatCollisionCircles(boat.kind, boat)) {
+      const dx = player.x - circle.x;
+      const dz = player.z - circle.z;
+      const dist = Math.hypot(dx, dz);
+      const depth = circle.radius + playerRadius - dist;
+      if (depth <= 0) continue;
+      if (!best || depth > best.depth) {
+        const nx = dist > 0.0001 ? dx / dist : Math.sin(boat.rot);
+        const nz = dist > 0.0001 ? dz / dist : Math.cos(boat.rot);
+        best = { nx, nz, depth };
+      }
+    }
+    if (!best) break;
+    player.x += best.nx * (best.depth + 0.002);
+    player.z += best.nz * (best.depth + 0.002);
+    if (pass === 0) {
+      const velocity = boatVelocity(boat);
+      const closing = velocity.x * best.nx + velocity.z * best.nz;
+      if (closing > 0) {
+        impact = closing;
+        // O corpo na água freia o casco sem virar parede seca:
+        // sobra o deslize tangencial, some a atravessia.
+        projectBoatSpeed(
+          boat,
+          velocity.x - best.nx * closing * 0.82,
+          velocity.z - best.nz * closing * 0.82,
+        );
+      }
+    }
+  }
+  return impact;
+}
+
+// --- Controles do barco a motor (Camada 6 · v8) ------------------
+// Alavanca deixável em níveis, freio de segurar e timão na
+// tela: o motor acelera sozinho até a velocidade do nível e
+// continua assim ao largar o leme, enquanto houver lenha.
+export const MOTOR_THROTTLE_LEVELS = [-1, 0, 1, 2, 3, 4] as const;
+export type MotorThrottleLevel = typeof MOTOR_THROTTLE_LEVELS[number];
+
+export const MOTOR_THROTTLE_LABELS: Record<MotorThrottleLevel, string> = {
+  [-1]: 'Ré',
+  0: 'Neutro',
+  1: 'Lenta',
+  2: 'Média',
+  3: 'Rápida',
+  4: 'Máxima',
+};
+
+export function normalizeMotorThrottle(value: unknown): MotorThrottleLevel {
+  const level = typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(value) : 0;
+  return Math.max(-1, Math.min(4, level)) as MotorThrottleLevel;
+}
+
+export function normalizeMotorRudder(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(-1, Math.min(1, value)) : 0;
+}
+
+/** Velocidade que cada nível da alavanca persegue sozinho. */
+export function motorTargetSpeed(level: MotorThrottleLevel): number {
+  switch (level) {
+    case -1: return -BOAT_DECK_SPECS.barco_motor.maxReverseSpeed;
+    case 1: return 2.2;
+    case 2: return 4.6;
+    case 3: return 7.1;
+    case 4: return BOAT_DECK_SPECS.barco_motor.maxSpeed;
+    default: return 0;
+  }
+}
+
+/**
+ * Consumo de lenha por segundo conforme o nível: neutro com
+ * o motor girando gasta pouco; máxima gasta o dobro da lenta.
+ * Sem nível, sem consumo — inércia não queima lenha.
+ */
+export function motorFuelRate(
+  level: MotorThrottleLevel,
+  speed: number,
+): number {
+  if (level === 0) return 0;
+  const effort = level < 0 ? 0.75 : 0.42 + level * 0.34;
+  return effort + Math.abs(speed) / BOAT_DECK_SPECS.barco_motor.maxSpeed * 0.55;
+}
+
+export interface MotorAdvance {
+  speed: number;
+  running: boolean;
+}
+
+/**
+ * Um passo do motor: alavanca manda na velocidade-alvo, freio
+ * segurado vence a alavanca e para sem dar ré, sem lenha só
+ * resta a inércia (boatCoastSpeed, aplicada por quem chama).
+ */
+export function advanceMotorSpeed(
+  speed: number,
+  level: MotorThrottleLevel,
+  dt: number,
+  options: { fueled: boolean; braking?: boolean; grounded?: boolean },
+): MotorAdvance {
+  if (!(dt > 0)) return { speed, running: false };
+  if (options.braking) {
+    const stopped = Math.abs(speed) <= 3.4 * dt
+      ? 0 : speed - Math.sign(speed) * 3.4 * dt;
+    return { speed: stopped, running: options.fueled && level !== 0 };
+  }
+  if (!options.fueled || level === 0) {
+    return { speed, running: false };
+  }
+  let target = motorTargetSpeed(level);
+  if (options.grounded && target > 0) target = Math.min(target, 0.55);
+  const accel = level < 0 ? 1.25 : 0.85 + level * 0.34;
+  const delta = target - speed;
+  const step = Math.max(-accel * dt, Math.min(accel * dt, delta));
+  return { speed: speed + step, running: true };
+}
+
+/**
+ * Timão na tela: leme -1..1 (positivo vira para estibordo,
+ * rot diminui no referencial do jogo). Parado quase não vira;
+ * andando, a resposta cresce com a velocidade e inverte de ré.
+ */
+export function motorTurnRate(speed: number, rudder: number): number {
+  const helm = normalizeMotorRudder(rudder);
+  const response = 0.1 + Math.min(Math.abs(speed), 4.5) * 0.14;
+  return -helm * response * (speed < -0.1 ? -1 : 1);
 }

@@ -1345,7 +1345,7 @@ class SoundEngine {
   }
 
   boat(
-    action: 'remar' | 'casco' | 'encalhar' | 'desembarcar',
+    action: 'remar' | 'casco' | 'encalhar' | 'desembarcar' | 'colisao',
     pos?: SoundPos,
     strength = 1,
   ): void {
@@ -1374,6 +1374,18 @@ class SoundEngine {
       this.tone('barco-desembarcar-conves', {
         freq: 132, dur: 0.42, gain: 0.05 + strength * 0.05,
         type: 'triangle', pos, range: 30,
+      });
+    } else if (action === 'colisao') {
+      // Casco batendo em casco/corpo: baque oco de madeira com
+      // água espirrando, força pelo impacto real da batida.
+      const hit = Math.min(1, Math.max(0.15, strength));
+      this.noise('barco-colisao', {
+        dur: 0.42, freq: 620, sweepTo: 170, type: 'bandpass',
+        gain: 0.12 + hit * 0.24, pos, range: 48,
+      });
+      this.tone('barco-colisao', {
+        freq: 92, slideTo: 58, dur: 0.5, type: 'triangle',
+        gain: 0.06 + hit * 0.12, pos, range: 48,
       });
     } else {
       this.noise('barco-encalhar', {
@@ -1542,6 +1554,53 @@ class SoundEngine {
     this.tone('vila-porta', {
       freq: 147, dur: 0.3, gain: 0.07, type: 'triangle',
       slideTo: 110, delay: 0.32, pos, range: 30,
+    });
+  }
+
+  /**
+   * Controles do barco a motor na tela (v8): alavanca encaixando
+   * no nível, freio segurado rangendo e timão girando — cada um
+   * no gesto real do jogador.
+   */
+  motorControl(
+    action: 'alavanca' | 'freio' | 'timao',
+    pos?: SoundPos,
+    strength = 1,
+  ): void {
+    const t = Math.min(1, Math.max(0, strength));
+    if (action === 'alavanca') {
+      this.noise('motor-alavanca', {
+        dur: 0.16, freq: 1500, sweepTo: 700, type: 'bandpass',
+        gain: 0.1 + t * 0.05, pos, range: 24,
+      });
+      this.tone('motor-alavanca', {
+        freq: 330 + t * 220, dur: 0.12, gain: 0.045,
+        type: 'triangle', pos, range: 24,
+      });
+    } else if (action === 'freio') {
+      this.noise('motor-freio', {
+        dur: 0.55, freq: 980, sweepTo: 420, type: 'bandpass',
+        gain: 0.08 + t * 0.13, pos, range: 34,
+      });
+      this.tone('motor-freio', {
+        freq: 146, slideTo: 98, dur: 0.45, gain: 0.05 + t * 0.05,
+        type: 'triangle', pos, range: 34,
+      });
+    } else {
+      this.noise('motor-timao', {
+        dur: 0.3, freq: 540, sweepTo: 760, type: 'bandpass',
+        gain: 0.05 + t * 0.07, pos, range: 24,
+      });
+    }
+  }
+
+  /** Painel criativo mudando clima/hora/turno (v8). */
+  creativeWeather(): void {
+    this.noise('criativo-clima', {
+      dur: 0.45, freq: 900, sweepTo: 1900, type: 'bandpass', gain: 0.08,
+    });
+    this.tone('criativo-clima', {
+      freq: 740, slideTo: 1108, dur: 0.28, gain: 0.045, type: 'sine',
     });
   }
 

@@ -100,3 +100,46 @@ export function creativeStockValue(current: number): number {
     Number.isFinite(current) ? Math.floor(current) : 0,
   );
 }
+
+
+/** Turnos do dia para o painel criativo (hora de início). */
+export const CREATIVE_DAY_PERIODS = [
+  { id: 'madrugada', label: 'Madrugada', hour: 3 },
+  { id: 'amanhecer', label: 'Amanhecer', hour: 6.2 },
+  { id: 'manha', label: 'Manhã', hour: 9.5 },
+  { id: 'meio-dia', label: 'Meio-dia', hour: 12.5 },
+  { id: 'tarde', label: 'Tarde', hour: 15.5 },
+  { id: 'entardecer', label: 'Entardecer', hour: 18.2 },
+  { id: 'noite', label: 'Noite', hour: 21.5 },
+] as const;
+
+/**
+ * Hora total com a hora do dia trocada, sem mudar o dia nem a
+ * estação: controlar a hora/turno não pula o calendário.
+ */
+export function creativeHoursAtHour(
+  totalHours: number,
+  hour: number,
+): number {
+  const day = Math.floor(totalHours / 24);
+  const safeHour = Number.isFinite(hour)
+    ? ((hour % 24) + 24) % 24 : 9.5;
+  return day * 24 + safeHour;
+}
+
+/**
+ * Hora total na estação escolhida (0 primavera … 3 inverno),
+ * mantendo dia dentro da estação e hora do dia; o ano vigente
+ * não anda para trás nem para a frente além da estação.
+ */
+export function creativeHoursAtSeason(
+  totalHours: number,
+  seasonIndex: number,
+): number {
+  const index = Math.max(0, Math.min(3, Math.round(seasonIndex) || 0));
+  const day = Math.floor(totalHours / 24);
+  const yearStartDay = Math.floor(day / 24) * 24;
+  const dayInSeason = day % 6;
+  const hour = totalHours - day * 24;
+  return (yearStartDay + index * 6 + dayInSeason) * 24 + hour;
+}

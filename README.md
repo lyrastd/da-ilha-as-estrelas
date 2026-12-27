@@ -1714,3 +1714,38 @@ os eventos reaproveitando o catálogo: trocar/arrastar
 espaço usa o som de equipar, comer da mão o de comer,
 fricção o de acender e golpe com item o impacto do
 material.
+
+Na Camada 6 · v8, embarcações têm colisão sólida: casco
+contra casco empurra, troca força e desliza sem sobrepor nem
+atravessar, e casco contra jogador fora do convés empurra o
+corpo e freia a atravessia; colocar embarcação nova procura
+espaço livre, e batida soa conforme o impacto. O barco a
+motor ganhou controles na tela: alavanca deixável em Ré,
+Neutro, Lenta, Média, Rápida e Máxima — o motor acelera
+sozinho até a velocidade do nível, continua ao largar o leme
+enquanto houver lenha, e o consumo cresce com o nível —,
+botão FREIO de segurar, que vence a alavanca sem dar ré, e
+timão arrastável com o mouse (duplo clique centra o leme).
+Nível e leme persistem no save e viajam entre ilhas; no leme
+do motor o mouse fica livre para os controles e volta a
+travar na mira ao largar. No modo criativo, o painel
+"Clima, hora e turno" (no menu e no HUD) controla o clima —
+automático, limpo, parcial, nublado, chuva leve/forte e
+tempestades com vento/elétrica, com chuva caindo sob as
+nuvens de verdade —, a hora por deslizador, o turno por
+botões de período e a estação, valendo só no criativo.
+Tocha e lampião acendem sobre embarcação e em qualquer
+espaço aéreo sobre a água: só apaga mergulhando de verdade
+ou, a tocha, sob chuva forte — estar sobre o mar não conta
+mais como estar na água. Durante o jogo, atalhos e
+combinações do navegador que a página pode interceptar têm
+o comportamento padrão bloqueado (Shift+S, Ctrl/Meta/Alt+
+tecla, F1–F12, Tab, Ctrl+scroll, botão do meio, menu de
+contexto), sem impedir o jogo de receber as teclas; fora do
+jogo nada é bloqueado, digitar em campo de texto continua
+intacto e, em painéis/modais, Tab, Enter, Espaço e setas
+continuam navegando a interface. Combinações reservadas
+pelo sistema/navegador que nem chegam à página (Alt+Tab,
+tecla do sistema e afins) não são interceptáveis. Sons
+novos amarrados ao evento real: batida de casco, detente da
+alavanca, freio, timão e mudança de clima/hora no painel.

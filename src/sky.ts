@@ -930,7 +930,8 @@ export function buildSky(): SkyRig {
     const frontWindow = Math.floor(
       (totalHours ?? hour) / FRONT_WINDOW_HOURS,
     );
-    const chargeChance = rainChargeChance(weather?.stormKind ?? 'nenhuma');
+    const chargeChance = weather?.creativeForced
+      ? 1 : rainChargeChance(weather?.stormKind ?? 'nenhuma');
 
     let instance = 0;
     let cloudIndex = 0;
@@ -951,6 +952,12 @@ export function buildSky(): SkyRig {
       // ao redor do jogador serve só para reciclar nuvem longe,
       // além da névoa — nunca para puxar chuva para a cabeça.
       const front = weather?.frontProgress ?? 0;
+      // Criativo forçado (v8): faixa centrada e todo acúmulo
+      // denso carregado — a chuva escolhida acontece de verdade,
+      // ainda só sob as nuvens.
+      const frontFactorFor = (x: number, z: number): number =>
+        weather?.creativeForced
+          ? 1 : rainFrontBandFactor(x, z, windAngle, front);
 
       // Dispersão: rajada forte derruba a coesão; calmaria deixa recompor.
       const shear = Math.max(0, Math.abs(gust) - 0.45) * cloud.speedFactor;
@@ -1043,9 +1050,7 @@ export function buildSky(): SkyRig {
           ) * cloudAmount;
           const denseNeighbor = smoothstep(0.52, 0.85, neighbor.density)
             * neighborPresence
-            * rainFrontBandFactor(
-              neighbor.pos.x, neighbor.pos.z, windAngle, front,
-            );
+            * frontFactorFor(neighbor.pos.x, neighbor.pos.z);
           if (denseNeighbor <= 0.01) continue;
           const dist = Math.hypot(
             neighbor.pos.x - cloud.pos.x, neighbor.pos.z - cloud.pos.z,
@@ -1059,7 +1064,7 @@ export function buildSky(): SkyRig {
         < chargeChance ? 1 : 0;
       cell.intensity = rainPotential
         * rainAccumulationIntensity(accumulation, cloudiness, charged)
-        * rainFrontBandFactor(cloud.pos.x, cloud.pos.z, windAngle, front)
+        * frontFactorFor(cloud.pos.x, cloud.pos.z)
         * recycleFade;
       curtainPos.set(cell.x, 0, cell.z);
       curtainScale.set(
