@@ -1044,7 +1044,7 @@ function animate(): void {
   player.survivalSpeedFactor = survivalEffects.speedFactor;
   player.survivalAimTremor = survivalEffects.aimTremor;
   if (!mainMenuOpen && !graphicsMenu.isOpen && !creativePanelOpen
-    && !benchViewFrozen) player.update(dt);
+    && !benchViewFrozen && !resources.isDead) player.update(dt);
   // Travessia contínua (v16): saiu da costa no canal, a ilha de
   // destino começa a pré-montar em fatias; voltou para a ilha,
   // a pré-montagem é descartada e recomeça na próxima saída.
@@ -1321,7 +1321,9 @@ function animate(): void {
     flying: player.isFlying,
     swimFatigue: player.swimFatigue,
     survival: resources.survivalState(),
+    dead: resources.isDead,
   },
+  hostile: resources.hostileState(),
   resolutionScale: currentResolutionScale(),
   shadowDistance: effectiveGraphics.shadowDistance,
   crossing: {
@@ -1406,6 +1408,14 @@ function animate(): void {
 (window as unknown as {
   __ilhaFogo?: (seconds?: number) => unknown;
 }).__ilhaFogo = (seconds = 0) => resources.benchFire(seconds);
+(window as unknown as {
+  __ilhaHostil?: (species: string, seconds?: number) => unknown;
+}).__ilhaHostil = (species, seconds = 0) => resources.benchHostile(
+  species, player.position, seconds,
+);
+(window as unknown as {
+  __ilhaTocha?: (lit: boolean) => unknown;
+}).__ilhaTocha = (lit) => resources.benchTorch(lit);
 (window as unknown as {
   __ilhaView?: (
     view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,

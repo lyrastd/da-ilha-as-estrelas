@@ -8,6 +8,8 @@ import {
   animalWaterState, buriedSpots, carcassPrompt, carcassStage,
   compactStrokes, diggableSoil, excavationHit, fleeCommitment,
   groupAlarmDelay, habitatOk, huntDamage, initialAnimalSpots,
+  hostileDecision, hostileProfile, singedCoat, torchBurnDamage,
+  touchReaction,
   migrateCarcassParts, migrateCellsToStrokes, populationHealth,
   flightCruiseAltitude, resolveAnimalCollision, rollTemperament,
   rootAllowedDepression, stepFlightAltitude, stepFlightPose,
@@ -99,6 +101,8 @@ export interface Layer4Callbacks {
   save: () => void;
   /** Golpe escavado/aterrado: apoio de objetos/estruturas muda. */
   excavationChanged?: (x: number, z: number) => void;
+  /** Bicho hostil acertou o jogador (v11): dano no corpo. */
+  damagePlayer?: (species: Species, damage: number, pos: { x: number; y: number; z: number }) => void;
 }
 
 export interface AimedLayer4 {
@@ -114,7 +118,8 @@ export interface AimedLayer4 {
 }
 
 type AnimalState =
-  | 'pastar' | 'andar' | 'alerta' | 'fugir' | 'voar' | 'nadar' | 'preso' | 'morto' | 'sumido';
+  | 'pastar' | 'andar' | 'alerta' | 'fugir' | 'voar' | 'nadar' | 'preso' | 'morto' | 'sumido'
+  | 'atacar';
 
 interface Animal {
   species: Species;
@@ -210,6 +215,21 @@ interface Animal {
   scareX?: number;
   scareZ?: number;
   scareUntil?: number;
+  /** Tato (Camada 6 · v11): contato com o jogador e reação dele. */
+  touchingPlayer: boolean;
+  touchContactT: number;
+  touchCooldownT: number;
+  touchBackT: number;
+  touchAlertT: number;
+  touchLevel: number;
+  /** Pena/pelo/casco chamuscado pela tocha (0..1), sem incêndio. */
+  singed: number;
+  /** Hostilidade (v11): perseguição, preparação e respiro do golpe. */
+  aggressionT: number;
+  attackPhase: 'nenhuma' | 'preparando' | 'respiro';
+  attackT: number;
+  hostileCalmT: number;
+  threatWarned: boolean;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -284,6 +304,8 @@ const CARCASS_DIMS: Record<Species, {
   cabra: { len: 1.3, wid: 0.8, hgt: 1, cy: 0.78, headZ: 0.72 },
   garca: { len: 1, wid: 0.55, hgt: 0.95, cy: 0.8, headZ: 0.55 },
   borboleta: { len: 0.4, wid: 0.2, hgt: 0.15, cy: 0.05, headZ: 0.22 },
+  onca: { len: 1.55, wid: 0.72, hgt: 0.78, cy: 0.52, headZ: 0.82 },
+  javali: { len: 1.6, wid: 0.95, hgt: 0.95, cy: 0.62, headZ: 0.85 },
 };
 
 function buildCarcassOverlays(
@@ -1081,6 +1103,127 @@ function buildAnimalModel(
         wingGroup.add(tip);
         parts[side < 0 ? 'wingTipL' : 'wingTipR'] = tip;
         add(side < 0 ? 'wingL' : 'wingR', wingGroup, side * 0.16, 0.92, 0.04);
+      }
+      break;
+    }
+    case 'onca': {
+      // Corpo musculoso e baixo, pelagem dourada com rosetas
+      // escuras legíveis de longe — é o sinal de perigo da mata.
+      const spots: PartSpec[] = [];
+      const spotAt = (x: number, y: number, z: number, r: number) => {
+        spots.push([sph(r), 0x3a2812, x, y, z, 0, 0, 0, 1, 0.42, 1]);
+      };
+      for (const [x, y, z, r] of [
+        [-0.3, 0.92, 0.32, 0.085], [0.28, 0.95, 0.18, 0.075],
+        [-0.36, 0.78, -0.02, 0.09], [0.37, 0.8, -0.16, 0.085],
+        [-0.3, 0.9, -0.38, 0.08], [0.3, 0.92, -0.5, 0.075],
+        [0, 1.02, 0.05, 0.08], [-0.16, 1.0, -0.28, 0.07],
+        [0.18, 1.01, -0.42, 0.065], [0.05, 1.03, 0.42, 0.06],
+      ] as const) spotAt(x, y, z, r);
+      add('body', mergedMesh([
+        [sph(0.5), 0xd8a84e, 0, 0.68, -0.05, 0, 0, 0, 0.84, 0.86, 1.42],
+        [sph(0.42), 0xe2b45e, 0, 0.78, 0.3, 0, 0, 0, 0.88, 0.84, 1.0],
+        [sph(0.4), 0xd8a84e, 0, 0.72, -0.52, 0, 0, 0, 0.86, 0.86, 0.95],
+        [sph(0.4), 0xf0dcb0, 0, 0.44, -0.02, 0, 0, 0, 0.8, 0.6, 1.25],
+        [sph(0.24), 0xd8a84e, -0.34, 0.72, 0.36, 0, 0, 0.2, 0.62, 0.95, 1],
+        [sph(0.24), 0xd8a84e, 0.34, 0.72, 0.36, 0, 0, -0.2, 0.62, 0.95, 1],
+        [sph(0.27), 0xc9983e, -0.32, 0.74, -0.52, 0, 0, 0.18, 0.62, 0.95, 1],
+        [sph(0.27), 0xc9983e, 0.32, 0.74, -0.52, 0, 0, -0.18, 0.62, 0.95, 1],
+        ...spots,
+      ], mat));
+      const head = mergedMesh([
+        [sph(0.3), 0xe2b45e, 0, 0, 0.05, 0.08, 0, 0, 0.92, 0.9, 1.0],
+        [sph(0.2), 0xf0dcb0, 0, -0.14, 0.24, 0, 0, 0, 0.9, 0.72, 1.0],
+        [box(0.13, 0.07, 0.1), 0x8a4a3a, 0, -0.05, 0.42],
+        [box(0.2, 0.035, 0.06), 0x3a2812, 0, -0.2, 0.4],
+        [cone(0.035, 0.14), 0xfff6e0, -0.09, -0.26, 0.36, Math.PI],
+        [cone(0.035, 0.14), 0xfff6e0, 0.09, -0.26, 0.36, Math.PI],
+        [sph(0.11), 0xd8a84e, -0.22, 0.28, -0.08, 0, 0, 0.25, 1, 1, 0.55],
+        [sph(0.11), 0xd8a84e, 0.22, 0.28, -0.08, 0, 0, -0.25, 1, 1, 0.55],
+        [sph(0.06), 0x3a2812, -0.22, 0.3, -0.04, 0, 0, 0.25, 1, 1, 0.5],
+        [sph(0.06), 0x3a2812, 0.22, 0.3, -0.04, 0, 0, -0.25, 1, 1, 0.5],
+        [sph(0.045), 0x2a1a08, -0.16, 0.1, 0.3],
+        [sph(0.045), 0x2a1a08, 0.16, 0.1, 0.3],
+        [sph(0.05), 0x3a2812, -0.12, 0.3, 0.14, 0, 0, 0, 1, 0.5, 1],
+        [sph(0.05), 0x3a2812, 0.14, 0.32, 0.1, 0, 0, 0, 1, 0.5, 1],
+        [box(0.16, 0.04, 0.07), 0x3a2812, -0.16, 0.19, 0.32, 0, 0, 0.3],
+        [box(0.16, 0.04, 0.07), 0x3a2812, 0.16, 0.19, 0.32, 0, 0, -0.3],
+      ], mat);
+      add('head', head, 0, 0.78, 0.68);
+      const tail = noShadow(mergedMesh([
+        [cyl(0.045, 0.035, 0.72), 0xd8a84e, 0, -0.18, -0.3, 0.85],
+        [sph(0.055), 0x3a2812, 0, -0.34, -0.52, 0, 0, 0, 1, 0.7, 1],
+        [sph(0.06), 0xd8a84e, 0, -0.46, -0.62],
+        [sph(0.055), 0x3a2812, 0, -0.58, -0.7],
+      ], mat));
+      add('tail', tail, 0, 0.82, -0.82);
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          const leg = noShadow(mergedMesh([
+            [sph(0.15), 0xd8a84e, 0, -0.14, 0, 0, 0, 0, 0.8, 1.3, 0.95],
+            [cyl(0.065, 0.05, 0.44), 0xe2b45e, 0, -0.42, 0.01],
+            [sph(0.05), 0x3a2812, side * 0.06, -0.3, 0.05, 0, 0, 0, 0.7, 1, 1],
+            [box(0.15, 0.09, 0.22), 0xf0dcb0, 0, -0.68, 0.05],
+          ], mat));
+          add(
+            `${front ? 'legF' : 'legB'}${side < 0 ? 'L' : 'R'}`,
+            leg, side * 0.27, 0.72, front ? 0.44 : -0.52,
+          );
+        }
+      }
+      break;
+    }
+    case 'javali': {
+      // Maior e mais escuro que o porco do mato, ombro alto,
+      // crina eriçada e presas curvas bem visíveis de frente.
+      add('body', mergedMesh([
+        [sph(0.58), 0x4c3826, 0, 0.68, -0.05, 0, 0, 0, 0.94, 0.92, 1.34],
+        [sph(0.48), 0x5d4630, 0, 0.88, 0.2, 0, 0, 0, 0.94, 0.82, 1.05],
+        [sph(0.44), 0x543e2a, 0, 0.74, -0.52, 0, 0, 0, 0.9, 0.86, 0.95],
+        [cone(0.1, 0.42), 0x2e2014, 0, 1.28, 0.38, -0.4, 0, 0, 0.42, 1, 1],
+        [cone(0.1, 0.46), 0x2e2014, 0, 1.3, 0.1, -0.5, 0, 0, 0.42, 1, 1],
+        [cone(0.09, 0.4), 0x382818, 0, 1.24, -0.2, -0.6, 0, 0, 0.42, 1, 1],
+        [cone(0.08, 0.32), 0x382818, 0, 1.14, -0.48, -0.7, 0, 0, 0.42, 1, 1],
+        [sph(0.44), 0x6e543c, 0, 0.44, -0.05, 0, 0, 0, 0.88, 0.62, 1.2],
+        [sph(0.28), 0x5d4630, -0.38, 0.82, 0.32, 0, 0, 0.25, 0.55, 0.9, 1],
+        [sph(0.28), 0x5d4630, 0.38, 0.82, 0.32, 0, 0, -0.25, 0.55, 0.9, 1],
+      ], mat));
+      const head = mergedMesh([
+        [sph(0.36), 0x5d4630, 0, 0, 0.08, 0.14, 0, 0, 0.9, 0.94, 1.08],
+        [cone(0.26, 0.48), 0x543e2a, 0, -0.1, 0.42, Math.PI / 2 + 0.2, 0, 0, 0.88, 1, 1],
+        [cyl(0.14, 0.17, 0.17), 0xa87a68, 0, -0.16, 0.64, Math.PI / 2 + 0.2],
+        [sph(0.035), 0x5d4038, -0.06, -0.15, 0.73],
+        [sph(0.035), 0x5d4038, 0.06, -0.15, 0.73],
+        // Presas grandes curvadas para cima, o sinal do javali.
+        [cone(0.045, 0.42), 0xf7ecd2, -0.2, -0.02, 0.52, 0.35, 0, 0.62],
+        [cone(0.045, 0.42), 0xf7ecd2, 0.2, -0.02, 0.52, 0.35, 0, -0.62],
+        [cone(0.13, 0.34), 0x463222, -0.24, 0.36, -0.04, -0.3, 0, 0.45, 0.72, 1, 1],
+        [cone(0.13, 0.34), 0x463222, 0.24, 0.36, -0.04, -0.3, 0, -0.45, 0.72, 1, 1],
+        [sph(0.045), 0x1e140c, -0.22, 0.13, 0.32],
+        [sph(0.045), 0x1e140c, 0.22, 0.13, 0.32],
+        [box(0.22, 0.05, 0.09), 0x2e2014, -0.19, 0.23, 0.32, 0, 0, 0.3],
+        [box(0.22, 0.05, 0.09), 0x2e2014, 0.19, 0.23, 0.32, 0, 0, -0.3],
+        [sph(0.15), 0x8a6a4e, -0.26, -0.1, 0.24, 0, 0, 0.2, 0.7, 0.9, 1],
+        [sph(0.15), 0x8a6a4e, 0.26, -0.1, 0.24, 0, 0, -0.2, 0.7, 0.9, 1],
+      ], mat);
+      add('head', head, 0, 0.76, 0.66);
+      const tail = noShadow(mergedMesh([
+        [cyl(0.03, 0.02, 0.4), 0x463222, 0, -0.12, -0.14, 0.8],
+        [sph(0.08), 0x2e2014, 0, -0.32, -0.28, 0, 0, 0, 0.8, 1.3, 0.8],
+      ], mat));
+      add('tail', tail, 0, 0.9, -0.84);
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          const leg = noShadow(mergedMesh([
+            [sph(0.17), 0x4c3826, 0, -0.12, 0, 0, 0, 0, 0.8, 1.25, 0.95],
+            [cyl(0.08, 0.058, 0.44), 0x463222, 0, -0.4, 0.01],
+            [box(0.15, 0.09, 0.21), 0x2e2014, 0, -0.65, 0.05],
+          ], mat));
+          add(
+            `${front ? 'legF' : 'legB'}${side < 0 ? 'L' : 'R'}`,
+            leg, side * 0.31, 0.7, front ? 0.45 : -0.53,
+          );
+        }
       }
       break;
     }
@@ -2436,6 +2579,11 @@ export class Wildlife {
         return coast.inland > -7 && coast.inland < 15;
       case 'borboleta':
         return coast.inland > 5;
+      case 'onca':
+        // Mata do interior, longe da praia do nascimento.
+        return coast.inland > 16;
+      case 'javali':
+        return coast.inland > 12;
     }
   }
 
@@ -2513,6 +2661,7 @@ export class Wildlife {
       porco: [1.15, 0.25], peixe: [0.74, 0.16],
       lagarto: [1.05, 0.25], cabra: [1.02, 0.18],
       garca: [1.02, 0.16], borboleta: [1.15, 0.3],
+      onca: [1.08, 0.14], javali: [1.12, 0.16],
     };
     const [base, spread] = scaleBase[species];
     const scale = base + rng() * spread;
@@ -2568,6 +2717,10 @@ export class Wildlife {
       avoidSide: rng() < 0.5 ? -1 : 1,
       fallVy: 0, fallStartY: 0, airborne: false,
       carryingPlayer: false, rideShake: 0, rideShakePhase: rng() * 10,
+      touchingPlayer: false, touchContactT: 0, touchCooldownT: 0,
+      touchBackT: 0, touchAlertT: 0, touchLevel: 0, singed: 0,
+      aggressionT: 0, attackPhase: 'nenhuma', attackT: 0,
+      hostileCalmT: 0, threatWarned: false,
     };
     this.placeOnGround(animal, 0, true);
     this.animateAnimal(animal, 0, flying ? SPECIES[species].walkSpeed : 0);
@@ -2762,6 +2915,17 @@ export class Wildlife {
     animal.distractedT = 0;
     animal.vigilanceT = 0.8 + animal.rng() * 2.4;
     animal.alertPose = 0;
+    animal.touchingPlayer = false;
+    animal.touchContactT = 0;
+    animal.touchCooldownT = 0;
+    animal.touchBackT = 0;
+    animal.touchAlertT = 0;
+    animal.touchLevel = 0;
+    animal.aggressionT = 0;
+    animal.attackPhase = 'nenhuma';
+    animal.attackT = 0;
+    animal.hostileCalmT = 0;
+    animal.threatWarned = false;
   }
 
   /**
@@ -2782,6 +2946,10 @@ export class Wildlife {
       animal.fleeT = commitment.duration;
     }
     animal.genericAlertT = 0;
+    animal.aggressionT = 0;
+    animal.attackPhase = 'nenhuma';
+    animal.attackT = 0;
+    animal.threatWarned = false;
   }
 
   /**
@@ -2858,6 +3026,274 @@ export class Wildlife {
       }
       mate.pendingAlarmStrength = Math.max(mate.pendingAlarmStrength, strength);
     }
+  }
+
+  /** Jogador ao alcance do corpo do bicho (não em torre/barco alto). */
+  private playerReachable(animal: Animal, playerPos: THREE.Vector3): boolean {
+    const feetY = playerPos.y - CONFIG.player.eyeHeight;
+    const animalFeet = this.animalFeetY(animal);
+    const top = animalFeet
+      + animalBodyTopOffset(animal.species) * animal.scale;
+    return feetY < top + 0.55 && feetY + 1.7 > animalFeet - 0.25;
+  }
+
+  /**
+   * Tato (Camada 6 · v11): encostar no bicho é percebido pelo
+   * corpo, mesmo sem ele ver o jogador. A reação vem da lógica
+   * pura (espécie, temperamento, velocidade da encostada e
+   * pressão sustentada): calmo levanta a cabeça e olha para
+   * quem encostou, afasta recua de lado, foge identifica e
+   * dispara com o atraso curto do tato. Som só no contato que
+   * dispara/escala a reação, com respiro contra repetição.
+   */
+  private updateTouch(
+    animal: Animal,
+    dt: number,
+    playerPos: THREE.Vector3,
+    playerSpeed: number,
+    distPlayer: number,
+  ): { level: 'calmo' | 'afasta' | 'foge'; firm: boolean } | null {
+    animal.touchCooldownT = Math.max(0, animal.touchCooldownT - dt);
+    animal.touchBackT = Math.max(0, animal.touchBackT - dt);
+    animal.touchAlertT = Math.max(0, animal.touchAlertT - dt);
+    animal.hostileCalmT = Math.max(0, animal.hostileCalmT - dt);
+    if (animal.carryingPlayer || animal.state === 'preso'
+      || (animal.state === 'voar' && animal.species !== 'borboleta')) {
+      animal.touchingPlayer = false;
+      animal.touchContactT = 0;
+      return null;
+    }
+    const spec = SPECIES[animal.species];
+    const contactRadius = spec.bodyRadius * animal.scale + 0.38;
+    const contact = distPlayer <= contactRadius
+      && this.playerReachable(animal, playerPos);
+    if (!contact) {
+      animal.touchingPlayer = false;
+      animal.touchContactT = Math.max(0, animal.touchContactT - dt * 2.5);
+      if (animal.touchContactT <= 0) animal.touchLevel = 0;
+      return null;
+    }
+    const newContact = !animal.touchingPlayer;
+    animal.touchingPlayer = true;
+    animal.touchContactT += dt;
+    const approach = Math.max(playerSpeed, animal.speed);
+    const reaction = touchReaction(animal.species, animal.temperament, {
+      approachSpeed: approach,
+      contactSeconds: animal.touchContactT,
+      wounded: animal.wounded,
+    });
+    const rank = reaction.level === 'foge' ? 3
+      : reaction.level === 'afasta' ? 2 : 1;
+    const firm = reaction.level === 'foge'
+      || animal.touchContactT > 1.3 || approach > 4.5;
+    const trigger = newContact
+      || (animal.touchCooldownT <= 0 && rank > animal.touchLevel)
+      || (animal.touchCooldownT <= 0 && rank >= 2);
+    if (!trigger) return { level: reaction.level, firm };
+    animal.touchLevel = Math.max(animal.touchLevel, rank);
+    animal.touchCooldownT = 1.4;
+    const pos = animal.group.position;
+    const bearing = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+    animal.gazeTarget = bearing;
+    animal.gazeHeading = bearing;
+    animal.distractedT = 0;
+    animal.vigilanceT = Math.max(animal.vigilanceT, 2.2);
+    animal.touchAlertT = 1.4;
+    animal.suspicion = Math.max(
+      animal.suspicion,
+      animal.temperament.threshold * reaction.suspicionShare,
+    );
+    sounds.touchAnimal(animal.species, pos, reaction.intensity);
+    if (reaction.level === 'afasta') {
+      animal.touchBackT = Math.max(
+        animal.touchBackT, reaction.backAwaySeconds,
+      );
+    } else if (reaction.level === 'foge'
+      && animal.aggressionT <= 0
+      && animal.fleeDistance <= 0) {
+      // Sentiu e concluiu: identifica pelo tato e foge com o
+      // atraso curto dele (hostil pode trocar fuga por ataque
+      // logo depois, na decisão de hostilidade).
+      animal.identified = true;
+      animal.suspicion = Math.max(
+        animal.suspicion, animal.temperament.threshold,
+      );
+      if (animal.reactionT === null) {
+        animal.reactionT = reaction.reactionDelay;
+      }
+      this.alertGroup(animal, 1.2);
+    }
+    return { level: reaction.level, firm };
+  }
+
+  /** Decisão hostil deste quadro, com o contexto do mundo. */
+  private hostileDecisionFor(
+    animal: Animal,
+    distPlayer: number,
+    playerSpeed: number,
+    touchedFirm: boolean,
+    night: boolean,
+  ): 'atacar' | 'fugir' | 'observar' {
+    if (!hostileProfile(animal.species)) return 'observar';
+    if (animal.hostileCalmT > 0 && !animal.wounded && !touchedFirm) {
+      return 'observar';
+    }
+    const cornered = distPlayer < 3.4 && playerSpeed > 3;
+    return hostileDecision(animal.species, {
+      distance: distPlayer,
+      identified: animal.identified,
+      wounded: animal.wounded,
+      hpShare: animal.hp / SPECIES[animal.species].hp,
+      touched: touchedFirm,
+      cornered,
+      night,
+    });
+  }
+
+  /** Entra em agressão: encara, avisa e passa a perseguir. */
+  private enterAggression(animal: Animal): void {
+    if (animal.aggressionT > 0) return;
+    animal.aggressionT = 0.0001;
+    animal.attackPhase = 'nenhuma';
+    animal.attackT = 0;
+    animal.fleeT = 0;
+    animal.fleeDistance = 0;
+    animal.reactionT = null;
+    animal.state = 'atacar';
+    animal.identified = true;
+    animal.suspicion = Math.max(
+      animal.suspicion, animal.temperament.threshold,
+    );
+    animal.distractedT = 0;
+    if (!animal.threatWarned) {
+      animal.threatWarned = true;
+      const spec = SPECIES[animal.species];
+      sounds.hostileThreat(animal.species, animal.group.position);
+      this.cb.discover('hostil');
+      this.cb.popup(
+        animal.species === 'onca'
+          ? 'A onça-pintada identificou você — corra ou se defenda!'
+          : animal.species === 'javali'
+            ? 'O javali vai investir — saia da frente ou se defenda!'
+            : `O ${spec.label.toLowerCase()} se defendeu — recue!`,
+        animal.species,
+      );
+    }
+  }
+
+  /** Desiste da agressão: acalma por um tempo ou foge de vez. */
+  private breakAggression(animal: Animal, flee: boolean): void {
+    animal.aggressionT = 0;
+    animal.attackPhase = 'nenhuma';
+    animal.attackT = 0;
+    animal.threatWarned = false;
+    animal.hostileCalmT = flee ? 2 : 7;
+    if (flee && animal.state !== 'preso' && animal.state !== 'voar') {
+      animal.identified = true;
+      this.startFlee(animal);
+      animal.state = 'fugir';
+    } else if (animal.state === 'atacar') {
+      animal.state = 'alerta';
+      animal.identified = false;
+      animal.suspicion = Math.min(
+        animal.suspicion, animal.temperament.threshold * 0.45,
+      );
+    }
+  }
+
+  /**
+   * Perseguição e golpe do hostil: aproxima (onça espreita de
+   * longe e dispara de perto), prepara o golpe de forma legível
+   * — agacha, rosna/funga, raspa — e só acerta se o jogador
+   * continuar no alcance; depois respira, que é a janela para
+   * fugir ou defender com a ferramenta. Correr escapa: nenhum
+   * hostil corre mais que o jogador em fuga.
+   */
+  private updateAggression(
+    animal: Animal,
+    dt: number,
+    playerPos: THREE.Vector3,
+    distPlayer: number,
+  ): void {
+    const profile = hostileProfile(animal.species);
+    if (!profile) return;
+    const pos = animal.group.position;
+    animal.aggressionT += dt;
+    animal.state = 'atacar';
+    animal.alertPose = lerp(animal.alertPose, 1, Math.min(1, dt * 6));
+    const bearing = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+    animal.gazeTarget = bearing;
+    animal.gazeHeading = bearing;
+    const maxTime = profile.kind === 'predador' ? 32 : 16;
+    if (distPlayer > profile.giveUpDistance
+      || animal.aggressionT > maxTime
+      || !this.playerReachable(animal, playerPos)) {
+      // Escapou: longe demais, tempo demais ou subiu onde o
+      // bicho não alcança (torre, pedra alta, convés).
+      this.breakAggression(animal, false);
+      this.placeOnGround(animal, dt);
+      this.animateAnimal(animal, dt, animal.speed);
+      return;
+    }
+    const dir = {
+      x: Math.sin(bearing), z: Math.cos(bearing),
+    };
+    if (animal.attackPhase === 'preparando') {
+      animal.attackT -= dt;
+      animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 8));
+      animal.phase += dt * 3;
+      // Encara o jogador preparando: corpo vira para ele.
+      const turn = this.angleDelta(animal.heading, bearing);
+      animal.heading += clamp(turn, -2.6 * dt, 2.6 * dt);
+      if (animal.attackT <= 0) {
+        animal.attackPhase = 'respiro';
+        animal.attackT = profile.cooldownSeconds;
+        if (distPlayer <= profile.strikeRange + 0.65
+          && this.playerReachable(animal, playerPos)) {
+          sounds.hostileAttack(animal.species, pos);
+          this.cb.damagePlayer?.(animal.species, profile.damage, {
+            x: pos.x, y: pos.y, z: pos.z,
+          });
+        } else {
+          // Golpe no vazio: o jogador saiu do alcance a tempo.
+          sounds.hostileThreat(animal.species, pos);
+        }
+      }
+      this.placeOnGround(animal, dt);
+      this.animateAnimal(animal, dt, animal.speed);
+      return;
+    }
+    if (animal.attackPhase === 'respiro') {
+      animal.attackT -= dt;
+      if (animal.attackT <= 0) animal.attackPhase = 'nenhuma';
+      // Respirando, recua um passo ou cerca devagar.
+      const back = distPlayer < profile.strikeRange * 0.9;
+      this.moveAnimal(
+        animal,
+        back ? { x: -dir.x, z: -dir.z } : dir,
+        back ? SPECIES[animal.species].walkSpeed * 0.8
+          : SPECIES[animal.species].walkSpeed * 1.15,
+        dt,
+      );
+      this.placeOnGround(animal, dt);
+      this.animateAnimal(animal, dt, animal.speed);
+      return;
+    }
+    if (distPlayer <= profile.strikeRange + 0.3) {
+      animal.attackPhase = 'preparando';
+      animal.attackT = profile.windupSeconds;
+      sounds.hostileThreat(animal.species, pos);
+      this.placeOnGround(animal, dt);
+      this.animateAnimal(animal, dt, 0);
+      return;
+    }
+    // Aproximação: predador espreita de longe (mais devagar,
+    // corpo baixo) e dispara quando chega perto.
+    const stalking = profile.kind === 'predador' && distPlayer > 13;
+    const speed = stalking ? 3.1 : profile.chaseSpeed;
+    this.moveAnimal(animal, dir, speed, dt);
+    this.placeOnGround(animal, dt);
+    this.animateAnimal(animal, dt, animal.speed);
   }
 
   /** Diferença angular assinada de `from` para `to`, em [-π, π]. */
@@ -2992,6 +3428,12 @@ export class Wildlife {
         animal.distractedT = 0;
         animal.vigilanceT = Math.max(animal.vigilanceT, 1.6);
       }
+    } else if (animal.touchAlertT > 0) {
+      // Tato: sabe exatamente de onde veio o encostão e olha
+      // para lá, mesmo fora do cone de visão.
+      animal.gazeTarget = bearing;
+      animal.gazeTimer = Math.max(animal.gazeTimer, 0.8);
+      animal.genericAlertT = 0;
     } else if (step.audible
       || animal.suspicion > animal.temperament.threshold * 0.22) {
       animal.gazeTimer -= dt;
@@ -3719,6 +4161,71 @@ export class Wildlife {
     };
   }
 
+  /** Estado dos hostis e do tato para bancada/estatística (v11). */
+  hostileState(): Array<Record<string, unknown>> {
+    return this.animals
+      .filter((a) => hostileProfile(a.species)
+        || a.touchingPlayer || a.singed > 0)
+      .map((a) => ({
+        species: a.species,
+        state: a.state,
+        hp: Number(a.hp.toFixed(2)),
+        identified: a.identified,
+        aggressionT: Number(a.aggressionT.toFixed(2)),
+        attackPhase: a.attackPhase,
+        touching: a.touchingPlayer,
+        singed: Number(a.singed.toFixed(2)),
+        x: Number(a.group.position.x.toFixed(1)),
+        z: Number(a.group.position.z.toFixed(1)),
+      }));
+  }
+
+  /**
+   * Bancada v11: traz um hostil para a frente do jogador, já
+   * identificado, para close e simulação de ataque/defesa.
+   */
+  benchPlaceHostile(
+    species: Species,
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    distance = 7,
+  ): Record<string, unknown> | null {
+    const animal = this.animals.find((a) => a.species === species
+      && a.state !== 'morto' && a.state !== 'sumido');
+    if (!animal) return null;
+    const dir = tmpVec.set(camDir.x, 0, camDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    animal.group.position.set(
+      playerPos.x + dir.x * distance, 0, playerPos.z + dir.z * distance,
+    );
+    animal.heading = Math.atan2(-dir.x, -dir.z);
+    animal.gazeHeading = animal.heading;
+    animal.gazeTarget = animal.heading;
+    animal.hp = SPECIES[species].hp;
+    animal.wounded = false;
+    animal.singed = 0;
+    animal.material.color.setHex(0xffffff);
+    animal.material.emissive.setHex(0x000000);
+    animal.identified = true;
+    animal.suspicion = animal.temperament.threshold;
+    animal.hostileCalmT = 0;
+    animal.streamAwake = true;
+    animal.group.visible = true;
+    this.placeOnGround(animal, 0, true);
+    this.enterAggression(animal);
+    return {
+      species,
+      x: animal.group.position.x,
+      y: animal.group.position.y,
+      z: animal.group.position.z,
+      view: {
+        x: playerPos.x, y: playerPos.y, z: playerPos.z,
+        yaw: Math.atan2(-dir.x, -dir.z), pitch: -0.1,
+      },
+    };
+  }
+
   /**
    * Colisores dos bichos para o jogador: corpo sólido de verdade.
    * Bicho maior tem folga de escalada no topo (pular entra sobre
@@ -4186,7 +4693,10 @@ export class Wildlife {
 
       if (animal.flashT > 0) {
         animal.flashT -= dt;
-        animal.material.emissive.setHex(animal.flashT > 0 ? 0x7a1a10 : 0x000000);
+        animal.material.emissive.setHex(
+          animal.flashT > 0 ? 0x7a1a10
+            : animal.singed > 0 ? 0x2a1408 : 0x000000,
+        );
       }
 
       if (animal.state === 'sumido') {
@@ -4237,6 +4747,7 @@ export class Wildlife {
         this.simScheduler = new SimScheduler(this.animals.length);
       }
       const urgent = animal.carryingPlayer
+        || animal.aggressionT > 0 || distPlayer < 3.2
         || animal.identified || animal.reactionT !== null
         || animal.state === 'preso' || animal.state === 'fugir'
         || animal.airborne
@@ -4255,6 +4766,7 @@ export class Wildlife {
       {
         const fleeingNow = animal.fleeDistance > 0 && animal.fleeT > 0;
         const soundKey = animal.state === 'preso' ? 'fosso'
+          : animal.state === 'atacar' ? 'alerta'
           : fleeingNow ? 'fuga'
           : animal.state === 'alerta' ? 'alerta'
           : 'calmo';
@@ -4331,10 +4843,35 @@ export class Wildlife {
         || this.separateAnimal(animal)) {
         this.placeOnGround(animal, 0, true);
       }
+      // Tato antes da percepção: encostar é estímulo do corpo,
+      // mesmo com o jogador fora do campo de visão.
+      const touch = this.updateTouch(
+        animal, dtTick, playerPos, playerSpeed, distPlayer,
+      );
       const perception = this.updatePerception(
         animal, dtTick, playerPos, playerSpeed, distPlayer,
       );
-      const fleeing = perception.fleeing;
+      let fleeing = perception.fleeing;
+      // Hostilidade depois de perceber: quem identificou (ou
+      // foi encostado/ferido) pode trocar a fuga pelo ataque.
+      const hostile = hostileProfile(animal.species);
+      if (hostile && animal.state !== 'voar') {
+        const decision = this.hostileDecisionFor(
+          animal, distPlayer, playerSpeed, !!touch?.firm, night,
+        );
+        if (decision === 'atacar'
+          && this.playerReachable(animal, playerPos)) {
+          this.enterAggression(animal);
+          fleeing = false;
+        } else if (decision === 'fugir' && animal.aggressionT > 0) {
+          this.breakAggression(animal, true);
+          fleeing = true;
+        }
+      }
+      if (animal.aggressionT > 0) {
+        this.updateAggression(animal, dtTick, playerPos, distPlayer);
+        continue;
+      }
       const visualAlert = !fleeing && animal.state !== 'voar'
         && (animal.identified
           || (perception.inView
@@ -4525,6 +5062,19 @@ export class Wildlife {
         animal.timer = Math.max(animal.timer, 2.5);
       }
 
+      if (!fleeing && animal.touchBackT > 0) {
+        // Afastou pelo tato: recua de lado olhando quem encostou,
+        // sem virar fuga — encostada devagar em bicho calmo não
+        // dispara a debandada.
+        animal.state = 'alerta';
+        const dir = this.fleeDirection(animal, playerPos);
+        this.moveAnimal(
+          animal, dir, spec.walkSpeed * 1.45, dtTick,
+        );
+        this.placeOnGround(animal, dtTick);
+        this.animateAnimal(animal, dtTick, animal.speed);
+        continue;
+      }
       if (fleeing) {
         animal.state = waterNow.state === 'nadar' || waterNow.state === 'flutuar'
           ? 'nadar' : 'fugir';
@@ -4899,6 +5449,49 @@ export class Wildlife {
           if (p.wingTipR) p.wingTipR.rotation.z = lerp(p.wingTipR.rotation.z, -0.35, fold);
         }
       }
+    } else if (animal.species === 'onca' || animal.species === 'javali') {
+      // Quadrúpede hostil: passada de porco/cabra, mas cabeça
+      // baixa e corpo tenso no alerta; preparando o golpe,
+      // agacha e fixa o olhar — a ameaça se lê antes do dano.
+      const amp = lerp(0.5, 0.78, fleeBlend)
+        * (1 + effort * 0.35 + (swimming ? 0.45 : 0));
+      const walkOffsets = { legFL: 0, legBR: Math.PI / 2, legFR: Math.PI, legBL: Math.PI * 1.5 };
+      const trotOffsets = { legFL: 0, legBR: 0, legFR: Math.PI, legBL: Math.PI };
+      for (const name of Object.keys(walkOffsets) as Array<keyof typeof walkOffsets>) {
+        legSwing(name, lerp(walkOffsets[name], trotOffsets[name], fleeBlend), amp);
+      }
+      const preparing = animal.attackPhase === 'preparando';
+      const crouch = preparing ? 0.09 : alert * 0.04;
+      if (p.body) {
+        p.body.position.y = (moving
+          ? Math.abs(Math.sin(phase)) * lerp(0.025, 0.065, fleeBlend)
+          : Math.sin(this.elapsed * 1.6 + phase) * 0.008) - crouch;
+        p.body.rotation.z = moving ? Math.sin(phase) * 0.04 : 0;
+        p.body.rotation.x = (moving ? Math.sin(phase * 2) * 0.03 * fleeBlend : 0)
+          + crouch * 0.7 + effort * 0.12;
+        p.body.scale.set(1 + alert * 0.03, 1 - crouch * 0.35, 1);
+      }
+      if (p.head) {
+        const graze = animal.species === 'javali'
+          && animal.state === 'pastar' && distracted
+          ? Math.max(0, Math.sin(this.elapsed * 0.85 + phase)) * 0.4
+          : 0;
+        p.head.rotation.y = gazeOffset * (1 - fleeBlend * 0.6);
+        p.head.rotation.x = graze + alert * 0.16
+          + (preparing ? 0.22 : 0)
+          + (moving ? Math.sin(phase + 0.7) * 0.08 : 0);
+        p.head.position.y = (animal.species === 'onca' ? 0.78 : 0.76)
+          - graze * 0.2 - crouch * 0.8;
+        p.head.position.z = (animal.species === 'onca' ? 0.68 : 0.66)
+          + graze * 0.1 + (preparing ? 0.06 : 0);
+      }
+      if (p.tail) {
+        // Cauda da onça chicoteia no alerta; a do javali balança.
+        p.tail.rotation.y = Math.sin(
+          this.elapsed * (animal.species === 'onca' ? 2.2 + alert * 2.4 : 3),
+        ) * (0.25 + alert * 0.4);
+        p.tail.rotation.x = alert * 0.25;
+      }
     } else if (animal.species === 'lagarto') {
       const amp = lerp(0.55, 0.8, fleeBlend) * (1 + effort * 0.35 + (swimming ? 0.5 : 0));
       legSwing('legFL', 0, amp);
@@ -5004,24 +5597,19 @@ export class Wildlife {
   }
   // --- Caça e coleta ---------------------------------------------------------
 
-  /**
-   * Golpe da ferramenta equipada: acerta o animal mirado dentro do
-   * alcance. Devolve true se acertou (quem chama desgasta a
-   * ferramenta e anima o golpe).
-   */
-  tryHit(
-    kind: ToolKind,
-    integrity: number,
+  /** Bicho vivo mirado dentro do alcance, o mais bem alinhado. */
+  private pickAimedAnimal(
     playerPos: THREE.Vector3,
     camDir: THREE.Vector3,
     reach: number,
-  ): boolean {
+    includeButterfly = false,
+  ): Animal | null {
     let best: Animal | null = null;
     let bestScore = Infinity;
     for (const animal of this.animals) {
       if (animal.state === 'morto' || animal.state === 'sumido') continue;
       const spec = SPECIES[animal.species];
-      if (!spec.huntable) continue; // borboleta é decorativa
+      if (!spec.huntable && !includeButterfly) continue;
       const pos = animal.group.position.clone();
       pos.y += spec.bodyHeight * animal.scale;
       tmpVec.copy(pos).sub(playerPos);
@@ -5036,34 +5624,92 @@ export class Wildlife {
         best = animal;
       }
     }
-    if (!best) return false;
+    return best;
+  }
+
+  /**
+   * Dano num bicho, comum ao golpe de caça e à queimadura de
+   * tocha: identifica o perigo, interrompe a preparação do
+   * ataque hostil (defesa com ferramenta funciona), e a
+   * resposta vem da decisão — fugir, ou atacar de volta se for
+   * hostil/defensivo e ainda tiver corpo para isso. Queimadura
+   * sempre espanta: chama na cara faz até a onça recuar.
+   */
+  private damageAnimal(
+    best: Animal,
+    damage: number,
+    playerPos: THREE.Vector3,
+    burn: boolean,
+  ): void {
     const spec = SPECIES[best.species];
-    best.hp -= huntDamage(kind, integrity);
+    best.hp -= damage;
     best.flashT = 0.22;
     best.wounded = true;
-    // O golpe identifica o perigo na hora do impacto, mas a
-    // resposta ainda tem o atraso curto do indivíduo; o grupo
-    // recebe o alarme agendado, cada um no seu tempo.
     best.suspicion = Math.max(best.suspicion, best.temperament.threshold);
     best.identified = true;
     best.distractedT = 0;
     best.gazeTarget = Math.atan2(playerPos.x - best.group.position.x,
       playerPos.z - best.group.position.z);
-    if (best.state !== 'preso' && best.state !== 'fugir' && best.state !== 'voar') {
-      best.reactionT = 0.08 + best.rng() * 0.16
-        * (1.15 - best.temperament.reaction * 0.6);
-      best.state = 'alerta';
-    } else if (best.state === 'fugir' || best.state === 'voar') {
-      // Golpe fugindo estende o compromisso da fuga dele.
+    // Defesa: acertar quem preparava o golpe cancela o golpe.
+    if (best.attackPhase === 'preparando') {
+      best.attackPhase = 'respiro';
+      best.attackT = Math.max(best.attackT, 0.9);
+    }
+    const dist = Math.hypot(
+      best.group.position.x - playerPos.x,
+      best.group.position.z - playerPos.z,
+    );
+    const profile = hostileProfile(best.species);
+    const hpShare = best.hp / spec.hp;
+    const strongHit = damage >= 2.1;
+    if (best.hp > 0 && best.state !== 'preso' && best.state !== 'voar') {
+      if (burn || (profile && (hpShare <= profile.fleeBelowHpShare
+        || strongHit))) {
+        // Chama ou golpe forte/muito ferido: desiste e foge.
+        this.breakAggression(best, true);
+        best.hostileCalmT = Math.max(best.hostileCalmT, burn ? 6 : 3);
+      } else if (profile && this.hostileDecisionFor(
+        best, dist, 0, false, false,
+      ) === 'atacar') {
+        this.enterAggression(best);
+      } else if (best.state !== 'fugir') {
+        best.reactionT = 0.08 + best.rng() * 0.16
+          * (1.15 - best.temperament.reaction * 0.6);
+        best.state = 'alerta';
+      } else {
+        this.startFlee(best, true);
+      }
+    } else if (best.hp > 0
+      && (best.state === 'fugir' || best.state === 'voar')) {
       this.startFlee(best, true);
     }
     this.alertGroup(best, 1.6);
-    sounds.impact('carne', best.group.position);
-    sounds.animal(
-      best.species, best.hp <= 0 ? 'morto' : 'atingido', best.group.position,
-    );
+    if (burn) {
+      sounds.burnAnimal(best.species, best.group.position);
+    } else {
+      sounds.impact('carne', best.group.position);
+      sounds.animal(
+        best.species, best.hp <= 0 ? 'morto' : 'atingido',
+        best.group.position,
+      );
+    }
     this.cb.discover('caca');
-    if (best.hp <= 0) {
+    if (best.hp <= 0 && !spec.huntable) {
+      // Borboleta queimada cai chamuscada e some: decorativa,
+      // nunca vira carcaça coletável.
+      best.state = 'sumido';
+      best.carcassParts = [];
+      best.speed = 0;
+      best.aggressionT = 0;
+      best.attackPhase = 'nenhuma';
+      best.group.visible = false;
+      best.respawnAt = Date.now() + (240 + best.rng() * 180) * 1000;
+      this.cb.popup(
+        `${spec.label} caiu com as asas chamuscadas`,
+        best.species,
+      );
+      this.cb.save();
+    } else if (best.hp <= 0) {
       best.state = 'morto';
       best.carcassParts = [...spec.yields];
       best.expiresAt = Date.now() + 10 * 60 * 1000;
@@ -5072,14 +5718,74 @@ export class Wildlife {
       best.alertPose = 0;
       best.reactionT = null;
       best.pendingAlarmT = null;
+      best.aggressionT = 0;
+      best.attackPhase = 'nenhuma';
       this.applyCarcassStage(best);
       this.placeOnGround(best, 0, true);
       this.animateAnimal(best, 0, 0);
-      this.cb.popup(`${spec.label} abatido — ${carcassPrompt(best.carcassParts[0], best.species).toLowerCase()}`, best.species);
+      this.cb.popup(
+        spec.yields.length
+          ? `${spec.label} abatido — ${carcassPrompt(best.carcassParts[0], best.species).toLowerCase()}`
+          : `${spec.label} abatido`,
+        best.species,
+      );
       this.cb.save();
+    } else if (burn) {
+      const coat = singedCoat(best.species);
+      const coatLabel = coat === 'pena' ? 'penas chamuscadas'
+        : coat === 'pelo' ? 'pelo chamuscado'
+        : coat === 'casco' ? 'casco chamuscado'
+        : coat === 'escama' ? 'escamas chamuscadas' : 'pele chamuscada';
+      this.cb.popup(
+        `Queimou o ${spec.label.toLowerCase()} — ${coatLabel}, ele fugiu`,
+        best.species,
+      );
     } else {
       this.cb.popup(`Acertou: ${spec.label.toLowerCase()}`, best.species);
     }
+  }
+
+  /**
+   * Golpe da ferramenta equipada: acerta o animal mirado dentro do
+   * alcance. Devolve true se acertou (quem chama desgasta a
+   * ferramenta e anima o golpe).
+   */
+  tryHit(
+    kind: ToolKind,
+    integrity: number,
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    reach: number,
+  ): boolean {
+    const best = this.pickAimedAnimal(playerPos, camDir, reach);
+    if (!best) return false;
+    this.damageAnimal(best, huntDamage(kind, integrity), playerPos, false);
+    return true;
+  }
+
+  /**
+   * Clicar com a tocha acesa no bicho (v11): queima de verdade
+   * — dano de queimadura, pena/pelo/casco chamuscado visível no
+   * corpo enquanto o indivíduo vive, e fuga. O bicho não vira
+   * incêndio: nenhuma chama nasce nele nem se espalha.
+   */
+  tryBurnWithTorch(
+    integrity: number,
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    reach: number,
+  ): boolean {
+    const best = this.pickAimedAnimal(playerPos, camDir, reach, true);
+    if (!best) return false;
+    best.singed = Math.min(1, best.singed + 0.6);
+    // Chamuscado legível: corpo escurece e ganha brasa fosca,
+    // sem apagar a leitura da espécie nem virar fogo.
+    const shade = 1 - best.singed * 0.42;
+    best.material.color.setRGB(shade, shade * 0.9, shade * 0.82);
+    best.material.emissive.setHex(0x2a1408);
+    this.damageAnimal(
+      best, torchBurnDamage(best.species, integrity), playerPos, true,
+    );
     return true;
   }
 
@@ -5231,6 +5937,7 @@ export class Wildlife {
     for (const [name, part] of Object.entries(animal.parts)) {
       part.visible = name !== 'carcassMeat' && name !== 'carcassSkeleton';
     }
+    animal.singed = 0;
     animal.material.color.setHex(0xffffff);
     animal.material.emissive.setHex(0x000000);
   }

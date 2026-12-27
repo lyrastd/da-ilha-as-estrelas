@@ -342,6 +342,54 @@ export function drinkWater(
   };
 }
 
+export interface DamageResult {
+  state: SurvivalState;
+  /** O golpe zerou o corpo: morte de verdade, não desmaio. */
+  died: boolean;
+  /** Saúde restante depois do golpe (0–100). */
+  health: number;
+}
+
+/**
+ * Dano de bicho hostil (Camada 6 · v11): morde/fere o corpo
+ * direto, sem passar por fome/sede. Diferente do desmaio de
+ * fraqueza — que acorda em lugar seguro sem perder nada —,
+ * zerar o corpo por ataque é morte: quem chama mostra a tela
+ * de morte, aplica a consequência (perde os recursos soltos da
+ * mochila; ferramentas, descobertas e construções ficam) e
+ * acorda o jogador no abrigo/praia/praça. Comer/beber antes
+ * não salva de mordida: saúde é o corpo, não o estômago.
+ */
+export function applyAnimalDamage(
+  state: SurvivalState,
+  damage: number,
+): DamageResult {
+  const amount = Math.max(0, Number.isFinite(damage) ? damage : 0);
+  const health = Math.max(0, Math.min(100, state.health - amount));
+  return {
+    state: { ...state, health },
+    died: health <= 0,
+    health,
+  };
+}
+
+/**
+ * Depois da morte por bicho: acorda machucado e com fome/sede
+ * apertadas, mas com o mínimo para se recuperar. A consequência
+ * material (recursos soltos perdidos) é de quem chama; aqui é
+ * só o corpo voltando.
+ */
+export function recoverFromDeath(state: SurvivalState): SurvivalState {
+  return {
+    ...state,
+    hunger: Math.max(24, Math.min(state.hunger, 46)),
+    thirst: Math.max(28, Math.min(state.thirst, 50)),
+    health: 46,
+    sickness: 0,
+    stomachT: 10,
+  };
+}
+
 /**
  * Depois do desmaio: acorda fraco, mas vivo e com o mínimo para
  * procurar comida e água. Nada de inventário apagado nem morte seca.

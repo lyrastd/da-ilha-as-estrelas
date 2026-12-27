@@ -178,6 +178,7 @@ export const ISLAND_PROFILES: Record<IslandId, IslandProfile> = {
     faunaCounts: {
       caranguejo: 5, gaivota: 4, tartaruga: 2, porco: 5, peixe: 6,
       lagarto: 2, cabra: 3, garca: 2, borboleta: 2,
+      onca: 1, javali: 2,
     },
     coast: ORIGIN_COAST,
   },
@@ -205,6 +206,8 @@ export const ISLAND_PROFILES: Record<IslandId, IslandProfile> = {
     faunaCounts: {
       caranguejo: 3, gaivota: 3, tartaruga: 1, porco: 2, peixe: 4,
       lagarto: 1, cabra: 2, garca: 1, borboleta: 2,
+      // Vila habitada: onça não mora aqui; javali só na borda.
+      onca: 0, javali: 1,
     },
     coast: VILLAGE_COAST,
   },

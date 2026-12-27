@@ -16,7 +16,8 @@ import { clamp, fbm, lerp, makeRng, smoothstep, valueNoise } from './noise';
 
 export type Species =
   | 'caranguejo' | 'gaivota' | 'tartaruga' | 'porco' | 'peixe'
-  | 'lagarto' | 'cabra' | 'garca' | 'borboleta';
+  | 'lagarto' | 'cabra' | 'garca' | 'borboleta'
+  | 'onca' | 'javali';
 
 /** Como a espécie se vira na água: só nada quem sabe nadar. */
 export type SwimKind = 'aquatico' | 'bom' | 'flutua' | 'ruim' | 'nao_nada' | 'voa';
@@ -138,6 +139,28 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     bodyRadius: 0.14, bodyHeight: 0.1, trappable: false,
     groupSizes: [1, 1], groupRadius: 3.2, alarmRadius: 6,
     yields: [], swim: 'voa', wadeDepth: 0, huntable: false,
+  },
+  // Hostis (Camada 6 · v11): onça é o predador da mata —
+  // solitária, enxerga longe e caça quem ela identifica;
+  // javali é o defensivo de presas — anda em grupo pequeno e
+  // investe em quem encurrala, fere ou encosta nele.
+  onca: {
+    label: 'Onça-pintada', plural: 'Onças-pintadas', count: 1, hp: 14,
+    walkSpeed: 1.5, fleeSpeed: 7.4, visionRange: 34,
+    visionHalfAngle: 1.08, hearingRange: 20, distractionChance: 0.12,
+    bodyRadius: 0.62, bodyHeight: 0.62, trappable: false,
+    groupSizes: [1], groupRadius: 0, alarmRadius: 0,
+    yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'osso', 'osso'],
+    swim: 'bom', wadeDepth: 0.42, huntable: true,
+  },
+  javali: {
+    label: 'Javali', plural: 'Javalis', count: 2, hp: 12,
+    walkSpeed: 1.15, fleeSpeed: 6.6, visionRange: 24,
+    visionHalfAngle: 1.02, hearingRange: 17, distractionChance: 0.3,
+    bodyRadius: 0.66, bodyHeight: 0.6, trappable: false,
+    groupSizes: [2], groupRadius: 5, alarmRadius: 18,
+    yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'carne_crua', 'osso', 'osso'],
+    swim: 'ruim', wadeDepth: 0.32, huntable: true,
   },
 };
 
@@ -395,6 +418,8 @@ const ANIMAL_BODY_TOP: Record<Species, number> = {
   cabra: 1.22,
   garca: 1.08,
   borboleta: 0.16,
+  onca: 1.08,
+  javali: 1.18,
 };
 
 export function animalBodyTopOffset(species: Species): number {
@@ -637,6 +662,8 @@ export function fleeCommitment(
     cabra: [19, 34],
     garca: [28, 48],
     borboleta: [4, 9],
+    onca: [24, 42],
+    javali: [15, 28],
   };
   const [min, max] = base[species];
   const distance = lerp(min, max, clamp(
@@ -682,6 +709,235 @@ export function huntDamage(kind: ToolKind, integrity = 1): number {
 /** Golpes para abater com a ferramenta íntegra (para o teste). */
 export function hitsToKill(species: Species, kind: ToolKind): number {
   return Math.ceil(SPECIES[species].hp / huntDamage(kind, 1));
+}
+
+/**
+ * Tato (Camada 6 · v11): bicho sente quando encostam nele,
+ * mesmo sem ver quem encostou. Não é interruptor: a reação lê
+ * a velocidade da encostada, quanto tempo o contato continua
+ * pressionando, a espécie e o temperamento do indivíduo.
+ * Encostar devagar e breve num bicho calmo só levanta a cabeça
+ * ('calmo', sem fuga); contato mais firme faz afastar de lado
+ * ('afasta'); encostada correndo, espécie arisca ou pressão
+ * sustentada dispara a fuga ('foge'). Tartaruga sente pelo
+ * casco, mas demora e foge pouco; ave e caranguejo sentem na
+ * hora. Quem chama decide movimento/som pelo nível daqui.
+ */
+export type TouchReactionLevel = 'calmo' | 'afasta' | 'foge';
+
+export interface TouchStimulus {
+  /** Velocidade relativa ao encostar (m/s). */
+  approachSpeed: number;
+  /** Há quanto tempo o contato vem pressionando (s). */
+  contactSeconds?: number;
+  /** Ferido sente qualquer encostada como ameaça maior. */
+  wounded?: boolean;
+}
+
+export interface TouchReaction {
+  level: TouchReactionLevel;
+  /** Força do susto 0..1 (som, postura e afastamento leem daqui). */
+  intensity: number;
+  /** Suspeita que o tato soma, como fração do limiar do indivíduo. */
+  suspicionShare: number;
+  /** Atraso entre sentir e responder (s). */
+  reactionDelay: number;
+  /** Tempo afastando de lado quando o nível é 'afasta' (s). */
+  backAwaySeconds: number;
+}
+
+const TOUCH_SENSITIVITY: Record<Species, number> = {
+  caranguejo: 1.25, gaivota: 1.3, tartaruga: 0.42, porco: 0.92,
+  peixe: 1.05, lagarto: 1.15, cabra: 0.98, garca: 1.28,
+  borboleta: 1.2, onca: 1.05, javali: 1.0,
+};
+
+export function touchReaction(
+  species: Species,
+  temperament: AnimalTemperament,
+  stimulus: TouchStimulus,
+): TouchReaction {
+  const speed = Math.max(0, stimulus.approachSpeed);
+  const contact = Math.max(0, stimulus.contactSeconds ?? 0);
+  // Encostada: devagar é toque, andando é empurrão, correndo
+  // é trombada. Pressão sustentada soma devagar — segurar o
+  // bicho no lugar acaba assustando até o calmo.
+  const impact = clamp(speed / 6.4, 0, 1.15);
+  const pressure = clamp(contact / 2.6, 0, 1) * 0.42;
+  const intensity = clamp(
+    TOUCH_SENSITIVITY[species]
+      * (0.16 + impact * 0.78 + pressure)
+      * (0.52 + temperament.reaction * 0.78)
+      * (stimulus.wounded ? 1.3 : 1),
+    0, 1,
+  );
+  const level: TouchReactionLevel = intensity >= 0.68
+    ? 'foge'
+    : intensity >= 0.36 ? 'afasta' : 'calmo';
+  const baseDelay = species === 'caranguejo' ? 0.02
+    : species === 'gaivota' || species === 'garca' ? 0.05
+    : species === 'tartaruga' ? 0.5
+    : species === 'borboleta' ? 0.04 : 0.16;
+  return {
+    level,
+    intensity,
+    suspicionShare: level === 'foge' ? 1
+      : level === 'afasta' ? 0.72 : 0.42,
+    reactionDelay: baseDelay
+      * (1.25 - temperament.reaction * 0.7)
+      * (level === 'foge' ? 1 : 1.35),
+    backAwaySeconds: level === 'afasta'
+      ? lerp(0.7, 1.6, intensity) : 0,
+  };
+}
+
+/**
+ * Queimadura de tocha acesa (Camada 6 · v11): encostar a chama
+ * no bicho queima de verdade — dano de queimadura, não golpe
+ * de caça — e chamusca pena/pelo/casco/escama conforme a
+ * espécie, sem o bicho virar incêndio ambulante: a chama é da
+ * tocha, o corpo não pega fogo nem espalha para a mata.
+ * Casco de tartaruga e carapaça de caranguejo protegem; pena e
+ * pelo fino queimam fácil; peixe na água quase não queima.
+ */
+export type SingedCoat = 'pena' | 'pelo' | 'casco' | 'escama' | 'pele';
+
+const SINGED_COAT: Record<Species, SingedCoat> = {
+  caranguejo: 'casco', gaivota: 'pena', tartaruga: 'casco',
+  porco: 'pelo', peixe: 'escama', lagarto: 'escama',
+  cabra: 'pelo', garca: 'pena', borboleta: 'pena',
+  onca: 'pelo', javali: 'pelo',
+};
+
+export function singedCoat(species: Species): SingedCoat {
+  return SINGED_COAT[species];
+}
+
+const TORCH_BURN_DAMAGE: Record<Species, number> = {
+  caranguejo: 0.55, gaivota: 0.85, tartaruga: 0.4, porco: 1.05,
+  peixe: 0.45, lagarto: 0.7, cabra: 0.95, garca: 0.85,
+  borboleta: 0.5, onca: 0.9, javali: 1.0,
+};
+
+export function torchBurnDamage(species: Species, integrity = 1): number {
+  return TORCH_BURN_DAMAGE[species]
+    * (0.78 + 0.22 * clamp(integrity, 0, 1));
+}
+
+/**
+ * Hostilidade (Camada 6 · v11): alguns bichos atacam e podem
+ * matar. Onça é predador — identificou o jogador na mata,
+ * caça. Javali é defensivo — investe em quem encurrala, fere
+ * ou encosta. Porco e cabra só se defendem feridos ou
+ * encurralados de perto, e desistem cedo. A percepção é a
+ * mesma de sempre (visão periférica → suspeita → identificar
+ * → atraso de resposta); hostilidade só troca o que vem depois
+ * da identificação: em vez de fugir, encara e ataca. Dano é em
+ * pontos do corpo (0–100): onça morde pesado, javali fere com
+ * a presa, porco/cabra empurram e mordem leve. Fugir correndo
+ * funciona (nenhum corre mais que o jogador em fuga), defender
+ * com ferramenta interrompe o ataque e ferir bastante faz o
+ * bicho desistir e fugir.
+ */
+export type HostilityKind = 'predador' | 'defensivo' | 'defesa-fraca';
+
+export interface HostileProfile {
+  kind: HostilityKind;
+  /** Dano de um acerto cheio no corpo do jogador (0–100). */
+  damage: number;
+  /** Velocidade perseguindo/investindo (m/s) — abaixo da corrida. */
+  chaseSpeed: number;
+  /** Distância em que o golpe alcança (m, centro a centro). */
+  strikeRange: number;
+  /** Preparação legível antes do golpe (s): agacha, rosna, raspa. */
+  windupSeconds: number;
+  /** Respiro entre golpes (s) — janela para fugir ou defender. */
+  cooldownSeconds: number;
+  /** Longe assim do jogador, desiste da perseguição (m). */
+  giveUpDistance: number;
+  /** Fração de vida abaixo da qual prefere fugir a atacar. */
+  fleeBelowHpShare: number;
+}
+
+const HOSTILE_PROFILES: Partial<Record<Species, HostileProfile>> = {
+  onca: {
+    kind: 'predador', damage: 17, chaseSpeed: 7.25,
+    strikeRange: 1.85, windupSeconds: 0.55, cooldownSeconds: 1.5,
+    giveUpDistance: 34, fleeBelowHpShare: 0.3,
+  },
+  javali: {
+    kind: 'defensivo', damage: 13, chaseSpeed: 6.9,
+    strikeRange: 1.8, windupSeconds: 0.7, cooldownSeconds: 1.7,
+    giveUpDistance: 24, fleeBelowHpShare: 0.34,
+  },
+  porco: {
+    kind: 'defesa-fraca', damage: 7, chaseSpeed: 6.2,
+    strikeRange: 1.65, windupSeconds: 0.8, cooldownSeconds: 2,
+    giveUpDistance: 13, fleeBelowHpShare: 0.45,
+  },
+  cabra: {
+    kind: 'defesa-fraca', damage: 6, chaseSpeed: 6.4,
+    strikeRange: 1.65, windupSeconds: 0.75, cooldownSeconds: 2,
+    giveUpDistance: 13, fleeBelowHpShare: 0.45,
+  },
+};
+
+export function hostileProfile(species: Species): HostileProfile | null {
+  return HOSTILE_PROFILES[species] ?? null;
+}
+
+export interface HostileStimulus {
+  /** Distância até o jogador (m). */
+  distance: number;
+  /** Já identificou o jogador pelo processo de percepção. */
+  identified: boolean;
+  /** Está ferido (levou golpe/queimadura). */
+  wounded: boolean;
+  /** Fração de vida restante 0..1. */
+  hpShare: number;
+  /** Encostaram nele agora (tato). */
+  touched: boolean;
+  /** Jogador encurralando: muito perto e fechando a saída. */
+  cornered: boolean;
+  /** Noite: onça caça mais confiante; defensivo, igual. */
+  night?: boolean;
+}
+
+export type HostileDecision = 'atacar' | 'fugir' | 'observar';
+
+/**
+ * Decide o que o bicho hostil faz depois de perceber. Sem
+ * identificar, ninguém ataca (percepção é processo, não
+ * telepatia). Predador ataca quem identificou no território
+ * dele; defensivo só com provocação (ferido, encostado ou
+ * encurralado); defesa fraca só ferido/encurralado de perto.
+ * Muito ferido, qualquer um prefere fugir.
+ */
+export function hostileDecision(
+  species: Species,
+  stimulus: HostileStimulus,
+): HostileDecision {
+  const profile = hostileProfile(species);
+  if (!profile) return 'observar';
+  if (stimulus.hpShare <= profile.fleeBelowHpShare) return 'fugir';
+  if (!stimulus.identified && !stimulus.touched && !stimulus.wounded
+    && !stimulus.cornered) {
+    return 'observar';
+  }
+  if (stimulus.distance > profile.giveUpDistance) return 'observar';
+  switch (profile.kind) {
+    case 'predador':
+      return stimulus.identified || stimulus.touched || stimulus.wounded
+        ? 'atacar' : 'observar';
+    case 'defensivo':
+      return stimulus.wounded || stimulus.touched || stimulus.cornered
+        || stimulus.distance < 7
+        ? 'atacar' : 'observar';
+    case 'defesa-fraca':
+      return (stimulus.wounded || stimulus.cornered || stimulus.touched)
+        && stimulus.distance < 8
+        ? 'atacar' : 'fugir';
+  }
 }
 
 // --- Carcaça em ordem coerente ----------------------------------------------
@@ -768,6 +1024,8 @@ export function habitatOk(
     case 'cabra': return height > 1.8 && height < 16.8 && slope < 0.72;
     case 'garca': return height > -0.35 && height < 2.4 && slope < 0.48;
     case 'borboleta': return height > 0.8 && height < 16.5 && slope < 0.62;
+    case 'onca': return height > 1.9 && height < 16.5 && slope < 0.62;
+    case 'javali': return height > 1.7 && height < 16.5 && slope < 0.58;
   }
 }
 
@@ -793,7 +1051,7 @@ export function animalGroupId(species: Species, index: number): number {
  * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 10;
+export const ANIMAL_POPULATION_VERSION = 11;
 
 /**
  * Saúde da população: viva o bastante e com algum bicho na
@@ -823,12 +1081,14 @@ const SPAWN_MIN_DIST: Record<Species, number> = {
   // nasce longe o bastante para ter que procurar.
   caranguejo: 30, gaivota: 34, tartaruga: 32, porco: 30, peixe: 19,
   lagarto: 28, cabra: 34, garca: 32, borboleta: 22,
+  onca: 46, javali: 40,
 };
 
 /** Afastamento mínimo entre centros de grupo da mesma espécie. */
 const GROUP_SEPARATION: Record<Species, number> = {
   caranguejo: 40, gaivota: 51, tartaruga: 48, porco: 48, peixe: 40,
   lagarto: 45, cabra: 53, garca: 51, borboleta: 45,
+  onca: 70, javali: 56,
 };
 
 /**
@@ -881,6 +1141,8 @@ export function initialAnimalSpots(
     cabra: [20, 83],
     garca: [58, 124],
     borboleta: [23, 91],
+    onca: [24, 72],
+    javali: [20, 74],
   };
   const memberSpread: Record<Species, [number, number]> = {
     porco: [2.2, 4.8],
@@ -892,6 +1154,8 @@ export function initialAnimalSpots(
     cabra: [2, 4.4],
     garca: [1.8, 3.8],
     borboleta: [0.8, 2.2],
+    onca: [0, 0],
+    javali: [2.2, 4.6],
   };
 
   groups.forEach((groupSize, groupIndex) => {

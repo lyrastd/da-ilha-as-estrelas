@@ -95,6 +95,11 @@ const PATHS: Record<string, string> = {
   borboleta:
     '<ellipse cx="18" cy="24" rx="14" ry="10" fill="#e87aa8" transform="rotate(-28 18 24)"/><ellipse cx="46" cy="24" rx="14" ry="10" fill="#e87aa8" transform="rotate(28 46 24)"/><ellipse cx="20" cy="43" rx="11" ry="9" fill="#9a6ad8" transform="rotate(24 20 43)"/><ellipse cx="44" cy="43" rx="11" ry="9" fill="#9a6ad8" transform="rotate(-24 44 43)"/><path d="M32 14 L32 52" stroke="#3d2c4a" stroke-width="6"/><path d="M32 14 C27 6 21 4 17 6 M32 14 C37 6 43 4 47 6" stroke="#3d2c4a" stroke-width="3" fill="none"/><circle cx="18" cy="23" r="3" fill="#f4e6f8"/><circle cx="46" cy="23" r="3" fill="#f4e6f8"/>',
 
+  onca:
+    '<ellipse cx="29" cy="35" rx="19" ry="12" fill="#d8a84e"/><circle cx="49" cy="29" r="9" fill="#e2b45e"/><path d="M43 22 l-3 -7 l8 3 M53 22 l3 -7 l-8 3" fill="#d8a84e"/><circle cx="20" cy="30" r="3" fill="#3a2812"/><circle cx="31" cy="38" r="2.6" fill="#3a2812"/><circle cx="38" cy="28" r="2.4" fill="#3a2812"/><circle cx="14" cy="39" r="2.4" fill="#3a2812"/><path d="M11 32 C4 28 3 20 7 15" stroke="#d8a84e" stroke-width="5" fill="none"/><path d="M18 46 L17 58 M39 46 L40 58" stroke="#c9983e" stroke-width="6"/><circle cx="51" cy="27" r="1.9" fill="#2a1a08"/><path d="M52 35 l5 2 l-5 3 Z" fill="#fff6e0"/>',
+  javali:
+    '<ellipse cx="29" cy="35" rx="20" ry="13" fill="#4c3826"/><circle cx="49" cy="31" r="10" fill="#5d4630"/><ellipse cx="57" cy="35" rx="4" ry="5" fill="#a87a68"/><path d="M50 38 C54 34 54 28 51 24 M45 39 C48 35 48 30 46 26" stroke="#f7ecd2" stroke-width="3.6" fill="none"/><path d="M22 23 l4 -9 l4 8 l5 -10 l4 9" fill="#2e2014"/><path d="M18 47 L17 58 M39 47 L40 58" stroke="#463222" stroke-width="6"/><circle cx="51" cy="29" r="1.9" fill="#1e140c"/>',
+
   // --- Ferramentas -----------------------------------------------------
   machado:
     '<path d="M22 58 L39 15" stroke="#7a5230" stroke-width="7"/><path d="M33 6 L57 12 L52 30 L35 25 Z" fill="#8d8578"/><path d="M33 6 L45 17 L35 25 Z" fill="#a79c8c"/><path d="M34 24 l7 3" stroke="#c2a878" stroke-width="4"/>',

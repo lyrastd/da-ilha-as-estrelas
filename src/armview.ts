@@ -219,6 +219,24 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
   },
 };
 /**
+ * Tocha ACESA (Camada 6 · v11): pedido do Thiago — acertar a
+ * posição da mão SOMENTE segurando a tocha acesa. Pose própria,
+ * mais erguida e afastada da câmera, chama legível sem cobrir a
+ * mira; o golpe estende a chama à frente (queimar/colocar
+ * fogo). Tocha apagada e TODAS as outras ferramentas mantêm as
+ * poses configuradas dele acima, sem tocar num número.
+ */
+const POSES_TOCHA_ACESA: PosesGolpe = {
+  inicial: encaixe(
+    [-0.045, 0.13, 0.05], [30, -34, 22], 1.65,
+    [-2, 22, 10], [-32, 14, 12, 20],
+  ),
+  final: encaixe(
+    [-0.02, 0.1, 0.06], [66, -52, 10], 1.65,
+    [-10, 26, 12], [-58, 16, 12, 26],
+  ),
+};
+/**
  * Concha segurada: valores EXATOS ajustados pelo Thiago no
  * editor (concha-agua-thiago-2026-12-25.json), sobre a base
  * corrigida da v19 — clipe `relax` congelado (mão aberta),
@@ -310,6 +328,8 @@ export class ArmView {
   private itemId: ItemId | null = null;
   private showShell = false;
   private waterVisible = false;
+  /** Tocha acesa na mão (v11): só ela usa POSES_TOCHA_ACESA. */
+  private torchLit = false;
   // Estado do golpe separado do segurar/prévia (v6): soltar o
   // segurar a cada quadro não apaga mais o golpe do clique.
   private swingState = new HandSwing();
@@ -519,7 +539,7 @@ export class ArmView {
    */
   show(
     kind: ToolKind | null, shell: boolean, waterVisible: boolean,
-    itemId: ItemId | null = null,
+    itemId: ItemId | null = null, torchLit = false,
   ): void {
     if (kind !== this.kind || shell !== this.showShell
       || itemId !== this.itemId) {
@@ -533,6 +553,8 @@ export class ArmView {
     this.itemId = itemId;
     this.showShell = shell;
     this.waterVisible = waterVisible;
+    // Acender/apagar troca só a pose da tocha, sem cancelar golpe.
+    this.torchLit = torchLit && kind === 'tocha';
     this.applyShow();
   }
 
@@ -661,7 +683,9 @@ export class ArmView {
   private currentPose(): Encaixe | null {
     if (this.showShell) return ENCAIXE_CONCHA;
     if (!this.kind && !this.itemId && !this.swingEmpty) return null;
-    const poses = POSES_GOLPE[this.kind ?? 'adaga'];
+    const poses = this.kind === 'tocha' && this.torchLit
+      ? POSES_TOCHA_ACESA
+      : POSES_GOLPE[this.kind ?? 'adaga'];
     const amount = this.swingAmount();
     if (amount <= 0) return poses.inicial;
     if (amount >= 1) return poses.final;

@@ -942,6 +942,28 @@ class SoundEngine {
           dur: 0.3, freq: 1200, sweepTo: 500, gain: 0.16, pos, range: 35,
         });
         break;
+      case 'onca':
+        // Rosnado grave gerado: fundamental baixa com aspereza.
+        this.tone('bicho-ameaca', {
+          freq: urgent ? 92 : 78, dur: urgent ? 0.7 : 0.55,
+          gain: 0.24, type: 'sawtooth', slideTo: urgent ? 64 : 58,
+          pos, range: 60,
+        });
+        this.noise('bicho-ameaca', {
+          dur: 0.5, freq: 420, sweepTo: 180, type: 'lowpass',
+          gain: 0.16, pos, range: 60,
+        });
+        break;
+      case 'javali':
+        // Grunhido pesado: amostra do porco mais grave + fungada.
+        this.sample('bicho-porco', urgent ? 'porco2' : 'porco1', {
+          gain: urgent ? 0.95 : 0.7, pos, rate: urgent ? 0.82 : 0.76,
+        });
+        this.noise('bicho-ameaca', {
+          dur: 0.28, freq: 650, sweepTo: 240, type: 'bandpass', q: 0.8,
+          gain: 0.18, pos, range: 50,
+        });
+        break;
       default:
         break; // borboleta: sem som, como no mapa
     }
@@ -976,6 +998,79 @@ class SoundEngine {
       gain: 0.16 + k * 0.16, pos, range: 35,
     });
     this.animal(species, 'fuga', pos);
+  }
+
+  /**
+   * Tato (v11): roçada curta do corpo ao encostar + voz do
+   * bicho conforme a força do susto. Só no contato real que
+   * dispara a reação, nunca por temporizador.
+   */
+  touchAnimal(species: string, pos: SoundPos, intensity = 0.5): void {
+    const k = Math.min(1, Math.max(0.1, intensity));
+    this.noise('bicho-toque', {
+      dur: 0.16 + k * 0.12,
+      freq: species === 'tartaruga' || species === 'caranguejo' ? 520 : 900,
+      sweepTo: 320, type: 'bandpass', q: 0.8,
+      gain: 0.08 + k * 0.16, pos, range: 26,
+    });
+    this.animal(species, k >= 0.68 ? 'fuga' : 'alerta', pos);
+  }
+
+  /**
+   * Queimadura de tocha (v11): chiado curto da chama encostando
+   * em pena/pelo/casco + voz atingida do bicho. Não é incêndio:
+   * sem crepitar contínuo depois do encostão.
+   */
+  burnAnimal(species: string, pos: SoundPos): void {
+    this.noise('bicho-queimadura', {
+      dur: 0.34, freq: 3400, sweepTo: 900, type: 'highpass',
+      gain: 0.2, pos, range: 30,
+    });
+    this.noise('bicho-queimadura', {
+      dur: 0.22, freq: 700, sweepTo: 260, type: 'bandpass', q: 0.7,
+      gain: 0.14, pos, range: 30,
+    });
+    this.animal(species, 'atingido', pos);
+    this.animal(species, 'fuga', pos);
+  }
+
+  /** Ameaça legível (v11): rosnado/fungada na preparação do golpe. */
+  hostileThreat(species: string, pos: SoundPos): void {
+    this.animal(species, 'alerta', pos);
+    this.noise('bicho-ameaca', {
+      dur: 0.32, freq: species === 'onca' ? 360 : 560,
+      sweepTo: 170, type: 'lowpass', gain: 0.2, pos, range: 55,
+    });
+  }
+
+  /** Golpe hostil que acerta (v11): impacto + voz do bicho. */
+  hostileAttack(species: string, pos: SoundPos): void {
+    this.noise('bicho-ataque', {
+      dur: 0.3, freq: 300, sweepTo: 110, type: 'lowpass',
+      gain: 0.36, pos, range: 45,
+    });
+    this.animal(species, 'fuga', pos);
+  }
+
+  /** Corpo do jogador ferido (v11): baque e respiração cortada. */
+  playerHurt(): void {
+    this.noise('jogador-ferido', {
+      dur: 0.34, freq: 520, sweepTo: 190, type: 'bandpass', q: 0.7,
+      gain: 0.3,
+    });
+    this.tone('jogador-ferido', {
+      freq: 196, dur: 0.32, gain: 0.16, type: 'triangle', slideTo: 130,
+    });
+  }
+
+  /** Morte por bicho (v11): queda grave, sem fanfarra. */
+  playerDied(): void {
+    this.noise('jogador-morreu', {
+      dur: 0.9, freq: 700, sweepTo: 120, type: 'lowpass', gain: 0.32,
+    });
+    this.tone('jogador-morreu', {
+      freq: 147, dur: 1.1, gain: 0.2, type: 'sine', slideTo: 73,
+    });
   }
 
   /** Cair do dorso: escorregão curto; o baque no chão é a aterrissagem. */

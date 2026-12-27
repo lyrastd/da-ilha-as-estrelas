@@ -82,8 +82,9 @@ import {
   type SavedFireNode,
 } from './fire';
 import {
-  advanceSurvival, drinkWater, eatFood, initialSurvival, isFoodId,
-  normalizeSurvival, recoverFromCollapse, survivalEffects,
+  advanceSurvival, applyAnimalDamage, drinkWater, eatFood,
+  initialSurvival, isFoodId, normalizeSurvival, recoverFromCollapse,
+  recoverFromDeath, survivalEffects,
   type FoodId, type SurvivalEffects, type SurvivalState,
 } from './survival';
 import {
@@ -1016,6 +1017,8 @@ export class ResourceSystem {
   private waterAction: 'encher' | 'encher-chuva' | 'beber' | null = null;
   /** Camada 6: corpo do jogador (fome/sede/saúde/mal-estar). */
   private survival: SurvivalState = initialSurvival();
+  /** Morte por bicho (v11): tela aberta até acordar no lugar seguro. */
+  private playerDead = false;
   private survivalHudT = 0;
   private survivalSaveT = 0;
   /** Reposição do estoque criativo (sem custo, v3). */
@@ -1252,6 +1255,9 @@ export class ResourceSystem {
       },
       save: () => this.save(),
       excavationChanged: (x, z) => this.onExcavationChanged(x, z),
+      damagePlayer: (species, damage, pos) => {
+        this.damagePlayer(species, damage, pos);
+      },
     }, true);
     yield* this.wildlife.constructSteps();
     // Bicho não atravessa tronco/pedra/estrutura e sente o
@@ -4495,6 +4501,139 @@ export class ResourceSystem {
     this.save();
   }
 
+  /** Morto esperando acordar: main pausa o corpo do jogador. */
+  get isDead(): boolean {
+    return this.playerDead;
+  }
+
+  /**
+   * Golpe de bicho hostil acertou (v11): dano direto no corpo,
+   * clarão vermelho, som de ferimento e barra do corpo visível.
+   * Zerou o corpo, é morte de verdade — diferente do desmaio de
+   * fraqueza: perde os recursos soltos da mochila (ferramentas,
+   * descobertas, construções e livro ficam) e acorda no lugar
+   * seguro machucado. No criativo, bicho não fere.
+   */
+  private damagePlayer(
+    species: string,
+    damage: number,
+    pos: { x: number; y: number; z: number },
+  ): void {
+    void pos;
+    if (CREATIVE_MODE || this.playerDead || this.boatAboard
+      || this.deckBoat) return;
+    const result = applyAnimalDamage(this.survival, damage);
+    this.survival = result.state;
+    sounds.playerHurt();
+    const flash = document.getElementById('damage-flash');
+    if (flash) {
+      flash.classList.add('visible');
+      window.setTimeout(() => flash.classList.remove('visible'), 140);
+    }
+    this.refreshSurvivalHud(true);
+    const label = species === 'onca' ? 'A onça-pintada'
+      : species === 'javali' ? 'O javali'
+      : species === 'porco' ? 'O porco do mato'
+      : species === 'cabra' ? 'A cabra' : 'O bicho';
+    if (!result.died) {
+      this.showTextPopup(
+        `${label} feriu você — corpo em ${Math.round(result.health)}%`,
+        species,
+      );
+      this.save();
+      return;
+    }
+    // Morte: consequência clara e contada na tela.
+    this.playerDead = true;
+    sounds.playerDied();
+    this.togglePanel(false);
+    this.closeCampfirePanel();
+    this.bookView.close(true);
+    this.stopRoastHold();
+    this.fishing = null;
+    let lost = 0;
+    for (const id of ITEM_IDS) lost += this.inventory[id] ?? 0;
+    for (const part of this.looseParts) lost += part.qty;
+    this.inventory = emptyInventory();
+    this.looseParts = [];
+    this.heldItemId = null;
+    this.shellEquipped = false;
+    this.hotbar = this.hotbar.map((entry) => (
+      entry?.kind === 'tool' ? entry : null
+    ));
+    if (this.hotbarIndex >= 0
+      && this.hotbar[this.hotbarIndex]?.kind !== 'tool') {
+      this.hotbarIndex = -1;
+      this.equippedId = null;
+    }
+    this.survival = {
+      ...this.survival, freshShellWater: 0,
+    };
+    const overlay = document.getElementById('death-overlay');
+    const text = document.getElementById('death-text');
+    if (text) {
+      text.textContent = `${label} matou você. `
+        + (lost > 0
+          ? `Você perdeu os ${lost} recursos soltos que carregava na mochila. `
+          : 'Você não carregava recursos soltos. ')
+        + 'Ferramentas, descobertas e construções ficaram. '
+        + 'Você acorda machucado no lugar seguro — coma, beba e '
+        + 'não encurrale bicho hostil sem ferramenta na mão.';
+    }
+    overlay?.classList.add('visible');
+    document.exitPointerLock?.();
+    this.refreshCounts();
+    this.refreshHotbar();
+    this.refreshHand();
+    this.refreshPanel();
+    this.save();
+  }
+
+  /** Acorda depois da morte: lugar seguro, corpo machucado. */
+  private respawnFromDeath(): void {
+    if (!this.playerDead) return;
+    const playerPos = this.currentPlayerPos ?? this.lastPlayerPos;
+    const held = this.heldLog();
+    if (held) {
+      held.state = 'chao';
+      held.x = playerPos.x;
+      held.z = playerPos.z;
+      held.y = this.logRestY(held) + 0.2;
+      this.heldLogId = null;
+      this.syncLogVisual(held);
+    }
+    let wake = this.islandId === 'vila'
+      ? { x: VILLAGE_CENTER.x + 3, z: VILLAGE_CENTER.z + 3 }
+      : { x: CONFIG.player.spawn.x, z: CONFIG.player.spawn.z };
+    let bestDist = Infinity;
+    for (const pl of this.placed) {
+      if (pl.collapsed
+        || (pl.kind !== 'abrigo' && pl.kind !== 'abrigo_reforcado')) continue;
+      const dist = Math.hypot(pl.x - playerPos.x, pl.z - playerPos.z);
+      if (dist < bestDist) {
+        bestDist = dist;
+        wake = { x: pl.x, z: pl.z + 1.6 };
+      }
+    }
+    playerPos.x = wake.x;
+    playerPos.z = wake.z;
+    playerPos.y = this.groundHeightAt(wake.x, wake.z)
+      + CONFIG.player.eyeHeight;
+    this.lastPlayerPos.copy(playerPos);
+    this.prevPlayerPos.copy(playerPos);
+    this.survival = recoverFromDeath(this.survival);
+    this.playerDead = false;
+    document.getElementById('death-overlay')?.classList.remove('visible');
+    this.showTextPopup(
+      'Você acordou machucado no lugar seguro — coma e beba',
+      'alerta',
+    );
+    this.refreshHand();
+    this.refreshSurvivalHud(true);
+    this.updateObjective();
+    this.save();
+  }
+
   /** Troca a aba da mochila (Recursos/Ferramentas/Construir/Diário). */
   private setBackpackTab(tab: typeof this.backpackTab): void {
     this.backpackTab = tab;
@@ -6151,6 +6290,9 @@ export class ResourceSystem {
       }, { signal });
     });
     document.getElementById('btn-book')?.addEventListener('click', () => this.openBook(), { signal });
+    document.getElementById('death-respawn')?.addEventListener(
+      'click', () => this.respawnFromDeath(), { signal },
+    );
     if (this.resetBtn) {
       this.resetBtn.addEventListener('click', () => {
         if (!this.resetArmed) {
@@ -7059,7 +7201,10 @@ export class ResourceSystem {
       // (o Thiago não achou o botão de usar no desktop). Com
       // ferramenta equipada e sem alvo, o prompt ensina o golpe.
       const tool = this.equipped();
-      if (tool?.kind === 'tocha' && tool.lit && this.aimedFireCache
+      if (tool?.kind === 'tocha' && tool.lit && this.aimedAnimalLabel) {
+        action = 'Clique';
+        label = `queimar ${this.aimedAnimalLabel.toLowerCase()} com a tocha`;
+      } else if (tool?.kind === 'tocha' && tool.lit && this.aimedFireCache
         && !this.aimedFireCache.consumed) {
         action = 'Clique';
         label = `colocar fogo: ${this.aimedFireCache.label.toLowerCase()}`;
@@ -7149,7 +7294,8 @@ export class ResourceSystem {
           ? 'COMER'
           : handAction === 'beber-concha' ? 'BEBER'
             : handAction === 'encher-concha' ? 'ENCHER'
-              : handAction === 'friccao-pedra' ? 'ACENDER' : 'USAR';
+              : handAction === 'friccao-pedra' ? 'ACENDER'
+                : handAction === 'queimar-bicho' ? 'QUEIMAR' : 'USAR';
       if (this.useBtn.textContent !== useText) this.useBtn.textContent = useText;
     }
   }
@@ -7900,6 +8046,7 @@ export class ResourceSystem {
       this.armView.show(
         tool?.kind ?? null, showShell, waterVisible,
         showShell || tool ? null : this.heldItemId,
+        tool?.kind === 'tocha' && tool.lit === true,
       );
       this.armView.setSkewerMeat(meatVisible, meatColor, this.skewerFlipAngle);
       return;
@@ -8013,6 +8160,7 @@ export class ResourceSystem {
         && this.aimedCampfire.fire?.state === 'apagada'
         && totalFuelSeconds(this.aimedCampfire.fire) > 0,
       torchLit: tool?.kind === 'tocha' && tool.lit === true,
+      aimedAnimal: !!this.aimedAnimalLabel,
       aimedFlammable: tool?.kind === 'tocha' && tool.lit === true
         ? this.aimedFireNode() !== null : false,
     });
@@ -8084,6 +8232,25 @@ export class ResourceSystem {
       sounds.swing();
       this.swingT = 0;
       if (tool?.kind === 'espeto') this.skewerHint();
+      return;
+    }
+    if (action === 'queimar-bicho') {
+      // Tocha acesa clicando no bicho: queima e chamusca, sem
+      // apagar a tocha e sem o bicho virar incêndio (v11).
+      sounds.swing();
+      this.swingT = 0;
+      const nowMs = performance.now();
+      if (nowMs < this.nextSwingAt) return;
+      this.nextSwingAt = nowMs + 550;
+      if (this.wildlife.tryBurnWithTorch(
+        toolIntegrity(tool),
+        this.lastPlayerPos,
+        this.lastCamDir,
+        CONFIG.resources.interactRadius + 0.35,
+      )) {
+        this.wearTool(tool, 0.012);
+        this.refreshPrompt();
+      }
       return;
     }
     if (action === 'colocar-fogo') {
@@ -8339,6 +8506,7 @@ export class ResourceSystem {
       swingT: this.swingT,
       armSwing: this.armView?.swingFraction ?? null,
       armReady: !!this.armView?.ready,
+      torchLit: tool?.kind === 'tocha' && tool.lit === true,
       // Um braço só (v6): importado visível XOR procedural.
       armVisible: !!this.armView?.group.visible,
       fallbackVisible: [...this.handModels.values()]
@@ -9592,6 +9760,57 @@ export class ResourceSystem {
    * chamadas seguintes avançam o incêndio simulado para close
    * do alastramento e do consumo virando cinza/fumaça.
    */
+  /** Bancada v11: hostil identificado à frente, para close/ataque. */
+  benchHostile(
+    species: string,
+    playerPos: THREE.Vector3,
+    seconds = 0,
+  ): Record<string, unknown> {
+    const placed = seconds > 0
+      ? null
+      : this.wildlife.benchPlaceHostile(
+        species as never, playerPos, this.lastCamDir, 7,
+      );
+    // Bancada: avança os bichos em passos fixos (SwiftShader é
+    // lento demais para esperar o ataque em tempo real).
+    for (let t = 0; t < seconds; t += 0.05) {
+      this.wildlife.update(0.05, playerPos, this.lastCamDir, 0);
+      if (this.playerDead) break;
+    }
+    return {
+      placed,
+      hostile: this.wildlife.hostileState(),
+      survival: this.survivalState(),
+      dead: this.playerDead,
+      deathVisible: document.getElementById('death-overlay')
+        ?.classList.contains('visible') ?? false,
+    };
+  }
+
+  /** Bancada v11: tocha na mão, acesa ou apagada, para close. */
+  benchTorch(lit: boolean): Record<string, unknown> {
+    let tool = this.crafted.find((c) => c.kind === 'tocha');
+    if (!tool) {
+      tool = {
+        id: 'tocha-bancada', kind: 'tocha', parts: [],
+        quality: 1, reinforcements: {}, fuel: 180, lit,
+      };
+      this.crafted.push(tool);
+    }
+    tool.lit = lit;
+    tool.fuel = Math.max(tool.fuel ?? 0, 180);
+    this.equippedId = tool.id;
+    this.shellEquipped = false;
+    this.heldItemId = null;
+    this.refreshHand();
+    return this.handState();
+  }
+
+  /** Estado dos hostis/tato para bancada. */
+  hostileState(): Array<Record<string, unknown>> {
+    return this.wildlife.hostileState();
+  }
+
   benchFire(seconds = 0): Record<string, unknown> {
     const p = this.lastPlayerPos;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
@@ -13387,6 +13606,10 @@ export class ResourceSystem {
   /** Chamado a cada quadro: mira, destaque, respawn longe do jogador. */
   update(dt: number, camera: THREE.PerspectiveCamera, playerPos: THREE.Vector3): void {
     if (!this.active) return;
+    if (this.playerDead) {
+      this.currentPlayerPos = playerPos;
+      return;
+    }
     // Criativo sem custo: estoque/ferramentas repõem sozinhos.
     if (CREATIVE_MODE) {
       this.creativeT -= dt;
@@ -14107,14 +14330,23 @@ export class ResourceSystem {
         this.refreshHand();
       }
     }
+    // Tocha acesa (v11): mão mais erguida e afastada SÓ com ela
+    // acesa — no fallback procedural aqui; com o braço importado
+    // quem acerta é POSES_TOCHA_ACESA, sem mexer no conjunto.
+    const equippedTool = this.equipped();
+    const torchLitHand = !importedTool
+      && equippedTool?.kind === 'tocha' && equippedTool.lit === true
+      && !this.shellEquipped && !this.shellAnim ? 1 : 0;
     this.handGroup.position.set(
       this.handBase.x + bobX - groupSwing * 0.03
         - shellSip * this.handBase.x * 0.72
-        - skewerSip * this.handBase.x * 0.55,
+        - skewerSip * this.handBase.x * 0.55 + torchLitHand * 0.035,
       this.handBase.y + bobY + groupSwing * 0.035
-        - shellDip * 0.16 + shellSip * 0.1 + skewerSip * 0.07,
+        - shellDip * 0.16 + shellSip * 0.1 + skewerSip * 0.07
+        + torchLitHand * 0.045,
       this.handBase.z - groupSwing * 0.07
-        - shellDip * 0.1 + shellSip * 0.25 + skewerSip * 0.18,
+        - shellDip * 0.1 + shellSip * 0.25 + skewerSip * 0.18
+        - torchLitHand * 0.03,
     );
     // Aperto da empunhadura: no golpe (e ao levar concha/espeto
     // à boca) a mão fecha de leve ao redor do cabo — escala
@@ -14132,10 +14364,11 @@ export class ResourceSystem {
     // aqui restam a inclinação da composição e o balanço de andar.
     this.handGroup.rotation.set(
       0.18 - groupSwing * 0.32 + Math.sin(this.bobPhase * 2) * 0.02 * this.bobAmount
-        + shellDip * 0.55 - shellSip * 0.05 - skewerSip * 0.04,
+        + shellDip * 0.55 - shellSip * 0.05 - skewerSip * 0.04
+        - torchLitHand * 0.22,
       -0.22 - groupSwing * 0.1 + shellSip * 0.18 + skewerSip * 0.12,
       this.handTiltZ - groupSwing * 0.16 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
-        - shellSip * this.handTiltZ * 0.7,
+        - shellSip * this.handTiltZ * 0.7 - torchLitHand * 0.08,
     );
 
     const now = Date.now();

@@ -42,6 +42,10 @@ export const SOUND_EVENTS = [
   'bicho-fuga',
   // Subir em bicho maior (v11): peso, susto e queda do dorso
   'bicho-subir', 'bicho-peso', 'bicho-cair',
+  // Camada 6 · v11: tato ao encostar e queimadura de tocha
+  'bicho-toque', 'bicho-queimadura',
+  // Hostis (v11): ameaça, golpe que acerta, corpo ferido e morte
+  'bicho-ameaca', 'bicho-ataque', 'jogador-ferido', 'jogador-morreu',
   // Escavação e água na concha
   'cavar-pa', 'cavar-picareta', 'cavar-machado-raiz', 'cavar-falha',
   'monte-assentando', 'tampar-buraco', 'soterrado-revelado',

@@ -24,6 +24,8 @@ export type HandUseAction =
   | 'friccao-pedra'
   /** Tocha acesa mirando madeira: colocar fogo (v9). */
   | 'colocar-fogo'
+  /** Tocha acesa mirando bicho vivo: queimar (v11). */
+  | 'queimar-bicho'
   /** Item empilhável: golpe com o item, sem consumir nem desgastar. */
   | 'golpear-item'
   /** Ferramenta: golpe/uso no alvo mirado dentro do alcance. */
@@ -55,6 +57,8 @@ export interface HandUseState {
   torchLit?: boolean;
   /** Mira num nó inflamável dentro do alcance (v9). */
   aimedFlammable?: boolean;
+  /** Mira num bicho vivo dentro do alcance (v11). */
+  aimedAnimal?: boolean;
 }
 
 /**
@@ -78,6 +82,9 @@ export function handUseAction(state: HandUseState): HandUseAction {
       || state.waterAction === 'encher-chuva') return 'encher-concha';
     return 'gesto';
   }
+  // Bicho na frente da madeira: a chama encosta nele primeiro.
+  if (state.toolKind === 'tocha' && state.torchLit
+    && state.aimedAnimal) return 'queimar-bicho';
   if (state.toolKind === 'tocha' && state.torchLit
     && state.aimedFlammable) return 'colocar-fogo';
   if (state.toolKind) return 'golpear';

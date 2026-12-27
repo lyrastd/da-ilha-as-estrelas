@@ -1795,3 +1795,40 @@ renascida no mesmo lugar nasce inteira, com a cinza antiga
 ficando como resíduo. Sons do incêndio seguem amarrados ao
 evento real: pegar, espalhar, crepitar, apagar chiando e
 consumir, com panorama na origem da chama.
+
+Na Camada 6 · v11, bicho sente encostar: contato do jogador é
+percebido pelo tato conforme espécie e temperamento, mesmo sem
+ver — encostar devagar em bicho calmo só levanta suspeita,
+empurrão afasta de lado e trombada correndo dispara fuga;
+pressão sustentada soma e bicho ferido sente mais. Clicar com a
+tocha acesa no bicho queima: dano de queimadura (pena e pelo
+queimam fácil, casco protege, peixe na água quase não queima),
+pena/pelo/casco/escama chamuscado visível no corpo enquanto o
+indivíduo vive e fuga — sem virar incêndio no bicho nem
+espalhar para a mata; borboleta queimada cai e some, sem
+carcaça. A posição da mão foi acertada somente segurando a
+tocha acesa: pose própria mais erguida e afastada, chama
+legível sem cobrir a mira, golpe estendendo a chama à frente;
+tocha apagada e todas as outras ferramentas mantêm as poses
+configuradas pelo Thiago, sem tocar num número. E há bichos
+hostis que podem até matar: onça-pintada predadora na mata da
+ilha de origem (identificou, caça; não mora na vila habitada),
+javali defensivo nas duas ilhas (investe em quem encurrala,
+fere, encosta ou chega perto demais) e porco/cabra que só se
+defendem feridos ou encurralados de perto. A percepção é o
+mesmo processo de sempre — periferia do cone, olhar, suspeita,
+identificar, atraso — ninguém ataca por telepatia. O ataque
+prepara de forma legível (agacha, rosna, raspa) antes do golpe
+e respira entre golpes: fugir correndo funciona (nenhum hostil
+corre mais que o jogador em fuga), acertar com ferramenta
+interrompe a preparação, queimar ou ferir bastante faz desistir
+e fugir, e subir em torre, pedra alta ou embarcação tira do
+alcance. Dano no corpo: onça 17, javali 13, porco 7, cabra 6.
+Morrer é de verdade e diferente do desmaio de fraqueza: tela
+de morte com a causa, perde os recursos soltos da mochila
+(ferramentas, descobertas, construções e livro ficam) e acorda
+machucado no lugar seguro. Save antigo redistribui a população
+uma vez para os hostis nascerem longe do spawn e fora das
+casas/porto, sem apagar inventário nem construções. Sons novos
+amarrados ao evento real: toque/roçada, queimadura chiando,
+ameaça, ataque, jogador ferido e morte.
