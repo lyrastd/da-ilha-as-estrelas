@@ -129,13 +129,15 @@ import {
 import {
   BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
-  boatDeckContains, boatDeckHeightAt, boatHelmEye, isLandingOnBoatDeck,
+  advanceDeckAnchor, boatDeckContains, boatDeckHeightAt, boatHelmEye,
+  deckAnchorWorld, isLandingOnBoatDeck,
   boatCollisionCircles, boatLocalPointToWorld, boatLocalToWorld, boatOverlapDepth,
   boatWavePose, type BoatWaveState,
   boatWorldToLocal, motorFuelRate, motorTargetSpeed, motorTurnRate,
   normalizeMotorRudder, normalizeMotorThrottle,
   resolveBoatCollision, resolveBoatPlayerCollision,
-  type BoatCollisionBody, type BoatKind, type MotorThrottleLevel,
+  type BoatCollisionBody, type BoatKind, type DeckAnchor,
+  type MotorThrottleLevel,
 } from './boats';
 import {
   BOAT_PART_LABELS, advanceBoatSinking, armBoatLeak,
@@ -917,6 +919,14 @@ export class ResourceSystem {
    * borda enquanto o casco mantém força e direção.
    */
   private deckBoat: PlacedStructure | null = null;
+  /**
+   * Âncora no referencial do casco (Camada 7 · v5): posição
+   * local de quem está sobre o convés. Parado, ela não muda
+   * enquanto o barco anda/vira — o mundo dela é recalculado
+   * da pose nova a cada quadro, sem deslizar. Andando, só o
+   * passo relativo ao casco entra na âncora.
+   */
+  private deckAnchor: (DeckAnchor & { boat: PlacedStructure }) | null = null;
   /** Deslocamento do convés neste quadro (não é passo do jogador). */
   private deckCarry = { x: 0, z: 0 };
   /** Travessia legada no save (v14/v15): só chegada inicial. */
@@ -1895,6 +1905,16 @@ export class ResourceSystem {
     return this.boatAboard !== null;
   }
 
+  /**
+   * Embarcação do jogador agora — no leme ou sobre o convés
+   * (Camada 7 · v5). O main lê identidade + rumo dela para
+   * girar a visão junto com o casco, mantendo o ângulo que o
+   * jogador escolheu em relação à embarcação.
+   */
+  get playerBoat(): PlacedStructure | null {
+    return this.boatAboard ?? this.deckBoat;
+  }
+
   /** Estado da embarcação para bancada/teste (v4). */
   boatState(): Record<string, unknown> {
     const pl = this.boatAboard ?? this.deckBoat;
@@ -1924,6 +1944,8 @@ export class ResourceSystem {
       z: pl?.z ?? null,
       rot: pl?.rot ?? null,
       playerLocal: local,
+      deckAnchor: this.deckAnchor?.boat === pl
+        ? { x: this.deckAnchor.x, z: this.deckAnchor.z } : null,
       playerY: this.lastPlayerPos.y,
       deckY: pl && isBoatKind(pl.kind)
         ? pl.y + BOAT_DECK_SPECS[pl.kind].deckY : null,
@@ -13021,8 +13043,13 @@ export class ResourceSystem {
     );
     if (boats.length === 0) return;
     const playerBoat = this.boatAboard ?? this.deckBoat;
+    // Âncora do convés (v5): casco empurrado na colisão leva
+    // quem está sobre ele pela mesma posição local.
     const deckLocal = this.deckBoat
-      ? boatWorldToLocal(this.deckBoat, playerPos.x, playerPos.z) : null;
+      ? (this.deckAnchor?.boat === this.deckBoat
+        ? this.deckAnchor
+        : boatWorldToLocal(this.deckBoat, playerPos.x, playerPos.z))
+      : null;
     const bodies = new Map<PlacedStructure, BoatCollisionBody>();
     for (const pl of boats) {
       bodies.set(pl, {
@@ -13118,6 +13145,7 @@ export class ResourceSystem {
       }
     }
     this.deckBoat = null;
+    this.deckAnchor = null;
     this.boatAboard = pl;
     this.aimedBoat = null;
     this.onBoatMode?.(true);
@@ -13163,6 +13191,9 @@ export class ResourceSystem {
     this.hasPrevPos = true;
     this.boatAboard = null;
     this.deckBoat = pl;
+    // Âncora nasce no lugar do leme, no referencial do casco:
+    // parado ali, o jogador acompanha o barco sem deslizar.
+    this.deckAnchor = { boat: pl, x: 0, z: spec.helmZ };
     this.motorBraking = false;
     this.aimedBoat = null;
     this.onBoatMode?.(false);
@@ -13689,24 +13720,35 @@ export class ResourceSystem {
           pl.kind, prevDeckLocal.x, prevDeckLocal.z, 0.32,
         ) && feetY > deckTop - 0.85 && feetY < deckTop + 1.55;
         if (stillOnDeck) {
-          // Carrega junto: mesma posição relativa ao casco,
-          // mesmo pulando reto sobre o convés.
-          const carried = boatLocalToWorld(
-            pl, prevDeckLocal.x, prevDeckLocal.z,
+          // Referencial do casco (v5): a âncora guarda a posição
+          // local; o passo deste quadro entra só como
+          // deslocamento local sobre ela e, parado, ela não
+          // muda — o mundo da âncora acompanha o barco andando
+          // e virando, sem deslizar sobre o convés. Vale
+          // pulando reto também: a âncora segue sob os pés.
+          const anchorBefore = this.deckAnchor?.boat === pl
+            ? this.deckAnchor : prevDeckLocal;
+          const anchor = advanceDeckAnchor(
+            anchorBefore,
+            prevDeckLocal.x - anchorBefore.x,
+            prevDeckLocal.z - anchorBefore.z,
           );
+          this.deckAnchor = { boat: pl, ...anchor };
+          const carried = deckAnchorWorld(pl.kind, pl, anchor);
           this.deckCarry.x = carried.x - playerPos.x;
           this.deckCarry.z = carried.z - playerPos.z;
           playerPos.x = carried.x;
           playerPos.z = carried.z;
           // O pé sobe/desce com o ponto do convés na onda.
-          playerPos.y += deckTop - boatLocalPointToWorld(
-            prevPose, prevDeckLocal.x, spec.deckY, prevDeckLocal.z,
+          playerPos.y += carried.y - boatLocalPointToWorld(
+            prevPose, anchor.x, spec.deckY, anchor.z,
           ).y;
           this.lastPlayerPos.copy(playerPos);
         } else {
           // Saiu pela borda/pulou para fora: solta o vínculo e
           // cai na água/terra com o movimento que já tinha.
           this.deckBoat = null;
+          this.deckAnchor = null;
           this.refreshPrompt();
         }
       }
@@ -13762,6 +13804,8 @@ export class ResourceSystem {
         if (deck !== null && feetY - deck < 0.22
           && feetY >= deck - 0.35) {
           this.deckBoat = pl;
+          const local = boatWorldToLocal(pl, playerPos.x, playerPos.z);
+          this.deckAnchor = { boat: pl, x: local.x, z: local.z };
           sounds.boat('desembarcar', pl, 0.55);
           this.refreshPrompt();
           break;

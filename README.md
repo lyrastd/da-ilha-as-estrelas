@@ -2140,3 +2140,27 @@ reais (roubo/alarme ao extrair, leme ao assumir, desembarcar
 ao pousar no convés). Selo Camada 7 · v4. 232 verificações,
 build limpo. Inconclusivo até o olho do Thiago no aparelho:
 pouso voando no convés e leitura dos gestos F/E.
+
+## Camada 7 · v5 — convés e visão no referencial do casco
+
+Correções do Thiago (2026-12-27). Sair do leme para o convés
+no meio do mar deslizava sobre o barco em movimento, e no
+leme a visão ficava presa à direção do mundo. Agora quem
+está no leme ou sobre o convés pertence ao referencial da
+embarcação, valendo para qualquer uma: a posição sobre o
+convés é uma âncora local guardada (`deckAnchor`, lógica em
+`src/boats.ts`) — parado, ela não muda enquanto o casco anda
+e vira, e o mundo dela é recalculado da pose nova a cada
+quadro, inclusive colisão empurrando o casco; andando, só o
+passo relativo ao casco entra na âncora. A visão é o ângulo
+que o jogador escolhe em relação à embarcação: quando ela
+vira, a visão vira o mesmo tanto (`angleDelta` +
+`player.rotateView`), mantendo o ângulo relativo ao casco
+sem prender à direção do mundo, no leme e sobre o convés.
+Sons existentes. Selo Camada 7 · v5. 234 verificações
+(simulação: navio andando/virando 10 s com âncora local
+idêntica parado e passo relativo exato andando; visão
+virando 80° com o casco e ângulo relativo preservado),
+build limpo. Inconclusivo até o olho do Thiago no aparelho:
+sensação de andar parado/andando no convés em movimento e
+de olhar virando junto no leme.

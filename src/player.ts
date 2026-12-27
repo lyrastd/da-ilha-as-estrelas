@@ -104,6 +104,24 @@ export class Player {
     return this.mode === 'swim';
   }
 
+  /** Yaw atual da câmera no mundo (0 = olhando -Z). */
+  get viewYaw(): number {
+    return this.yaw;
+  }
+
+  /**
+   * Gira a visão junto com a embarcação (Camada 7 · v5): no
+   * leme e sobre o convés o ângulo escolhido é em relação ao
+   * casco — quando ele vira, a visão vira o mesmo tanto e o
+   * jogador continua olhando para onde escolheu em relação
+   * ao barco, não preso à direção do mundo.
+   */
+  rotateView(deltaYaw: number): void {
+    if (!Number.isFinite(deltaYaw) || deltaYaw === 0) return;
+    this.yaw += deltaYaw;
+    this.applyCamera();
+  }
+
   /** Bancada visual: posiciona a câmera e congela a física. */
   placeForBench(
     x: number, y: number, z: number, yaw: number, pitch: number,

@@ -41,6 +41,7 @@ import {
 import { villageClearings } from './village';
 import { CREATIVE_WORLD_KEY } from './ui-flow';
 import { WeatherVisual } from './weather';
+import { angleDelta } from './boats';
 
 /**
  * Ponto de entrada: monta a ilha, o céu/oceano, os recursos coletáveis
@@ -1031,6 +1032,10 @@ let grassRange = 0;
 let terrainLodLow = 0;
 let benchViewFrozen = false;
 let modalWasOpen = false;
+// Visão no referencial do casco (Camada 7 · v5): embarcação e
+// rumo do quadro anterior; o casco virando gira a visão junto.
+let viewBoatRef: object | null = null;
+let viewBoatRot = 0;
 // Trovão atrasado (v12): clarão agora, estrondo quando o som
 // chega — distância ÷ 343 m/s — e bicho reage ao estrondo.
 const pendingThunder: { at: number; x: number; z: number }[] = [];
@@ -1186,6 +1191,19 @@ function animate(): void {
     }
   }
   if (!mainMenuOpen) resources.update(dt, camera, player.position);
+  // Leme/convés (Camada 7 · v5): a visão é em relação à
+  // embarcação — o jogador escolhe para onde olhar em relação
+  // ao casco e, quando ele vira, a visão vira junto mantendo
+  // esse ângulo, sem ficar presa à direção do mundo. Trocar
+  // de embarcação ou sair dela só reassenta a referência.
+  if (!mainMenuOpen) {
+    const boat = resources.playerBoat;
+    if (boat && boat === viewBoatRef) {
+      player.rotateView(angleDelta(viewBoatRot, boat.rot));
+    }
+    viewBoatRef = boat;
+    viewBoatRot = boat?.rot ?? 0;
+  }
   // Bicho carregando no dorso move o jogador dentro do
   // resources: câmera reassenta no mesmo quadro (v11).
   if (!mainMenuOpen) player.syncCamera();

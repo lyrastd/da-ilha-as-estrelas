@@ -173,6 +173,76 @@ export function boatWorldToLocal(
   };
 }
 
+// --- Referencial do casco (Camada 7 · v5) -------------------------
+// Quem está no leme ou sobre o convés pertence ao referencial
+// da embarcação, não ao do mundo: parado, a posição local não
+// muda enquanto o casco anda/vira; andando, o passo é somado
+// nesse referencial; olhando, o ângulo escolhido é em relação
+// ao casco e vira junto quando ele vira. Sem isso, sair do
+// leme no meio do mar deslizava sobre o convés em movimento e
+// a visão ficava presa à direção do mundo.
+export interface DeckAnchor {
+  x: number;
+  z: number;
+}
+
+/** Diferença angular curta (-π..π), sem salto ao cruzar ±π. */
+export function angleDelta(from: number, to: number): number {
+  let delta = (to - from) % (Math.PI * 2);
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  if (delta < -Math.PI) delta += Math.PI * 2;
+  return delta;
+}
+
+/**
+ * Yaw da câmera (0 = olhando -Z) → ângulo em relação ao casco
+ * (0 = olhando para a proa, que é +Z local do barco).
+ */
+export function boatRelativeViewYaw(
+  worldYaw: number, boatRot: number,
+): number {
+  return angleDelta(boatRot + Math.PI, worldYaw);
+}
+
+/** Ângulo em relação ao casco → yaw da câmera no mundo. */
+export function boatWorldViewYaw(
+  relativeYaw: number, boatRot: number,
+): number {
+  return boatRot + Math.PI + relativeYaw;
+}
+
+/**
+ * O casco virou de prevRot para nextRot: o yaw no mundo gira
+ * o mesmo tanto, preservando exatamente o ângulo em relação
+ * à embarcação que o jogador escolheu olhar.
+ */
+export function advanceBoatRelativeView(
+  worldYaw: number, prevRot: number, nextRot: number,
+): number {
+  return worldYaw + angleDelta(prevRot, nextRot);
+}
+
+/**
+ * Âncora do convés: posição local guardada de quem está sobre
+ * ele. O passo do jogador entra como deslocamento local
+ * (walkX/walkZ já no referencial do casco); sem passo, a
+ * âncora é a mesma e o mundo dela acompanha o casco.
+ */
+export function advanceDeckAnchor(
+  anchor: DeckAnchor, walkX = 0, walkZ = 0,
+): DeckAnchor {
+  return { x: anchor.x + walkX, z: anchor.z + walkZ };
+}
+
+/** Mundo da âncora numa pose do casco (convés inclinado incluso). */
+export function deckAnchorWorld(
+  kind: BoatKind, pose: BoatPose, anchor: DeckAnchor,
+): { x: number; y: number; z: number } {
+  return boatLocalPointToWorld(
+    pose, anchor.x, BOAT_DECK_SPECS[kind].deckY, anchor.z,
+  );
+}
+
 /**
  * Dentro do convés útil? Retângulo arredondado: os cantos da
  * proa/popa estreitam como o casco, sem plataforma invisível
