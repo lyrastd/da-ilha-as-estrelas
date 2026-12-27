@@ -9,6 +9,7 @@ import {
   rainParallaxSpeed, type ClimateState, type RainCell,
 } from './climate';
 import { BillboardInstances } from './billboard';
+import { waveAmplitudeForWeather, waveHeightAt } from './waves';
 
 /**
  * Céu, oceano, nuvens e luz — dia e noite pela hora do jogo
@@ -58,6 +59,14 @@ export interface SkyRig {
     other: ReadonlyArray<{ radius: number; sandiness: number }>,
     otherOffsetZ: number,
   ) => void;
+  /**
+   * Altura da onda desenhada neste instante (v13): mesma soma,
+   * tempo, offset de travessia e amplitude do shader — o casco
+   * flutua na superfície que o jogador está vendo.
+   */
+  waveHeightAt: (x: number, z: number) => number;
+  /** Amplitude vigente da onda (calmaria × tempestade). */
+  waveAmplitude: () => number;
 }
 
 export interface LightningStrike {
@@ -106,16 +115,22 @@ const SKY_FRAG = /* glsl */ `
 const OCEAN_VERT = /* glsl */ `
   uniform float uTime;
   uniform float uWaveOffsetZ;
+  uniform float uWaveAmplitude;
   varying vec3 vWorld;
   varying float vWave;
   void main() {
     vec4 wp = modelMatrix * vec4(position, 1.0);
     // Fase da onda com offset (v16): no rebasing da travessia
     // o offset compensa o deslocamento e a onda não pula.
+    // Mesma soma de waves.ts (v13), incluindo a marola curta
+    // cruzada que inclina o casco dentro do próprio comprimento.
     float wz = wp.z + uWaveOffsetZ;
-    float w = sin(wp.x * 0.11 + uTime * 1.15) * 0.14
+    float w = uWaveAmplitude * (
+              sin(wp.x * 0.11 + uTime * 1.15) * 0.14
             + cos(wz * 0.09 + uTime * 0.85) * 0.14
-            + sin((wp.x + wz) * 0.045 + uTime * 0.5) * 0.1;
+            + sin((wp.x + wz) * 0.045 + uTime * 0.5) * 0.1
+            + sin(wp.x * 0.31 - wz * 0.23 + uTime * 1.72) * 0.038
+            + cos(wp.x * 0.19 + wz * 0.27 - uTime * 1.31) * 0.03);
     wp.y += w;
     vWave = w;
     vWorld = wp.xyz;
@@ -252,6 +267,45 @@ const CURTAIN_FRAG = /* glsl */ `
     gl_FragColor = vec4(0.72, 0.8, 0.9, alpha);
   }
 `;
+
+/**
+ * Malha radial do oceano (v13): anéis densos perto do jogador
+ * (a onda encosta no casco sem atravessar o convés por falta
+ * de vértice) abrindo até o horizonte, sem grade quadrada.
+ */
+function oceanGeometry(): THREE.BufferGeometry {
+  const sectors = 160;
+  const rings = 54;
+  const positions: number[] = [0, 0, 0];
+  const indices: number[] = [];
+  for (let ring = 1; ring <= rings; ring++) {
+    const radius = 950 * Math.pow(ring / rings, 2.35);
+    for (let sector = 0; sector < sectors; sector++) {
+      const angle = (sector / sectors) * Math.PI * 2;
+      positions.push(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+    }
+  }
+  const vertex = (ring: number, sector: number): number => (
+    1 + (ring - 1) * sectors + ((sector % sectors) + sectors) % sectors
+  );
+  for (let sector = 0; sector < sectors; sector++) {
+    indices.push(0, vertex(1, sector + 1), vertex(1, sector));
+  }
+  for (let ring = 1; ring < rings; ring++) {
+    for (let sector = 0; sector < sectors; sector++) {
+      const a = vertex(ring, sector);
+      const b = vertex(ring, sector + 1);
+      const c = vertex(ring + 1, sector);
+      const d = vertex(ring + 1, sector + 1);
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
 
 export function buildSky(): SkyRig {
   const group = new THREE.Group();
@@ -436,6 +490,7 @@ export function buildSky(): SkyRig {
       uTime: { value: 0 }, uDaylight: { value: 1 },
       uShine: { value: 1 }, uUnderwater: { value: 0 },
       uWaveOffsetZ: { value: 0 },
+      uWaveAmplitude: { value: 0.82 },
       uCoastA: {
         value: Array.from({ length: 12 }, () => new THREE.Vector2(76, 0.5)),
       },
@@ -449,8 +504,7 @@ export function buildSky(): SkyRig {
     side: THREE.DoubleSide,
     fog: false,
   });
-  const ocean = new THREE.Mesh(new THREE.CircleGeometry(950, 64), oceanMat);
-  ocean.rotation.x = -Math.PI / 2;
+  const ocean = new THREE.Mesh(oceanGeometry(), oceanMat);
   ocean.position.y = 0;
   ocean.name = 'oceano';
   // Superfície depois do leito (renderOrder 1): a transparência
@@ -770,6 +824,7 @@ export function buildSky(): SkyRig {
   let cloudAmount = 1;
   let starBrightness = 1;
   let weather: ClimateState | null = null;
+  let waveAmplitude = 0.82;
 
   const update = (elapsed: number, focus: THREE.Vector3, hour: number, totalHours?: number) => {
     const rawDt = clamp(elapsed - lastElapsed, 0, 0.5);
@@ -777,6 +832,14 @@ export function buildSky(): SkyRig {
     lastElapsed = elapsed;
     oceanMat.uniforms.uTime.value = elapsed;
     skyMat.uniforms.uTime.value = elapsed;
+    // Mar responde ao clima devagar (v13): vento/tempestade
+    // levantam a onda que o casco amostra, sem salto de nível.
+    const targetAmplitude = waveAmplitudeForWeather(
+      weather?.wind ?? 0, weather?.rain ?? 0,
+    );
+    waveAmplitude += (targetAmplitude - waveAmplitude)
+      * Math.min(1, dt * 0.35);
+    oceanMat.uniforms.uWaveAmplitude.value = waveAmplitude;
     skyMat.uniforms.uHeat.value = weather?.heat ?? 0;
 
     // Dia e noite pela hora do jogo: sol, paleta, névoa (main),
@@ -869,7 +932,11 @@ export function buildSky(): SkyRig {
     // Domo e oceano centrados no jogador: horizonte nunca "acaba".
     skyDome.position.set(focus.x, 0, focus.z);
     stars.position.set(focus.x, 0, focus.z);
-    ocean.position.set(focus.x, 0, focus.z);
+    // Oceano preso a uma grade de 2 m: os vértices não nadam
+    // pela onda quando o jogador anda (a fase é do mundo).
+    ocean.position.set(
+      Math.round(focus.x / 2) * 2, 0, Math.round(focus.z / 2) * 2,
+    );
 
     // Vento: direção gira devagar (±0,5 rad em ~4 min) e a velocidade
     // oscila entre ~2,2 e ~4,2 m/s — deriva visível sem pressa.
@@ -1246,6 +1313,12 @@ export function buildSky(): SkyRig {
     setShadowSettings, setCloudAmount, setBillboardQuality,
     setStarBrightness, setOceanShine,
     setWeather,
+    waveHeightAt: (x: number, z: number) => waveHeightAt(
+      x, z, lastElapsed,
+      oceanMat.uniforms.uWaveOffsetZ.value as number,
+      waveAmplitude,
+    ),
+    waveAmplitude: () => waveAmplitude,
     drainLightning: () => lightningQueue.splice(0),
     strikeNow: (focus: THREE.Vector3) => fireStrike(focus, true),
   };

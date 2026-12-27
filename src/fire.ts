@@ -269,10 +269,85 @@ export function fireLocalToWorld(node: FireNode, local: FirePoint): FirePoint {
   };
 }
 
+/** Semente estável da peça+origem: o caminho irregular repete no save. */
+export function fireNodeSeed(node: FireNode): number {
+  let hash = 2166136261;
+  const text = `${node.id}|${node.material}|${
+    node.origin
+      ? `${node.origin.x.toFixed(2)},${node.origin.y.toFixed(2)},${node.origin.z.toFixed(2)}`
+      : 'sem-origem'}`;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) / 4294967296;
+}
+
 /**
- * Distância normalizada do ponto local à frente elipsoidal:
- * <= 1 já foi alcançado pelo fogo; perto de 1 é a borda viva
- * da frente (mais quente), perto de 0 é o miolo já queimando.
+ * Irregularidade da frente (v13): a queima alastra quase
+ * líquida, mas devagar e sem uniformidade — dedos de fogo
+ * correm por veio, junta e mancha de combustível, enquanto
+ * trechos densos/abafados seguram a borda. É função estável
+ * da direção e da posição no material (não do relógio), então
+ * ponto alcançado nunca "desalcança" e o caminho persiste.
+ * Devolve ~0,72..1,34: maior = a frente chega antes ali.
+ */
+export function fireFrontIrregularity(
+  node: FireNode, local: FirePoint,
+): number {
+  const seed = fireNodeSeed(node) * Math.PI * 2;
+  const u = local.x / Math.max(0.03, node.shape.half.x);
+  const v = local.y / Math.max(0.03, node.shape.half.y);
+  const w = local.z / Math.max(0.03, node.shape.half.z);
+  const grainCoord = node.shape.grain === 'x' ? u
+    : node.shape.grain === 'y' ? v : w;
+  const crossA = node.shape.grain === 'x' ? v : u;
+  const crossB = node.shape.grain === 'z' ? v : w;
+  const lobes = Math.sin(crossA * 4.7 + seed)
+    * Math.cos(crossB * 3.9 - seed * 1.37)
+    + Math.sin((u + w) * 3.1 + seed * 2.11) * 0.62
+    + Math.cos((v - grainCoord) * 5.3 - seed * 0.73) * 0.48;
+  const patches = Math.sin(u * 7.3 + seed * 3.7)
+    * Math.sin(v * 6.1 - seed * 1.9)
+    * Math.sin(w * 6.7 + seed * 2.9);
+  const material = node.material === 'vela' ? 0.2
+    : node.material === 'corda' ? 0.17 : 0.15;
+  return Math.max(0.68, Math.min(1.38,
+    1 + lobes * material + patches * 0.09,
+  ));
+}
+
+/**
+ * Concentração local de combustível/calor (v13): manchas do
+ * material queimam mais alto e rápido, vãos e juntas mais
+ * baixo — é daqui que a chama em ondas tira velocidades
+ * diferentes conforme combustível e posição.
+ */
+export function fireFuelConcentration(
+  node: FireNode, local: FirePoint,
+): number {
+  const seed = fireNodeSeed(node) * Math.PI * 2;
+  const u = local.x / Math.max(0.03, node.shape.half.x);
+  const v = local.y / Math.max(0.03, node.shape.half.y);
+  const w = local.z / Math.max(0.03, node.shape.half.z);
+  const patch = 0.5
+    + Math.sin(u * 5.9 + seed * 2.3) * 0.22
+    + Math.cos(v * 4.7 - seed * 1.4) * 0.16
+    + Math.sin(w * 6.4 + seed * 3.1) * 0.18
+    + Math.sin((u - w) * 9.2 - seed) * 0.08;
+  const exposure = 0.72 + node.shape.exposure * 0.42;
+  const thin = Math.max(0.72, Math.min(1.3,
+    Math.sqrt(0.14 / node.shape.thickness),
+  ));
+  return Math.max(0.35, Math.min(1.45, patch * exposure * thin));
+}
+
+/**
+ * Distância normalizada do ponto local à frente: <= 1 já foi
+ * alcançado pelo fogo; perto de 1 é a borda viva da frente
+ * (mais quente), perto de 0 é o miolo já queimando. A base é
+ * elipsoidal pelo formato (v12), deformada pelos dedos
+ * irregulares da queima líquida (v13) — nunca um círculo liso.
  */
 export function fireFrontDistance(node: FireNode, local: FirePoint): number {
   if (!node.origin) return Infinity;
@@ -283,7 +358,7 @@ export function fireFrontDistance(node: FireNode, local: FirePoint): number {
     / Math.max(0.03, node.frontExtent.y);
   const dz = (local.z - origin.z - node.frontDrift.z)
     / Math.max(0.03, node.frontExtent.z);
-  return Math.hypot(dx, dy, dz);
+  return Math.hypot(dx, dy, dz) / fireFrontIrregularity(node, local);
 }
 
 export interface FireFrontSample {
@@ -294,6 +369,10 @@ export interface FireFrontSample {
   reached: boolean;
   /** Calor no ponto: pico na borda da frente, menor no miolo. */
   heat: number;
+  /** Concentração de combustível/calor no ponto (v13). */
+  concentration: number;
+  /** Dedo irregular da frente no ponto (v13). */
+  irregularity: number;
 }
 
 /**
@@ -311,12 +390,17 @@ export function fireFrontSample(
   };
   const distance = fireFrontDistance(node, local);
   const reached = distance <= 1;
+  const concentration = fireFuelConcentration(node, local);
   const edge = reached
-    ? 0.45 + 0.55 * Math.exp(-Math.pow((distance - 0.86) / 0.3, 2))
+    ? (0.38 + 0.62 * Math.exp(-Math.pow((distance - 0.86) / 0.3, 2)))
+      * (0.62 + concentration * 0.48)
     : 0;
   return {
     point: fireLocalToWorld(node, local),
-    local, distance, reached, heat: edge,
+    local, distance, reached,
+    heat: Math.max(0, Math.min(1.35, edge)),
+    concentration,
+    irregularity: fireFrontIrregularity(node, local),
   };
 }
 
@@ -424,6 +508,75 @@ export function fireCoverage(node: FireNode): number {
     }
   }
   return reached / total;
+}
+
+export interface FireCollapseState {
+  /** Enfraquecimento estrutural 0..1 (0 íntegra, 1 desmoronando). */
+  weakening: number;
+  /** Quanto a construção já cedeu para baixo (m). */
+  sag: number;
+  /** Inclinação para o lado queimado (rad, eixos locais). */
+  tiltX: number;
+  tiltZ: number;
+  /** Madeiras que já perderam apoio e devem despencar. */
+  debrisDue: number;
+  /** Limiares variados de cada madeira (determinísticos). */
+  debrisThresholds: number[];
+}
+
+/**
+ * Desmoronamento da construção queimando (v13), mesma regra
+ * para casa, item construído, aparato e cabana: a frente
+ * alastra do ponto de contato, o carvão come a seção das
+ * peças e a estrutura cede para o lado onde o fogo começou.
+ * Origem embaixo, perto de apoio, enfraquece antes; origem no
+ * telhado queima muito antes de derrubar a base. Madeiras
+ * despencam em limiares variados, nunca todas de uma vez.
+ */
+export function fireCollapseState(node: FireNode): FireCollapseState {
+  const seed = fireNodeSeed(node);
+  const thresholds = Array.from({ length: 7 }, (_, i) => {
+    const frac = (n: number): number => n - Math.floor(n);
+    return 0.34 + i * 0.085 + frac(seed * 17.3 + i * 0.618) * 0.055;
+  }).sort((a, b) => a - b);
+  if (!node.origin || (node.charred <= 0.01 && !node.consumed)) {
+    return {
+      weakening: 0, sag: 0, tiltX: 0, tiltZ: 0,
+      debrisDue: 0, debrisThresholds: thresholds,
+    };
+  }
+  const coverage = fireCoverage(node);
+  const originLocal = fireWorldToLocal(node, node.origin);
+  const originHeight = Math.max(-1, Math.min(1,
+    originLocal.y / Math.max(0.03, node.shape.half.y),
+  ));
+  // Fogo na base ataca apoio; no topo, primeiro o telhado.
+  const supportAttack = 1.18 - (originHeight + 1) * 0.24;
+  const sectionLoss = Math.max(0.55, Math.min(1.35,
+    Math.sqrt(0.18 / node.shape.thickness),
+  ));
+  const weakening = node.consumed ? 1 : Math.max(0, Math.min(1,
+    (coverage * 0.58 + node.charred * 0.72)
+      * supportAttack * sectionLoss,
+  ));
+  const height = Math.max(0.35, node.shape.half.y * 2);
+  const sag = Math.pow(weakening, 1.65) * Math.min(1.15, height * 0.34);
+  const sideX = Math.max(-1, Math.min(1,
+    originLocal.x / Math.max(0.03, node.shape.half.x),
+  ));
+  const sideZ = Math.max(-1, Math.min(1,
+    originLocal.z / Math.max(0.03, node.shape.half.z),
+  ));
+  const tilt = Math.pow(weakening, 1.8) * 0.24;
+  return {
+    weakening,
+    sag,
+    // Cede para o lado/ponta onde a seção queimou.
+    tiltX: sideZ * tilt,
+    tiltZ: -sideX * tilt,
+    debrisDue: thresholds.filter((limit) => weakening >= limit).length,
+    debrisThresholds: thresholds,
+  };
 }
 
 /**
@@ -604,21 +757,45 @@ export function advanceFire(
       Math.sqrt(0.15 / node.shape.thickness),
     ));
     const exposureFactor = 0.55 + node.shape.exposure * 0.8;
+    // Alastramento quase líquido, mas lento (v13): a frente
+    // não corre uniforme — respira em ondas conforme o calor
+    // concentra, e cada eixo lê a mancha de combustível que
+    // está atravessando agora.
+    const coverageBefore = fireCoverage(node);
+    const heatConcentration = 0.72
+      + coverageBefore * 0.42 + node.intensity * 0.24;
+    const liquidPulse = 0.86
+      + Math.sin(node.burnAge * 0.9 + fireNodeSeed(node) * 9.4) * 0.1
+      + Math.sin(node.burnAge * 0.37 - fireNodeSeed(node) * 5.1) * 0.07;
     const baseSpeed = spec.spreadSpeed * thicknessFactor * exposureFactor
       * wetDrag * rainDrag * kindling
-      * (0.55 + node.intensity * 0.65);
+      * (0.55 + node.intensity * 0.65)
+      * heatConcentration * liquidPulse * 0.92;
     const originLocal = fireWorldToLocal(node, node.origin);
     const wind = env.wind;
     const windStrength = wind ? clamp01(wind.strength) : 0;
-    for (const axis of AXES) {
+    for (const [axisIndex, axis] of AXES.entries()) {
       const direction = shapeAxis(node.shape, axis);
       const grainFactor = axis === node.shape.grain ? 1.38 : 0.74;
       const verticalFactor = 1 + Math.abs(direction.y) * 0.5;
       const windAlong = wind
         ? Math.abs(direction.x * wind.x + direction.z * wind.z)
           * windStrength * 0.35 : 0;
+      const edgeLocal = {
+        x: originLocal.x + node.frontDrift.x,
+        y: originLocal.y + node.frontDrift.y,
+        z: originLocal.z + node.frontDrift.z,
+      };
+      edgeLocal[axis] += Math.sign(originLocal[axis] || 1)
+        * node.frontExtent[axis] * 0.72;
+      const localFuel = 0.68
+        + fireFuelConcentration(node, edgeLocal) * 0.42;
+      const axisWave = 0.88 + Math.sin(
+        node.burnAge * (0.65 + axisIndex * 0.23)
+          + fireNodeSeed(node) * (7 + axisIndex * 3.1),
+      ) * 0.14;
       const speed = baseSpeed * grainFactor * verticalFactor
-        * (1 + windAlong);
+        * (1 + windAlong) * localFuel * axisWave;
       const cap = node.shape.half[axis] + Math.abs(originLocal[axis]) + 0.25;
       node.frontExtent[axis] = Math.min(
         cap, node.frontExtent[axis] + dt * speed,

@@ -203,6 +203,8 @@ let lastCrossing: Record<string, unknown> | null = null;
 }
 const sky = buildSky();
 scene.add(sky.group);
+// Casco flutua na onda desenhada (v13), nas duas ilhas.
+resources.attachWaveProvider((x, z) => sky.waveHeightAt(x, z));
 sky.setCoasts(
   ISLAND_PROFILES[ACTIVE_ISLAND].coast,
   ISLAND_PROFILES[otherIsland(ACTIVE_ISLAND)].coast,
@@ -234,6 +236,9 @@ function* buildIncomingSteps(
   bundle.label = 'recursos';
   yield* dormant.constructSteps();
   dormant.attachTerrain(bundle.terrain);
+  dormant.attachWaveProvider(
+    (x, z) => sky.waveHeightAt(x, z + bundle.offsetZ),
+  );
   bundle.ready = true;
 }
 
@@ -313,6 +318,9 @@ function applyGraphicsToBundle(bundle: IslandBundle): void {
     graphics, false, effectiveGraphics,
   );
   bundle.resources?.setWeather(climate, (x, z) => sky.rainAt(x, z));
+  bundle.resources?.attachWaveProvider(
+    (x, z) => sky.waveHeightAt(x, z + bundle.offsetZ),
+  );
   if (bundle.resources) {
     bundle.resources.refreshStreamVisibility(localCamPos(bundle));
   }
@@ -1411,6 +1419,9 @@ function animate(): void {
 (window as unknown as {
   __ilhaAfundando?: (seconds?: number) => unknown;
 }).__ilhaAfundando = (seconds = 0) => resources.benchSinking(seconds);
+(window as unknown as {
+  __ilhaOndasFogo?: (seconds?: number) => unknown;
+}).__ilhaOndasFogo = (seconds = 0) => resources.benchWavesFire(seconds);
 (window as unknown as {
   __ilhaHostil?: (species: string, seconds?: number) => unknown;
 }).__ilhaHostil = (species, seconds = 0) => resources.benchHostile(

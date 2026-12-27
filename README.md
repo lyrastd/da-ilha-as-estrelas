@@ -1880,3 +1880,57 @@ borda viva mais quente e alta, o miolo carbonizado mais baixo,
 núcleo e luz no centro quente da frente, carvão com o formato
 dela e fumaça escura de tecido/corda ou vapor claro de madeira
 molhada. Origem, frente elipsoidal e deriva persistem no save.
+
+Na Camada 6 · v13, embarcação acompanha as ondas de verdade:
+a mesma conta que desenha a superfície do oceano — marola
+larga, marola curta cruzada, amplitude crescendo com vento e
+chuva — é a que flutua o casco. A embarcação amostra a altura
+da onda no centro, na proa, na popa e nos bordos, sobe e desce
+com a nivelação, arfa e balança com a encosta da onda, com
+inércia própria por tipo (jangada larga responde menos, barco
+leve responde mais) e folga garantida: a crista empurra o
+casco antes de alcançar o convés, sem água atravessando o
+chão — só alaga quando o vazamento de um incêndio pesa de
+verdade. Quem está no convés ou no leme sobe e desce com o
+ponto inclinado onde pisa, a carga acompanha o convés e o
+fogo a bordo acompanha o formato inclinado. Encalhada, a onda
+perde para o apoio do chão e o balanço assenta. Som novo
+amarrado ao evento real: casco trabalhando na crista que o
+empurra, com força pelo empurrão.
+
+O fogo ficou mais vivo: a frente alastra quase como líquido,
+mas devagar, com dedos e lóbulos irregulares próprios de cada
+peça (o caminho queimado não é um círculo e repete igual ao
+recarregar), manchas de combustível e concentração de calor
+que fazem trechos correrem e outros esperarem, e pulso lento
+na velocidade conforme o calor acumulado. A forma do fogo abre
+conforme alastra: línguas curvas e torcidas nascem nos pontos
+alcançados, crescem em altura e largura com a cobertura e
+queimam em ondas que viajam pela frente, cada língua com
+velocidade própria conforme combustível, posição e
+concentração de calor; brasas e fumaça sobem mais rápido onde
+o calor concentra, e manchas de carvão marcam o caminho por
+onde a frente passou. Construção queimando desmorona com as
+mesmas regras da embarcação: o fogo alastra do ponto de
+contato, a estrutura enfraquece conforme cobertura,
+carbonização e onde a origem atacou o apoio (fogo na base
+derruba antes do fogo no telhado), cede e inclina para o lado
+queimado, madeiras despencam uma a uma em limiares variados —
+viga carbonizada com brasa na ponta, caindo, quicando e
+pousando torta no chão — até restarem só cinzas não uniformes
+assentadas no solo, montículos irregulares de tamanhos e tons
+variados seguindo o formato da peça e a altura do terreno sob
+cada um, nunca flutuando nem em formato uniforme; sobre a
+água, a cinza afunda em vez de flutuar. Vale para construção
+colocada, casa e peça da vila, pátio/aparato e cabana. Sons
+novos amarrados ao evento real: estrutura cedendo e madeira
+despencando batendo no chão, com poeira no impacto.
+
+O editor de encaixe abre com a tocha acesa e o lampião para
+posicionar o braço: a tocha só na pose acesa (inicial de
+repouso com a chama erguida e final do golpe estendendo a
+chama) e o lampião aceso e apagado na mesma pose, com botão
+para alternar só a chama sem mexer no braço. O JSON exportado
+traz `ferramentas.tocha_acesa` e `ferramentas.lampiao` com
+inicial/final, mão, dedos e braço, declarando a pose de cada
+um; a concha com água continua na outra pose.

@@ -1459,6 +1459,50 @@ class SoundEngine {
     }
   }
 
+  /**
+   * Construção queimando desmorona (v13): ranger/ceder da
+   * estrutura enfraquecida e cada madeira despencando batendo
+   * no chão — força pelo tamanho/altura real da queda.
+   */
+  collapse(
+    action: 'desmoronando' | 'madeira',
+    pos?: SoundPos,
+    strength = 1,
+  ): void {
+    const force = Math.min(1, Math.max(0.1, strength));
+    if (action === 'madeira') {
+      const v = this.variant('madeira-despencando', 7);
+      this.noise('madeira-despencando', {
+        dur: 0.34 + v * 0.035, freq: 680 + v * 90, sweepTo: 170,
+        type: 'bandpass', gain: 0.08 + force * 0.2, pos, range: 58,
+      });
+      this.tone('madeira-despencando', {
+        freq: 104 + v * 11, slideTo: 58 + v * 5, dur: 0.42,
+        type: 'triangle', gain: 0.04 + force * 0.09, pos, range: 58,
+      });
+      this.noise('madeira-despencando', {
+        dur: 0.22, freq: 2100 + v * 260, sweepTo: 700,
+        type: 'highpass', gain: 0.025 + force * 0.05,
+        delay: 0.05, pos, range: 52,
+      });
+      return;
+    }
+    const v = this.variant('construcao-desmoronando', 6);
+    this.noise('construcao-desmoronando', {
+      dur: 1.15 + v * 0.12, freq: 360 + v * 45, sweepTo: 82,
+      type: 'lowpass', gain: 0.1 + force * 0.24, pos, range: 68,
+    });
+    this.tone('construcao-desmoronando', {
+      freq: 66 + v * 7, slideTo: 43 + v * 4, dur: 0.95,
+      type: 'triangle', gain: 0.05 + force * 0.1, pos, range: 68,
+    });
+    this.noise('construcao-desmoronando', {
+      dur: 0.55, freq: 1250 + v * 180, sweepTo: 420,
+      type: 'bandpass', gain: 0.035 + force * 0.07,
+      delay: 0.14, pos, range: 62,
+    });
+  }
+
   fishing(
     action: 'lancar' | 'belisca' | 'fisgar' | 'recolher',
     pos?: SoundPos,
@@ -1496,11 +1540,26 @@ class SoundEngine {
   boat(
     action: 'remar' | 'casco' | 'encalhar' | 'desembarcar' | 'colisao'
       | 'vazamento' | 'agua-entrando' | 'rangendo' | 'afundando'
-      | 'naufragou',
+      | 'naufragou' | 'onda',
     pos?: SoundPos,
     strength = 1,
   ): void {
     const force = Math.min(1, Math.max(0.08, strength));
+    if (action === 'onda') {
+      // Crista/encosta da onda empurrando o casco (v13): água
+      // lambendo a madeira + rangido curto, força pelo empurrão
+      // real da flutuação — não é temporizador de fundo.
+      const v = this.variant('barco-onda', 6);
+      this.noise('barco-onda', {
+        dur: 0.85 + v * 0.08, freq: 1150 + v * 170, sweepTo: 380,
+        type: 'bandpass', gain: 0.025 + force * 0.11, pos, range: 42,
+      });
+      this.tone('barco-onda', {
+        freq: 82 + v * 9, slideTo: 61 + v * 6, dur: 0.55,
+        type: 'triangle', gain: 0.012 + force * 0.045, pos, range: 42,
+      });
+      return;
+    }
     if (action === 'vazamento') {
       // Rombo abrindo: madeira estalando + jato de água entrando.
       this.noise('barco-vazamento', {

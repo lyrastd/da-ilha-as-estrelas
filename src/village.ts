@@ -96,6 +96,18 @@ export interface Village {
   /** Peça consumida pelo fogo some (v10); false restaura. */
   setBurned: (id: string, burned: boolean) => void;
   burnedState: () => string[];
+  /**
+   * Cedimento da peça queimando (v13): inclina/afunda ao redor
+   * do pivô real da peça (geometria nasce em coordenadas do
+   * mundo), para o lado onde o fogo comeu a estrutura.
+   */
+  setBurnPose: (
+    id: string,
+    pivot: { x: number; y: number; z: number },
+    sag: number,
+    tiltX: number,
+    tiltZ: number,
+  ) => void;
 }
 
 /** Clareiras para vegetação/fontes não nascerem dentro da vila. */
@@ -676,11 +688,37 @@ export function* buildVillageSteps(): Generator<void, Village> {
       return Math.abs(lx) < 2.9 && Math.abs(lz) < 2.6;
     });
 
+  const setBurnPose = (
+    id: string,
+    pivot: { x: number; y: number; z: number },
+    sag: number,
+    tiltX: number,
+    tiltZ: number,
+  ): void => {
+    const entityGroup = entityGroups.get(id);
+    if (!entityGroup) return;
+    const rotation = new THREE.Euler(tiltX, 0, tiltZ);
+    const rotatedPivot = new THREE.Vector3(pivot.x, pivot.y, pivot.z)
+      .applyEuler(rotation);
+    entityGroup.rotation.copy(rotation);
+    entityGroup.position.set(
+      pivot.x - rotatedPivot.x,
+      pivot.y - rotatedPivot.y - Math.max(0, sag),
+      pivot.z - rotatedPivot.z,
+    );
+  };
+
   const setBurned = (id: string, burned: boolean): void => {
     if (burned) burnedEntities.add(id);
     else burnedEntities.delete(id);
     const entityGroup = entityGroups.get(id);
-    if (entityGroup) entityGroup.visible = !burned;
+    if (entityGroup) {
+      entityGroup.visible = !burned;
+      if (!burned) {
+        entityGroup.position.set(0, 0, 0);
+        entityGroup.rotation.set(0, 0, 0);
+      }
+    }
     for (const entry of entityColliders.get(id) ?? []) {
       entry.collider.radius = burned ? 0 : entry.radius;
       entry.collider.topY = burned ? -999 : entry.topY;
@@ -707,6 +745,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     litHouses,
     updateLighting,
     setBurned,
+    setBurnPose,
     burnedState: () => [...burnedEntities],
     lightingState: () => ({
       nightFactor,

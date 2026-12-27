@@ -7,7 +7,14 @@
  * direção do movimento ficam no barco e só a inércia/água/encalhe
  * as dissipam. Este módulo guarda as medidas que o visual, a
  * plataforma do jogador e os testes leem da mesma fonte.
+ *
+ * v13: o casco acompanha a nivelação e o balanço das ondas —
+ * a pose alvo é amostrada na mesma superfície que o oceano
+ * desenha (waves.ts), nos pontos de flutuação do casco, com
+ * inércia própria e folga garantida para a água não atravessar
+ * o chão/convés.
  */
+import { waveHeightAt } from './waves';
 
 export type BoatKind = 'barco' | 'jangada' | 'barco_motor';
 
@@ -16,6 +23,10 @@ export interface BoatPose {
   y: number;
   z: number;
   rot: number;
+  /** Inclinação longitudinal do balanço/afundamento (rad). */
+  pitch?: number;
+  /** Inclinação lateral do balanço/afundamento (rad). */
+  roll?: number;
 }
 
 export interface BoatDeckSpec {
@@ -109,6 +120,32 @@ export function boatLocalToWorld(
   };
 }
 
+/**
+ * Ponto local 3D do casco → mundo, com o balanço aplicado na
+ * mesma ordem do grupo visual (YXZ: rumo, arfagem, balanço).
+ * Convés, leme, carga e fogo leem daqui — ninguém flutua num
+ * referencial plano enquanto o casco inclina na onda.
+ */
+export function boatLocalPointToWorld(
+  pose: BoatPose, localX: number, localY: number, localZ: number,
+): { x: number; y: number; z: number } {
+  const pitch = pose.pitch ?? 0;
+  const roll = pose.roll ?? 0;
+  // Balanço (Z local): estibordo sobe com roll positivo.
+  const x1 = localX * Math.cos(roll) - localY * Math.sin(roll);
+  const y1 = localX * Math.sin(roll) + localY * Math.cos(roll);
+  // Arfagem (X local): proa (+Z) desce com pitch positivo.
+  const y2 = y1 * Math.cos(pitch) - localZ * Math.sin(pitch);
+  const z2 = y1 * Math.sin(pitch) + localZ * Math.cos(pitch);
+  const cos = Math.cos(pose.rot);
+  const sin = Math.sin(pose.rot);
+  return {
+    x: pose.x + x1 * cos + z2 * sin,
+    y: pose.y + y2,
+    z: pose.z - x1 * sin + z2 * cos,
+  };
+}
+
 /** Ponto do mundo → coordenadas locais do casco. */
 export function boatWorldToLocal(
   pose: BoatPose, x: number, z: number,
@@ -157,17 +194,171 @@ export function boatDeckHeightAt(
 ): number | null {
   const local = boatWorldToLocal(pose, x, z);
   if (!boatDeckContains(kind, local.x, local.z)) return null;
-  const top = pose.y + BOAT_DECK_SPECS[kind].deckY;
+  // Apoio no convés inclinado pela onda: o pé acompanha o
+  // ponto real do convés sob ele, não um plano médio.
+  const top = boatLocalPointToWorld(
+    pose, local.x, BOAT_DECK_SPECS[kind].deckY, local.z,
+  ).y;
   return top <= feetY + 0.68 ? top : null;
 }
 
-/** Posição do olho no leme, no mundo. */
+/** Posição do olho no leme, no mundo (com o balanço da onda). */
 export function boatHelmEye(
   kind: BoatKind, pose: BoatPose,
 ): { x: number; y: number; z: number } {
   const spec = BOAT_DECK_SPECS[kind];
-  const at = boatLocalToWorld(pose, 0, spec.helmZ);
-  return { x: at.x, y: pose.y + spec.helmEyeY, z: at.z };
+  return boatLocalPointToWorld(pose, 0, spec.helmEyeY, spec.helmZ);
+}
+
+// --- Flutuação nas ondas (Camada 6 · v13) -------------------------
+// Pontos de flutuação ao longo e através do casco amostram a
+// superfície real: o nível médio manda no sobe-e-desce, a
+// diferença proa×popa na arfagem e bombordo×estibordo no
+// balanço. A pose alvo garante folga mínima entre a onda e o
+// chão do convés em TODOS os pontos amostrados — a água pode
+// lamber a borda, não atravessar o piso.
+export interface BoatWavePose {
+  /** Y alvo da origem do casco. */
+  y: number;
+  pitch: number;
+  roll: number;
+  /** Altura média da onda sob o casco. */
+  waveY: number;
+  /** Menor folga onda→convés com a pose alvo (m). */
+  clearance: number;
+  /** Y mínimo para a folga pedida, sem inércia. */
+  minY: number;
+}
+
+export function boatWavePose(
+  kind: BoatKind,
+  x: number,
+  z: number,
+  rot: number,
+  time: number,
+  options: {
+    offsetZ?: number;
+    amplitude?: number;
+    /** Calado extra (alagamento/carga): desce a flutuação. */
+    draft?: number;
+    /** Folga mínima onda→convés pedida (m). */
+    clearance?: number;
+    /** Amostrador alternativo (céu vigente); padrão = waves.ts. */
+    sample?: (x: number, z: number) => number;
+    /** Resposta do casco à inclinação (jangada larga responde menos). */
+    response?: number;
+  } = {},
+): BoatWavePose {
+  const spec = BOAT_DECK_SPECS[kind];
+  const sample = options.sample
+    ?? ((sx: number, sz: number) => waveHeightAt(
+      sx, sz, time, options.offsetZ ?? 0, options.amplitude ?? 1,
+    ));
+  const at = (localX: number, localZ: number): number => {
+    const world = boatLocalToWorld({ x, y: 0, z, rot }, localX, localZ);
+    return sample(world.x, world.z);
+  };
+  const bowZ = spec.halfLength * 0.82;
+  const sideX = spec.halfWidth * 0.86;
+  const center = at(0, 0);
+  const bow = at(0, bowZ);
+  const stern = at(0, -bowZ);
+  const starboard = at(sideX, 0);
+  const port = at(-sideX, 0);
+  const waveY = center * 0.34 + (bow + stern) * 0.18
+    + (starboard + port) * 0.15;
+  const response = options.response
+    ?? (kind === 'jangada' ? 0.72 : kind === 'barco_motor' ? 0.82 : 0.92);
+  // Proa na crista levanta a proa (pitch negativo); estibordo
+  // na crista levanta esse lado (roll positivo).
+  const pitch = Math.atan2(stern - bow, bowZ * 2) * response;
+  const roll = Math.atan2(starboard - port, sideX * 2) * response;
+  const draft = Math.max(0, options.draft ?? 0);
+  const wanted = options.clearance ?? 0.17;
+  // Flutuação natural: origem um pouco abaixo do nível médio,
+  // convés acima da água pelo bordo livre do tipo.
+  let y = waveY - 0.04 - draft;
+  // Folga garantida: levanta só o necessário para nenhum ponto
+  // amostrado do convés ficar abaixo da onda + folga pedida.
+  let minY = -Infinity;
+  const probes: Array<[number, number, number]> = [
+    [0, 0, center], [0, bowZ, bow], [0, -bowZ, stern],
+    [sideX, 0, starboard], [-sideX, 0, port],
+    [sideX, bowZ * 0.72, at(sideX, bowZ * 0.72)],
+    [-sideX, bowZ * 0.72, at(-sideX, bowZ * 0.72)],
+    [sideX, -bowZ * 0.72, at(sideX, -bowZ * 0.72)],
+    [-sideX, -bowZ * 0.72, at(-sideX, -bowZ * 0.72)],
+  ];
+  for (const [localX, localZ, wave] of probes) {
+    const deckLift = boatLocalPointToWorld(
+      { x: 0, y: 0, z: 0, rot: 0, pitch, roll },
+      localX, spec.deckY, localZ,
+    ).y;
+    minY = Math.max(minY, wave + wanted - deckLift);
+  }
+  // Alagando, a folga cede de propósito (o convés alaga de
+  // verdade); o piso da garantia desce com o calado.
+  minY -= draft * 0.72;
+  y = Math.max(y, minY);
+  let clearance = Infinity;
+  for (const [localX, localZ, wave] of probes) {
+    const deckY = boatLocalPointToWorld(
+      { x: 0, y, z: 0, rot: 0, pitch, roll },
+      localX, spec.deckY, localZ,
+    ).y;
+    clearance = Math.min(clearance, deckY - wave);
+  }
+  return { y, pitch, roll, waveY, clearance, minY };
+}
+
+export interface BoatWaveState {
+  y: number;
+  pitch: number;
+  roll: number;
+  vy: number;
+  pitchVel: number;
+  rollVel: number;
+}
+
+/**
+ * Inércia do casco na onda: mola amortecida rumo à pose alvo —
+ * casco pesado atrasa e passa um pouco do ponto, sem copiar a
+ * superfície quadro a quadro nem tremer. A garantia de folga
+ * continua valendo: nunca desce abaixo do mínimo da onda.
+ */
+export function advanceBoatWaveState(
+  state: BoatWaveState,
+  target: BoatWavePose,
+  dt: number,
+  kind: BoatKind,
+): BoatWaveState {
+  if (!(dt > 0)) return state;
+  // dt grande (quadro travado/bancada) subdivide: a mola não
+  // pode explodir pitch/roll num passo só.
+  if (dt > 1 / 30) {
+    const steps = Math.min(240, Math.ceil(dt / (1 / 30)));
+    for (let i = 0; i < steps; i++) {
+      advanceBoatWaveState(state, target, dt / steps, kind);
+    }
+    return state;
+  }
+  const mass = kind === 'barco_motor' ? 1.35
+    : kind === 'jangada' ? 1.15 : 0.9;
+  const spring = (value: number, vel: number, goal: number, k: number) => {
+    const accel = (goal - value) * k - vel * 2 * Math.sqrt(k) * 0.82;
+    const nextVel = vel + accel * dt;
+    return { value: value + nextVel * dt, vel: nextVel };
+  };
+  const heave = spring(state.y, state.vy, target.y, 7.5 / mass);
+  const pitch = spring(state.pitch, state.pitchVel, target.pitch, 9 / mass);
+  const roll = spring(state.roll, state.rollVel, target.roll, 10 / mass);
+  state.y = Math.max(heave.value, target.minY);
+  state.vy = state.y > heave.value ? Math.max(0, heave.vel) : heave.vel;
+  state.pitch = pitch.value;
+  state.pitchVel = pitch.vel;
+  state.roll = roll.value;
+  state.rollVel = roll.vel;
+  return state;
 }
 
 /**
