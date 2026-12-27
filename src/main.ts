@@ -1431,6 +1431,9 @@ function animate(): void {
   __ilhaTocha?: (lit: boolean) => unknown;
 }).__ilhaTocha = (lit) => resources.benchTorch(lit);
 (window as unknown as {
+  __ilhaLampiao?: (lit: boolean) => unknown;
+}).__ilhaLampiao = (lit) => resources.benchLamp(lit);
+(window as unknown as {
   __ilhaView?: (
     view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,
   ) => void;

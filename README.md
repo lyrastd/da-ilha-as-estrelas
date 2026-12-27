@@ -1934,3 +1934,14 @@ para alternar só a chama sem mexer no braço. O JSON exportado
 traz `ferramentas.tocha_acesa` e `ferramentas.lampiao` com
 inicial/final, mão, dedos e braço, declarando a pose de cada
 um; a concha com água continua na outra pose.
+
+Na Camada 6 · v14, as poses que o Thiago posicionou no
+editor de encaixe entraram exatas no jogo
+(`tocha-lampiao-thiago-2026-12-27.json`): tocha acesa na
+pose somente-acesa — inicial e final, mão, dedos e braço
+dele, valendo só com a chama acesa; apagada, volta à
+empunhadura padrão — e lampião na mesma pose aceso e
+apagado, inicial e final dele. A base e as iniciais das
+demais ferramentas vieram resetadas aos padrões no JSON
+exportado e não foram aplicadas: os encaixes já validados
+foram preservados, só tocha acesa e lampião mudaram.

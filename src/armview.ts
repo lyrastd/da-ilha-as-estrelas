@@ -194,8 +194,9 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
       [-8, 34, 14], [-62, 13, 16, 29],
     ),
   },
-  // v12: tocha/lampião se seguram erguidos (sem golpe); vara
-  // lança como a estocada da lança dele.
+  // Tocha apagada mantém a inicial padrão dele; acesa usa
+  // POSES_TOCHA_ACESA abaixo (somente-acesa). Vara lança como
+  // a estocada da lança dele.
   tocha: {
     inicial: inicialPadrao(),
     final: encaixe(
@@ -203,8 +204,18 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
       [-8, 34, 14], [-62, 13, 16, 29],
     ),
   },
+  // Lampião (Camada 6 · v14): valores EXATOS do Thiago no
+  // editor (tocha-lampiao-thiago-2026-12-27.json), mesma pose
+  // aceso e apagado — inicial e final, mão, dedos e braço.
   lampiao: {
-    inicial: inicialPadrao(),
+    inicial: encaixe(
+      [-0.15, 0.024, 0.15], [-93.5, -28.5, -61.5], 1.65,
+      [34, -41, -6], [-6.5, 5.5, -4.5, 0.5],
+      {
+        geral: -10.5, indicador: -2.5, medio: 0,
+        anelar: 0, minimo: 0, polegar: 0,
+      },
+    ),
     final: encaixe(
       [-0.018, 0.09, 0.03], [81.5, -68.5, 4], 1.65,
       [-8, 34, 14], [-62, 13, 16, 29],
@@ -219,17 +230,22 @@ const POSES_GOLPE: Record<ToolKind, PosesGolpe> = {
   },
 };
 /**
- * Tocha ACESA (Camada 6 · v11): pedido do Thiago — acertar a
- * posição da mão SOMENTE segurando a tocha acesa. Pose própria,
- * mais erguida e afastada da câmera, chama legível sem cobrir a
- * mira; o golpe estende a chama à frente (queimar/colocar
- * fogo). Tocha apagada e TODAS as outras ferramentas mantêm as
- * poses configuradas dele acima, sem tocar num número.
+ * Tocha ACESA (Camada 6 · v14): valores EXATOS do Thiago no
+ * editor (tocha-lampiao-thiago-2026-12-27.json), pose
+ * somente-acesa — inicial e final, mão, dedos e braço, sem
+ * "corrigir" nenhum número. Tocha apagada e TODAS as outras
+ * ferramentas mantêm as poses configuradas dele acima; a base
+ * e as iniciais resetadas no JSON exportado NÃO foram
+ * aplicadas, os encaixes validados foram preservados.
  */
 const POSES_TOCHA_ACESA: PosesGolpe = {
   inicial: encaixe(
-    [-0.045, 0.13, 0.05], [30, -34, 22], 1.65,
-    [-2, 22, 10], [-32, 14, 12, 20],
+    [-0.034, 0.097, 0.041], [96.5, -78.5, 11.5], 1.65,
+    [-1, 22, 10], [-32, 14, 12, 20.5],
+    {
+      geral: -24.5, indicador: 3, medio: 3,
+      anelar: 4, minimo: -1, polegar: -28,
+    },
   ),
   final: encaixe(
     [-0.02, 0.1, 0.06], [66, -52, 10], 1.65,

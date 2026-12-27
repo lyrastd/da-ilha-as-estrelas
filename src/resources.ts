@@ -10781,6 +10781,25 @@ export class ResourceSystem {
     return this.handState();
   }
 
+  /** Bancada v14: lampião na mão, aceso ou apagado, para close. */
+  benchLamp(lit: boolean): Record<string, unknown> {
+    let tool = this.crafted.find((c) => c.kind === 'lampiao');
+    if (!tool) {
+      tool = {
+        id: 'lampiao-bancada', kind: 'lampiao', parts: [],
+        quality: 1, reinforcements: {}, fuel: 360, lit,
+      };
+      this.crafted.push(tool);
+    }
+    tool.lit = lit;
+    tool.fuel = Math.max(tool.fuel ?? 0, 360);
+    this.equippedId = tool.id;
+    this.shellEquipped = false;
+    this.heldItemId = null;
+    this.refreshHand();
+    return this.handState();
+  }
+
   /** Estado dos hostis/tato para bancada. */
   hostileState(): Array<Record<string, unknown>> {
     return this.wildlife.hostileState();
