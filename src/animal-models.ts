@@ -45,6 +45,12 @@ import vacaUrl from './assets/bicho-vaca.glb?url';
  *   papagaio-de-peito-roxo, jararaca-pintada (cobra) e
  *   macaco-prego.
  *
+ * Escala (v15, defeito do Thiago: "animais gigantescos"):
+ * alvos rebaixados para o porte real ao lado de um morador de
+ * ~1,7 m — caranguejo de 45 cm, cachorro de 52 cm, porco de
+ * 78 cm, boi de 1,32 m — ainda legíveis à distância de jogo
+ * sem parecer monstro. Colisão/alcance de caça não mudam.
+ *
  * Sexo (desenho do Thiago): só boi/vaca troca o modelo; o
  * restante muda detalhe — fêmea um pouco menor e de tom mais
  * claro, macho de tom mais fechado; cachorro e gato ganham
@@ -76,22 +82,22 @@ const QUATERNIUS = 0;
 
 const MODELS: Record<string, ModelDef> = {
   caranguejo: {
-    url: caranguejoUrl, length: 0.95, yaw: FAUNA,
+    url: caranguejoUrl, length: 0.45, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Explorar', run: 'Explorar' },
     walkClipSpeed: 0.55, runClipSpeed: 2.4,
   },
   gaivota: {
-    url: gaivotaUrl, length: 1.05, yaw: FAUNA,
+    url: gaivotaUrl, length: 0.85, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Bater asas', run: 'Bater asas' },
     walkClipSpeed: 0.8, runClipSpeed: 7.8,
   },
   tartaruga: {
-    url: tartarugaUrl, length: 1.3, yaw: FAUNA,
+    url: tartarugaUrl, length: 0.85, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Nadar', run: 'Nadar' },
     walkClipSpeed: 0.35, runClipSpeed: 1,
   },
   porco: {
-    url: porcoUrl, height: 1.02, yaw: QUATERNIUS,
+    url: porcoUrl, height: 0.78, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Run',
       eat: 'Idle_Eating', attack: 'Headbutt',
@@ -99,17 +105,17 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 1.1, runClipSpeed: 5.9,
   },
   peixe: {
-    url: peixeUrl, length: 0.72, yaw: FAUNA,
+    url: peixeUrl, length: 0.5, yaw: FAUNA,
     clips: { idle: 'Swim', walk: 'Swim', run: 'Swim' },
     walkClipSpeed: 1.2, runClipSpeed: 4.5,
   },
   lagarto: {
-    url: lagartoUrl, length: 1.05, yaw: FAUNA,
+    url: lagartoUrl, length: 0.65, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Mover cauda', run: 'Mover cauda' },
     walkClipSpeed: 0.75, runClipSpeed: 4.2, bodyBob: 0.5,
   },
   cabra: {
-    url: cabraUrl, height: 1.08, yaw: QUATERNIUS,
+    url: cabraUrl, height: 0.82, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Run',
       eat: 'Idle_Eating', attack: 'Headbutt',
@@ -117,27 +123,27 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 1.15, runClipSpeed: 6.4,
   },
   garca: {
-    url: garcaUrl, height: 1.18, yaw: FAUNA,
+    url: garcaUrl, height: 0.95, yaw: FAUNA,
     clips: { idle: 'Observar', walk: 'Observar', run: 'Observar' },
     walkClipSpeed: 0.65, runClipSpeed: 8.4, bodyBob: 0.35,
   },
   borboleta: {
-    url: borboletaUrl, length: 0.42, yaw: FAUNA,
+    url: borboletaUrl, length: 0.28, yaw: FAUNA,
     clips: { idle: 'Bater asas', walk: 'Bater asas', run: 'Bater asas' },
     walkClipSpeed: 1.25, runClipSpeed: 2.6,
   },
   onca: {
-    url: oncaUrl, height: 0.86, yaw: FAUNA,
+    url: oncaUrl, height: 0.72, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
     walkClipSpeed: 1.5, runClipSpeed: 7.4,
   },
   javali: {
-    url: javaliUrl, height: 0.92, yaw: FAUNA,
+    url: javaliUrl, height: 0.78, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
     walkClipSpeed: 1.15, runClipSpeed: 6.6,
   },
   cachorro: {
-    url: cachorroUrl, height: 0.68, yaw: QUATERNIUS,
+    url: cachorroUrl, height: 0.52, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Gallop',
       eat: 'Eating', attack: 'Attack',
@@ -145,27 +151,27 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 1.5, runClipSpeed: 6.8,
   },
   gato: {
-    url: gatoUrl, height: 0.5, yaw: FAUNA,
+    url: gatoUrl, height: 0.38, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
     walkClipSpeed: 1.05, runClipSpeed: 6.2,
   },
   papagaio: {
-    url: papagaioUrl, height: 0.58, yaw: FAUNA,
+    url: papagaioUrl, height: 0.42, yaw: FAUNA,
     clips: { idle: 'Observar', walk: 'Observar', run: 'Observar' },
     walkClipSpeed: 0.55, runClipSpeed: 8.8, bodyBob: 0.6,
   },
   cobra: {
-    url: cobraUrl, length: 1.35, yaw: FAUNA,
+    url: cobraUrl, length: 1.1, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Ondular', run: 'Ondular' },
     walkClipSpeed: 0.7, runClipSpeed: 3.4,
   },
   macaco: {
-    url: macacoUrl, height: 0.72, yaw: FAUNA,
+    url: macacoUrl, height: 0.58, yaw: FAUNA,
     clips: { idle: 'Respirar', walk: 'Respirar', run: 'Respirar' },
     walkClipSpeed: 1.35, runClipSpeed: 6.4, bodyBob: 1,
   },
   boi: {
-    url: boiUrl, height: 1.5, yaw: QUATERNIUS,
+    url: boiUrl, height: 1.32, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Gallop',
       eat: 'Eating', attack: 'Attack_Headbutt',
@@ -173,7 +179,7 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 0.95, runClipSpeed: 5.6,
   },
   vaca: {
-    url: vacaUrl, height: 1.42, yaw: QUATERNIUS,
+    url: vacaUrl, height: 1.26, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Gallop',
       eat: 'Eating', attack: 'Attack_Headbutt',

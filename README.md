@@ -2580,3 +2580,51 @@ rostos, orientação/escala dos bichos novos no jogo, cabra
 (ovelha com chifres/barba), gato (gato-maracajá com coleira),
 gaivota (albatroz) e garça (soco-boi), e a comparação dos
 navios lado a lado.
+
+## Camada 7 · v15 — pés, escala dos bichos e leme do importado
+
+O Thiago percebeu o que o editor de altura expôs: o modelo dos
+moradores não tem pé — a perna termina afilada, parecendo
+afundada no chão. Pé descalço procedural (sola, peito,
+calcanhar/tornozelo e dedos com unha, uma malha mesclada com
+cor por vértice por pé, pele do morador) preso ao osso
+FootL/FootR do próprio modelo (`src/npc-feet.ts`, compartilhado
+entre jogo e editor de altura): esses ossos acompanham o
+tornozelo e inclinam no passo (calcanhar, apoio, ponta) no
+Walk/Walk_Carry; parado/gesticulando/acenando, o osso assenta
+na pose de repouso em vez de congelar no último passo. A sola
+nasce em y=0 do referencial do morador e assenta na superfície
+pisável que o apoio já lê (calçada, ponte, piso…), sem mudar
+altura nenhuma — o editor de altura continua valendo para o
+Thiago regular o conjunto, agora assentando a sola de verdade
+(medida do editor lê os vértices dos pés). Sombra dos pés segue
+o LOD de sombra dos moradores.
+
+Dois defeitos que o Thiago apontou no mesmo lote:
+
+- **Animais gigantescos**: alvos de escala rebaixados para o
+  porte real ao lado de um morador de ~1,7 m — caranguejo
+  45 cm, borboleta 28 cm, gato 38 cm, cachorro 52 cm, porco e
+  javali 78 cm, cabra 82 cm, tartaruga 85 cm, onça 72 cm, boi
+  1,32 m/vaca 1,26 m (resto na mesma régua, em
+  `src/animal-models.ts`). Colisão, caça e carcaça não mudam.
+- **Navio importado no leme**: sumiam chão, mastros, cabine e
+  outras partes — o modelo é uma malha só para tudo isso, e de
+  dentro o verso das faces era descartado (material de um lado
+  só), com a esfera envolvente podendo tirar a malha inteira
+  do quadro. Agora frente-e-verso e sem culling nas 6 malhas:
+  parte nenhuma some de nenhum ângulo. E a vela principal
+  desenrolada descia a menos de 1 m do leme, na altura do
+  olho, tapando a visão de quem pilota: na vista do leme o
+  pano desvanece translúcido (continua lá, com o vento); no
+  convés e fora, pano cheio normal.
+
+Selo Camada 7 · v15. 258 verificações, build limpo. Bancadas
+`preview-mao/v90-*` (editor: ponte andando, piso parado,
+calçada andando com o Rui; medida "Pé encostando na
+superfície" nos três), `preview-mao/v91-*` (jogo: 8 moradores
+com 2 pés, andando no Walk) e `preview-mao/v92-*` (cachorro/
+boi na escala nova e leme do importado com vela aberta).
+Inconclusivo até o olho do Thiago: leitura dos pés andando na
+vila, valor final no editor, escala dos bichos no aparelho e
+a vista do leme com o pano translúcido.

@@ -39,6 +39,9 @@ export interface ImportedShipVisual {
   sails: SailNode[];
   flags: THREE.Object3D[];
   triangles: number;
+  /** Opacidade atual do pano (desvanece na vista do leme). */
+  sailOpacity: number;
+  sailMaterials: THREE.Material[];
 }
 
 let cached: THREE.Group | null = null;
@@ -75,11 +78,33 @@ export async function buildImportedShip(): Promise<ImportedShipVisual | null> {
   let triangles = 0;
   const sails: SailNode[] = [];
   const flags: THREE.Object3D[] = [];
+  const sailMaterials: THREE.Material[] = [];
   model.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh) {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      // v15 (defeito do Thiago): no leme sumiam chão, mastros,
+      // cabine e outras partes. O modelo é UMA malha só para
+      // casco/convés/cabine/mastros: de dentro, o verso das
+      // faces era descartado (material de um lado só) e a
+      // esfera envolvente podia tirar a malha inteira do
+      // quadro. Frente-e-verso + sem culling: parte nenhuma
+      // some, de nenhum ângulo — são 6 malhas, custo nulo.
+      mesh.frustumCulled = false;
+      const isSail = obj.name.startsWith('sail-');
+      const list = Array.isArray(mesh.material)
+        ? mesh.material : [mesh.material];
+      const cloned = list.map((m) => {
+        const c = m.clone();
+        c.side = THREE.DoubleSide;
+        if (isSail) {
+          c.transparent = true;
+          sailMaterials.push(c);
+        }
+        return c;
+      });
+      mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
       const geo = mesh.geometry as THREE.BufferGeometry;
       const index = geo.getIndex();
       triangles += (index ? index.count : geo.getAttribute('position').count) / 3;
@@ -95,7 +120,7 @@ export async function buildImportedShip(): Promise<ImportedShipVisual | null> {
     if (obj.name.startsWith('flag-')) flags.push(obj);
   });
   group.add(model);
-  return { group, sails, flags, triangles };
+  return { group, sails, flags, triangles, sailOpacity: 1, sailMaterials };
 }
 
 /**
@@ -110,8 +135,24 @@ export function updateImportedShip(
   sailAmount: number,
   wind: number,
   time: number,
+  helmView = false,
 ): void {
   const amount = Math.max(0, Math.min(1, sailAmount));
+  // v15 (defeito do Thiago): a vela principal desenrolada
+  // desce a menos de 1 m do leme, na altura do olho, e tapava
+  // a visão inteira de quem pilota. Na vista do leme o pano
+  // desvanece (continua lá, translúcido, balançando com o
+  // vento); fora do leme volta a ser pano cheio. Quem está no
+  // convés ou fora vê a vela normal.
+  const targetOpacity = helmView && amount > 0.02 ? 0.2 : 1;
+  visual.sailOpacity += (targetOpacity - visual.sailOpacity) * 0.12;
+  if (Math.abs(targetOpacity - visual.sailOpacity) < 0.01) {
+    visual.sailOpacity = targetOpacity;
+  }
+  for (const m of visual.sailMaterials) {
+    m.opacity = visual.sailOpacity;
+    m.depthWrite = visual.sailOpacity > 0.6;
+  }
   const scaleY = 0.07 + 0.93 * amount;
   for (const sail of visual.sails) {
     sail.node.scale.y = scaleY;

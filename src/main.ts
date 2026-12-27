@@ -1497,8 +1497,8 @@ function animate(): void {
   __ilhaMoradoresSuperficies?: () => unknown;
 }).__ilhaMoradoresSuperficies = () => resources.benchNpcSurfaces();
 (window as unknown as {
-  __ilhaNavio?: (mode: 'porto' | 'leme' | 'conves' | 'vela') => unknown;
-}).__ilhaNavio = (mode) => resources.benchShip(mode);
+  __ilhaNavio?: (mode: 'porto' | 'leme' | 'conves' | 'vela', index?: number) => unknown;
+}).__ilhaNavio = (mode, index) => resources.benchShip(mode, index);
 (window as unknown as {
   __ilhaBarcos?: () => unknown;
 }).__ilhaBarcos = () => resources.benchBoats();

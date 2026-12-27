@@ -12,6 +12,7 @@ import {
 } from './npc-logic';
 import type { CircleCollider } from './island';
 import type { VillageSupportHit } from './village';
+import { attachNpcFeet, settleNpcFeetPose } from './npc-feet';
 
 /**
  * Moradores da vila (Camada 7 · v10–v13): modelo humano importado
@@ -27,6 +28,10 @@ import type { VillageSupportHit } from './village';
  * e população/desenho/animação/sombra/pensamento/rótulo têm LOD
  * por distância ajustável no menu. O pé lê o apoio exato da
  * superfície pisável (calçada, ponte, piso…) por continuidade.
+ *
+ * v15: o modelo não tem pé (perna afilada) — pés descalços
+ * procedurais nos ossos FootL/FootR (src/npc-feet.ts), sola
+ * em y=0 sobre o mesmo apoio; editor de altura segue valendo.
  */
 
 export interface NpcPerformanceSettings {
@@ -87,6 +92,8 @@ interface NpcVisual {
   current: string;
   /** Corpo mesclado: 1 malha, 1 material, cor por vértice. */
   mesh: THREE.SkinnedMesh;
+  /** Pés procedurais nos ossos FootL/FootR (v15). */
+  feet: THREE.Mesh[];
   triangles: number;
   displayX: number;
   displayZ: number;
@@ -549,6 +556,10 @@ export class VillageNpcs {
       root.updateMatrixWorld(true);
       (headBone as THREE.Object3D).attach(face);
     }
+    // Pés (v15): o modelo termina a perna afilada, sem pé;
+    // pé descalço procedural preso ao osso FootL/FootR, sola
+    // em y=0 assentando na superfície do apoio.
+    const feet = attachNpcFeet(root, model, def);
     // Rótulo do nome (v12/v13): nasce invisível; só aparece para
     // conhecido, mirado e dentro do alcance ajustado.
     const { sprite: label, material: labelMaterial } = nameLabelSprite(def.name);
@@ -569,7 +580,7 @@ export class VillageNpcs {
     const state = this.states[index];
     const support = this.supportAt(state.x, state.z, null);
     return {
-      root, mixer, actions, current: 'Idle', mesh, triangles,
+      root, mixer, actions, current: 'Idle', mesh, feet, triangles,
       displayX: state.x, displayZ: state.z, displayYaw: state.yaw,
       displayY: null, fallVy: 0,
       supportY: support.y, supportKind: support.kind,
@@ -700,10 +711,16 @@ export class VillageNpcs {
       const shadow = drawn && dist <= this.settings.shadowDistance;
       if (visual.mesh.castShadow !== shadow) {
         visual.mesh.castShadow = shadow;
+        for (const foot of visual.feet) foot.castShadow = shadow;
       }
       this.syncLabel(index, dist);
     }
     if (drawn && mixerDt > 0) visual.mixer.update(mixerDt);
+    // Parado/gesticulando/acenando o clipe não anima o osso do
+    // pé: assenta na pose de repouso em vez de congelar no passo.
+    if (clip !== 'Walk' && clip !== 'Walk_Carry') {
+      settleNpcFeetPose(visual.feet, dt);
+    }
   }
 
   private syncLabel(index: number, dist: number): void {
@@ -1022,6 +1039,7 @@ export class VillageNpcs {
           supportKind: visual?.supportKind ?? null,
           visible: visual?.visibleNow ?? false,
           meshCount: visual ? 1 : 0,
+          feet: visual?.feet.length ?? 0,
           triangles: visual?.triangles ?? 0,
           z: Number(state.z.toFixed(1)),
           yaw: Number(state.yaw.toFixed(2)),
@@ -1047,6 +1065,10 @@ export class VillageNpcs {
       visual.labelMaterial.dispose();
       visual.mesh.geometry.dispose();
       (visual.mesh.material as THREE.Material).dispose();
+      for (const foot of visual.feet) {
+        foot.geometry.dispose();
+        (foot.material as THREE.Material).dispose();
+      }
       this.group.remove(visual.root);
     }
     this.visuals = NPC_DEFINITIONS.map(() => null);
