@@ -10,6 +10,7 @@ import {
 } from './density';
 import { iconSvg } from './icons';
 import { ArmView } from './armview';
+import { modalBlocksGameKey, touchPromptLabel } from './ui-flow';
 import {
   buildHandViewModelsSteps, buildToolModelsSteps,
 } from './handview';
@@ -6228,7 +6229,7 @@ export class ResourceSystem {
     const total = ITEM_IDS.reduce((sum, id) => sum + this.total(id), 0);
     let text: string;
     if (CREATIVE_MODE) {
-      text = 'Modo criativo: tudo liberado · duplo espaço voa/pousa · Espaço sobe · C desce · Shift acelera';
+      text = 'Tudo liberado para testes — save separado do progresso normal';
     } else if (this.survival.thirst < 16) {
       text = 'Sede crítica: beba água doce da concha ou da fonte';
     } else if (this.survival.hunger < 16) {
@@ -6334,6 +6335,9 @@ export class ResourceSystem {
         return;
       }
       if (e.repeat) return;
+      // Modal aberto: E/F/1–5 não agem atrás do painel (v2);
+      // M/Tab/Esc continuam fechando/trocando de painel.
+      if (this.modalOpen && modalBlocksGameKey(e.code)) return;
       if (e.code === 'KeyE') {
         if (this.yardPlacementMode) this.confirmYardPlacement();
         // Segurar E também mantém o espeto sobre o fogo.
@@ -6423,8 +6427,16 @@ export class ResourceSystem {
       if (e.code === 'KeyE') this.stopRoastHold();
     }, { signal });
     if (this.collectBtn) {
+      let lastCollectAt = 0;
       const collect = (e: Event) => {
         e.preventDefault();
+        if (this.modalOpen
+          || document.body.classList.contains('menu-open')) return;
+        // touchstart + pointerdown do mesmo toque não podem
+        // coletar/interagir duas vezes (v2).
+        const nowMs = performance.now();
+        if (nowMs - lastCollectAt < 350) return;
+        lastCollectAt = nowMs;
         if (this.yardPlacementMode) this.confirmYardPlacement();
         // Botão ASSAR segurado = clique longo no celular.
         else if (this.canRoastHold()) this.startRoastHold();
@@ -6442,6 +6454,8 @@ export class ResourceSystem {
       let lastUseAt = 0;
       const use = (e: Event) => {
         e.preventDefault();
+        if (this.modalOpen
+          || document.body.classList.contains('menu-open')) return;
         // touchstart + pointerdown do mesmo toque não podem
         // beber/comer duas vezes.
         const nowMs = performance.now();
@@ -7411,7 +7425,8 @@ export class ResourceSystem {
           : `golpear com ${toolDisplayName(tool).toLowerCase()}`;
       }
       if (label || animalLabel) {
-        const shown = animalLabel && !label ? animalLabel : label!;
+        const rawShown = animalLabel && !label ? animalLabel : label!;
+        const shown = touch ? touchPromptLabel(rawShown) : rawShown;
         const text = (this.placement && !this.placement.valid)
           || (this.yardPlacementMode && !this.yardPlacementMode.valid)
           || touch || action === 'nenhum'
@@ -8021,6 +8036,12 @@ export class ResourceSystem {
       return;
     }
     this.putInHotbar({ kind: 'tool', id });
+    // Equipar pela mochila fecha o painel e devolve a mira,
+    // igual segurar a concha e comer/beber (v2). Organizar a
+    // barra sem equipar continua com o painel aberto.
+    if (this.panelEl && !this.panelEl.classList.contains('hidden')) {
+      this.togglePanel(false);
+    }
   }
 
   /** Segura/guarda a concha-recipiente pelo espaço dela na barra. */

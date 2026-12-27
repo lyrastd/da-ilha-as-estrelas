@@ -39,6 +39,7 @@ import {
   withIsland, type IslandId,
 } from './world';
 import { villageClearings } from './village';
+import { CREATIVE_WORLD_KEY } from './ui-flow';
 import { WeatherVisual } from './weather';
 
 /**
@@ -665,7 +666,7 @@ function schedulePointerRelock(): void {
   player.schedulePointerRelock(canPointerRelock);
 }
 function bindResourcesUiCallbacks(): void {
-  resources.onModalClosed = schedulePointerRelock;
+  resources.onModalClosed = () => { player.clearInput(); schedulePointerRelock(); };
   resources.onEscapeMenu = () => openMainMenu();
   resources.onMotorControls = (active) => {
     // Timão/alavanca/freio são com o mouse livre (v8); largar
@@ -911,7 +912,7 @@ for (const type of ['copy', 'cut', 'paste', 'dragstart'] as const) {
 
 window.addEventListener('keydown', (event) => {
   if (creativePanelOpen) {
-    if (event.code === 'Escape') {
+    if (event.code === 'Escape' || event.code === CREATIVE_WORLD_KEY) {
       event.preventDefault();
       closeCreativePanel();
     }
@@ -955,6 +956,16 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault();
     event.stopPropagation();
     graphicsMenu.open();
+    return;
+  }
+  // Clima do criativo no desktop é tecla (v2): com o cursor
+  // travado na mira, botão de HUD não é clicável. No celular
+  // o botão fica na tela e faz o mesmo.
+  if (event.code === CREATIVE_WORLD_KEY && !event.repeat
+    && CREATIVE_MODE && gameStarted && !resources.modalOpen) {
+    event.preventDefault();
+    event.stopPropagation();
+    openCreativePanel();
   }
 }, true);
 
@@ -989,7 +1000,9 @@ const refreshCreativeBadge = (): void => {
   creativeBadge.hidden = !CREATIVE_MODE;
   creativeBadge.textContent = player.isFlying
     ? 'Modo criativo · voando — Espaço sobe · C desce · Shift acelera · duplo espaço pousa'
-    : 'Modo criativo · voo desligado — duplo espaço voa';
+    : document.body.classList.contains('touch')
+      ? 'Modo criativo · voo desligado — duplo PULAR voa · botão Clima abre o mundo'
+      : 'Modo criativo · voo desligado — duplo espaço voa · V clima/hora/turno';
 };
 player.onFlightChange = (state) => {
   sounds.creativeFlight(state);
@@ -1017,6 +1030,7 @@ let shadowAt = -Infinity;
 let grassRange = 0;
 let terrainLodLow = 0;
 let benchViewFrozen = false;
+let modalWasOpen = false;
 // Trovão atrasado (v12): clarão agora, estrondo quando o som
 // chega — distância ÷ 343 m/s — e bicho reage ao estrondo.
 const pendingThunder: { at: number; x: number; z: number }[] = [];
@@ -1051,7 +1065,17 @@ function animate(): void {
   const survivalEffects = resources.currentSurvivalEffects();
   player.survivalSpeedFactor = survivalEffects.speedFactor;
   player.survivalAimTremor = survivalEffects.aimTremor;
-  if (!mainMenuOpen && !graphicsMenu.isOpen && !creativePanelOpen
+  // Modal aberto (mochila/livro/fogueira/gráficos/criativo):
+  // jogador não anda atrás do painel, tecla de jogo não vaza
+  // e os controles do jogo somem da tela (body.modal-open).
+  const modalNow = graphicsMenu.isOpen || creativePanelOpen
+    || resources.modalOpen;
+  if (modalNow !== modalWasOpen) {
+    modalWasOpen = modalNow;
+    document.body.classList.toggle('modal-open', modalNow);
+    player.clearInput();
+  }
+  if (!mainMenuOpen && !modalNow
     && !benchViewFrozen && !resources.isDead) player.update(dt);
   // Travessia contínua (v16): saiu da costa no canal, a ilha de
   // destino começa a pré-montar em fatias; voltou para a ilha,

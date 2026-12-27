@@ -2020,3 +2020,36 @@ consome nada ao destilar, roubar ou abastecer (roubar no
 criativo nem baixa o tanque nem dispara o alarme). A lógica
 pura vive em `src/fuel.ts`, com testes de refino, tanque,
 consumo refinado × lenha, roubo/consequência e migração.
+
+
+## Camada 7 · v2 — revisão de layout, fluxo e jogabilidade
+
+Coerência desktop × celular: com o cursor travado na mira,
+botão de HUD no desktop é inclicável, então ele sai do layout
+e vira tecla anunciada — clima/hora/turno do criativo é a
+tecla **V** (abre e fecha; no celular o botão fica), Opções é
+**O**, mochila é **M/Tab** e a barra de segurar é **1–5/scroll**
+(chips e barra viram só leitura no desktop; no celular, tocar
+nos chips abre a mochila e os botões Clima/Opções ficam
+empilhados sem cobrir HUD nem barra). Modal aberto
+(mochila/livro/fogueira/opções/criativo) pausa o jogador, não
+deixa tecla de jogo vazar para trás do painel (E/F/1–5
+bloqueados; M/Tab/Esc fecham) e esconde os controles do jogo
+atrás dele, sem botão fantasma clicável; fechar limpa o input
+e trava o cursor de volta na mira. Toque de coletar não
+dispara duas vezes pelo mesmo toque, e USAR/COLETAR não agem
+com modal ou menu abertos. Prompt no celular fala dos botões
+da tela (USAR/COLETAR/FOGUEIRA/joystick), nunca de tecla de
+desktop; no desktop o prompt continua nomeando clique/E/F.
+Equipar ferramenta pela mochila fecha o painel e devolve a
+mira, igual segurar a concha e comer/beber; organizar a barra
+sem equipar continua com o painel aberto. HUD sem se cobrir:
+objetivo com largura própria, chips compactos com teto e
+desvanecimento, dica acima da barra, mapa de testes abaixo
+dos chips, mochila sem corte lateral no celular e alvos de
+toque maiores nas células e quantidades. Sons seguem nos
+eventos reais existentes (abrir/fechar painel, equipar,
+trocar de espaço). Lógica pura em `src/ui-flow.ts`, com
+testes de tecla do criativo, bloqueio de tecla com modal e
+prompt touch. Inconclusivo até o olho do Thiago no aparelho:
+sensação do fluxo e leitura do HUD em jogo normal.
