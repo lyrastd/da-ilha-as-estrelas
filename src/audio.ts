@@ -1224,6 +1224,19 @@ class SoundEngine {
     }
   }
 
+  /** Salvamento imediato (v9): confirmação curta, sucesso ou falha. */
+  saveNow(ok: boolean): void {
+    this.tone('salvar-agora', {
+      freq: ok ? 659 : 220, dur: 0.22, gain: 0.08,
+      type: 'sine', slideTo: ok ? 988 : 165,
+    });
+    if (ok) {
+      this.tone('salvar-agora', {
+        freq: 1319, dur: 0.3, gain: 0.05, type: 'sine', delay: 0.12,
+      });
+    }
+  }
+
   found(kind: 'livro' | 'pagina', pos?: SoundPos): void {
     const event = kind === 'livro' ? 'livro-encontrado' : 'pagina-encontrada';
     this.noise(event, {

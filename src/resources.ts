@@ -129,6 +129,8 @@ import {
 } from './fuel';
 import {
   BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
+  SHIP_DECK_ITEMS, SHIP_HULL_PROFILE, shipDeckHalfWidthAt,
+  shipHullSectionAt,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
   advanceAnchoredBoat, advanceDeckAnchor, advanceShipSailAmount,
   advanceShipSailSpeed, anchorDropPoint, initialShipSail,
@@ -531,6 +533,92 @@ function buildHullGroup(options: {
   return group;
 }
 
+/**
+ * Chão do navio moldado pelo casco (Camada 7 · v9): estações
+ * ao longo do comprimento, cada uma com a meia-largura que a
+ * seção do casco tem na altura do convés (shipDeckHalfWidthAt,
+ * a mesma do apoio andável). Atrás chega ao espelho da popa,
+ * na proa afila até a roda — nada de retângulo faltando atrás
+ * e vazando nos cantos da frente. Tábuas por cor de vértice e
+ * saia lateral descendo até encostar no casco.
+ */
+function buildShipDeckGroup(
+  deckY: number, deckMat: THREE.Material,
+): THREE.Group {
+  const group = new THREE.Group();
+  const stations = 41;
+  const cols = 13;
+  const zMin = -SHIP_HULL_PROFILE.length / 2 + 0.1;
+  const zMax = 7.18;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const point = (
+    i: number, col: number, drop = 0,
+  ): [number, number, number] => {
+    const z = zMin + (zMax - zMin) * (i / (stations - 1));
+    const half = shipDeckHalfWidthAt(z, deckY);
+    const x = (col / (cols - 1) * 2 - 1) * half;
+    return [x, deckY - drop, z];
+  };
+  const shadeAt = (x: number): number => {
+    // Tábua longitudinal: faixa alternada com junta escura.
+    const band = Math.floor((x + 3) / 0.62);
+    const inBand = ((x + 3) % 0.62) / 0.62;
+    const seam = inBand < 0.08 || inBand > 0.94 ? 0.55 : 1;
+    return (band % 2 === 0 ? 1 : 0.88) * seam;
+  };
+  const pushTri = (
+    a: [number, number, number], b: [number, number, number],
+    c: [number, number, number], shade: number,
+  ) => {
+    positions.push(...a, ...b, ...c);
+    for (let k = 0; k < 3; k++) colors.push(shade, shade, shade);
+  };
+  for (let i = 0; i < stations - 1; i++) {
+    for (let col = 0; col < cols - 1; col++) {
+      const a = point(i, col);
+      const b = point(i + 1, col);
+      const c = point(i + 1, col + 1);
+      const d = point(i, col + 1);
+      const shade = shadeAt((a[0] + c[0]) / 2);
+      pushTri(a, d, b, shade);
+      pushTri(b, d, c, shade);
+    }
+    // Saias laterais: a borda do chão desce e encosta no casco.
+    for (const col of [0, cols - 1]) {
+      const top0 = point(i, col);
+      const top1 = point(i + 1, col);
+      const low0 = point(i, col, 0.2);
+      const low1 = point(i + 1, col, 0.2);
+      if (col === 0) {
+        pushTri(top0, top1, low0, 0.72);
+        pushTri(top1, low1, low0, 0.72);
+      } else {
+        pushTri(top0, low0, top1, 0.72);
+        pushTri(top1, low0, low1, 0.72);
+      }
+    }
+  }
+  // Fecho da popa: a última estação desce até o espelho.
+  for (let col = 0; col < cols - 1; col++) {
+    const a = point(0, col);
+    const b = point(0, col + 1);
+    const lowA = point(0, col, 0.2);
+    const lowB = point(0, col + 1, 0.2);
+    pushTri(a, lowA, b, 0.72);
+    pushTri(b, lowA, lowB, 0.72);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const deck = new THREE.Mesh(geo, deckMat);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  group.add(deck);
+  return group;
+}
+
 function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
   return kind === 'fogueira' || kind === 'fogueira_grande';
 }
@@ -604,6 +692,26 @@ interface SaveData {
   fire?: Record<string, SavedFireNode>;
   /** Camada 7: tanque dos navios (na ilha onde o casco está). */
   layer7?: ShipTanksState;
+  /** Posição/status do jogador (v9): onde e como ele estava. */
+  player?: SavedPlayerState | null;
+}
+
+/**
+ * Jogador gravado (Camada 7 · v9): posição do olho, olhar,
+ * ilha e vínculo com embarcação — salvar pelo menu guarda o
+ * momento inteiro, e abrir o jogo volta para esse ponto, não
+ * para a praia inicial. Itens/necessidades já vivem nos
+ * campos próprios do save (inventory/crafted/survival/...).
+ */
+export interface SavedPlayerState {
+  island: IslandId;
+  x: number; y: number; z: number;
+  yaw: number; pitch: number;
+  mode: 'terra' | 'leme' | 'conves';
+  boatKind?: BoatKind;
+  shipIndex?: number;
+  deckAnchor?: { x: number; z: number } | null;
+  savedAt: number;
 }
 
 /** Travessia entre ilhas (save do jogador): embarcado ou a nado. */
@@ -1092,6 +1200,9 @@ export class ResourceSystem {
     /** Leme da embarcação que chegou (v4): posição/olho certos. */
     helmZ?: number; helmEyeY?: number;
   } | null = null;
+  /** Posição gravada (v9): main recoloca o jogador nela. */
+  savedPlayer: SavedPlayerState | null = null;
+  private playerPoseKnown = false;
   private dockedAtPort = false;
   private openSeaSoundT = 0;
   private currentWarnT = 0;
@@ -1822,6 +1933,7 @@ export class ResourceSystem {
     if (playerPos) {
       this.lastPlayerPos.copy(playerPos);
       this.currentPlayerPos = playerPos;
+      this.playerPoseKnown = true;
     }
     this.inventory = state.inventory;
     this.crafted = state.crafted;
@@ -2197,9 +2309,86 @@ export class ResourceSystem {
     this.save();
   }
 
-  /** Grava agora (sair para o menu inicial não perde progresso). */
-  saveNow(): void {
-    this.save();
+  /**
+   * Salvamento imediato (v9, botão no menu): grava tudo —
+   * posição, olhar, status, itens, necessidades, construções
+   * e o resto do save — e devolve se gravou de verdade.
+   * Com feedback, confirma na tela e no som do evento.
+   */
+  saveNow(feedback = false): boolean {
+    const ok = this.save();
+    if (feedback) {
+      sounds.saveNow(ok);
+      this.showTextPopup(ok
+        ? 'Salvo — posição, itens e necessidades guardados'
+        : 'Não deu para salvar neste navegador');
+    }
+    return ok;
+  }
+
+  /** Fotografia do jogador para o save (v9). */
+  private playerSnapshot(): SavedPlayerState | null {
+    if (!this.playerPoseKnown) return this.savedPlayer;
+    const boat = this.boatAboard ?? this.deckBoat;
+    const dir = this.lastCamDir;
+    const snapshot: SavedPlayerState = {
+      island: this.islandId,
+      x: this.lastPlayerPos.x,
+      y: this.lastPlayerPos.y,
+      z: this.lastPlayerPos.z,
+      yaw: Math.atan2(-dir.x, -dir.z),
+      pitch: Math.asin(Math.max(-1, Math.min(1, dir.y))),
+      mode: this.boatAboard ? 'leme' : this.deckBoat ? 'conves' : 'terra',
+      boatKind: boat && isBoatKind(boat.kind) ? boat.kind : undefined,
+      shipIndex: boat?.kind === 'navio' ? boat.shipIndex : undefined,
+      deckAnchor: this.deckAnchor
+        ? { x: this.deckAnchor.x, z: this.deckAnchor.z } : null,
+      savedAt: Date.now(),
+    };
+    this.savedPlayer = snapshot;
+    return snapshot;
+  }
+
+  /** Recoloca vínculo/posição do save (v9); lixo é ignorado. */
+  private restoreSavedPlayer(raw: SavedPlayerState | null | undefined): void {
+    if (!raw || raw.island !== this.islandId) return;
+    const nums = [raw.x, raw.y, raw.z, raw.yaw, raw.pitch];
+    if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return;
+    const saved: SavedPlayerState = {
+      island: raw.island,
+      x: raw.x, y: raw.y, z: raw.z,
+      yaw: raw.yaw,
+      pitch: Math.max(-1.45, Math.min(1.45, raw.pitch)),
+      mode: raw.mode === 'leme' || raw.mode === 'conves' ? raw.mode : 'terra',
+      boatKind: raw.boatKind,
+      shipIndex: raw.shipIndex,
+      deckAnchor: raw.deckAnchor
+        && Number.isFinite(raw.deckAnchor.x)
+        && Number.isFinite(raw.deckAnchor.z)
+        ? { x: raw.deckAnchor.x, z: raw.deckAnchor.z } : null,
+      savedAt: typeof raw.savedAt === 'number' ? raw.savedAt : 0,
+    };
+    if (saved.mode !== 'terra' && saved.boatKind) {
+      const boat = this.placed
+        .filter((pl) => pl.kind === saved.boatKind
+          && (saved.boatKind !== 'navio'
+            || pl.shipIndex === saved.shipIndex))
+        .sort((a, b) => Math.hypot(a.x - saved.x, a.z - saved.z)
+          - Math.hypot(b.x - saved.x, b.z - saved.z))[0];
+      if (boat) {
+        if (saved.mode === 'leme') this.boatAboard = boat;
+        else {
+          this.deckBoat = boat;
+          if (saved.deckAnchor) {
+            this.deckAnchor = { ...saved.deckAnchor, boat };
+          }
+        }
+      } else {
+        saved.mode = 'terra';
+      }
+    }
+    this.savedPlayer = saved;
+    this.lastPlayerPos.set(saved.x, saved.y, saved.z);
   }
 
   /** Estado do criativo para bancada/estatística. */
@@ -2802,9 +2991,9 @@ export class ResourceSystem {
             }
             if (!burned.has('mastro')) obstacle(0, 1.6, 0.22, 7.6);
             obstacle(-side * 1.1, -0.6, 0.42, 2.95);
-            if (!burned.has('tanque')) obstacle(side * 2.8, 0, 0.98, 3.3);
-            obstacle(-side * 1.2, 4.4, 0.62, 2.25);
-            obstacle(side * 0.4, 5.2, 0.5, 2.2);
+            if (!burned.has('tanque')) obstacle(side * SHIP_DECK_ITEMS.tank.x, SHIP_DECK_ITEMS.tank.z, 0.8, 3.3);
+            obstacle(-side * SHIP_DECK_ITEMS.crate.x, SHIP_DECK_ITEMS.crate.z, 0.58, 2.25);
+            obstacle(side * SHIP_DECK_ITEMS.barrel.x, SHIP_DECK_ITEMS.barrel.z, 0.44, 2.2);
             obstacle(-0.55, -1.0, 0.22, 2.0);
             obstacle(0.55, -1.0, 0.22, 2.0);
           } else if (pl.kind === 'barco_motor') {
@@ -4593,6 +4782,9 @@ export class ResourceSystem {
         this.discoveries.add(this.islandId === 'vila' ? 'vila' : 'retorno');
       }
       this.ensureVillageShips();
+      // Posição gravada (v9): volta onde salvou; travessia
+      // legada em curso continua mandando na chegada.
+      if (!this.arrival) this.restoreSavedPlayer(data.player);
       // Criativo repõe/libera tudo por cima do save dele.
       this.ensureCreativeUnlocks();
     } catch {
@@ -4602,7 +4794,7 @@ export class ResourceSystem {
     }
   }
 
-  private save(): void {
+  private save(): boolean {
     try {
       const collected: Record<string, number> = {};
       const sources: NonNullable<SaveData['sources']> = {};
@@ -4680,6 +4872,7 @@ export class ResourceSystem {
         craftTarget: this.craftTarget,
         voyage: this.voyage,
         survival: { ...this.survival },
+        player: this.playerSnapshot(),
         fire: {
           // Cinza de peça que já sumiu continua salva (v10).
           ...this.savedFire,
@@ -4714,8 +4907,10 @@ export class ResourceSystem {
       window.localStorage.setItem(
         ISLAND_SAVE_KEYS[this.islandId], JSON.stringify(parts.island),
       );
+      return true;
     } catch {
       // Sem persistência neste contexto; o jogo segue normalmente.
+      return false;
     }
   }
 
@@ -6973,6 +7168,8 @@ export class ResourceSystem {
     this.placed = [];
     this.boatAboard = null;
     this.deckBoat = null;
+    this.deckAnchor = null;
+    this.savedPlayer = null;
     this.onBoatMode?.(false);
     this.fishing = null;
     this.fishingGroup.visible = false;
@@ -10150,7 +10347,7 @@ export class ResourceSystem {
           add('tanque', 'Tanque de combustível do navio', 2.2, 1.25, 140,
             'madeira-seca', false,
             shape(0.88, 0.95, 0.88, pl.rot, 0.12, 0.9, 'y', boatPitch, boatRoll),
-            { x: side * 2.8, z: 0 });
+            { x: side * SHIP_DECK_ITEMS.tank.x, z: SHIP_DECK_ITEMS.tank.z });
         }
       }
     }
@@ -12763,7 +12960,7 @@ export class ResourceSystem {
   private shipTankWorld(index: number): { x: number; y: number; z: number } | null {
     const pl = this.shipPlaced(index);
     if (!pl || (pl.burnedParts ?? []).includes('tanque')) return null;
-    return boatLocalPointToWorld(pl, shipTankSide(index) * 2.8, 2.1, 0);
+    return boatLocalPointToWorld(pl, shipTankSide(index) * SHIP_DECK_ITEMS.tank.x, BOAT_DECK_SPECS.navio.deckY + 0.92, SHIP_DECK_ITEMS.tank.z);
   }
 
   /** Nível legível do tanque do navio (prompt/controles). */
@@ -15394,7 +15591,8 @@ export class ResourceSystem {
         });
         const deckMat = new THREE.MeshStandardMaterial({
           color: scorched(0xb08a58, burnMark(pl, 'conves')),
-          flatShading: true, roughness: 1,
+          flatShading: true, roughness: 1, vertexColors: true,
+          side: THREE.DoubleSide,
         });
         const cabinMat = new THREE.MeshStandardMaterial({
           color: scorched(0xd9b98c, burnMark(pl, 'cabine')),
@@ -15438,32 +15636,24 @@ export class ResourceSystem {
         hullMat.side = THREE.DoubleSide;
         if (!burned.has('casco')) {
           g.add(buildHullGroup({
-            length: 15.2, halfBeam: 2.22, depth: 0.95,
-            sheerMid: 1.52, sheerBow: 2.0, sheerStern: 1.78,
-            railRadius: 0.09,
+            ...SHIP_HULL_PROFILE, railRadius: 0.09,
           }, hullMat, mastMat));
-          // Postes da amurada acompanhando a borda do meio.
+          // Postes da amurada seguindo a borda real do casco
+          // em cada ponto (v9): na proa eles entram junto com
+          // o afilamento, sem flutuar fora do navio.
           for (const sx of [-1, 1]) {
-            for (const pz of [-5.4, -3.6, -1.8, 0, 1.8, 3.6, 5.4]) {
-              addBox(mastMat, 0.12, 0.3, 0.12, sx * 2.08, 1.38, pz, 'casco');
+            for (const pz of [-6.6, -5.2, -3.6, -1.8, 0, 1.8, 3.6, 5.0, 6.1]) {
+              const edge = shipDeckHalfWidthAt(pz, deckY);
+              if (edge < 0.3) continue;
+              const sheer = shipHullSectionAt(pz).sheer;
+              addBox(mastMat, 0.12, 0.34, 0.12,
+                sx * (edge - 0.02), sheer - 0.1, pz, 'casco');
             }
           }
-          // Castelo de proa: plataforma elevada na ponta.
-          const forecastle = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.05, 1.55, 3.4, 4), deckMat,
-          );
-          forecastle.rotation.set(Math.PI / 2, Math.PI / 4, 0);
-          forecastle.scale.set(1, 1, 0.09);
-          forecastle.position.set(0, 1.62, 5.6);
-          forecastle.castShadow = true;
-          forecastle.receiveShadow = true;
-          if (!burned.has('conves')) g.add(forecastle);
         }
-        // Convés andável com tábuas marcadas.
-        addBox(deckMat, 3.9, 0.16, 12.6, 0, deckY - 0.08, 0, 'conves');
-        for (const px of [-1.44, -0.72, 0, 0.72, 1.44]) {
-          addBox(mastMat, 0.07, 0.025, 12.2, px, deckY + 0.012, 0, 'conves');
-        }
+        // Convés andável moldado pelo casco (v9): chega à
+        // popa e afila na proa, sem faltar nem vazar.
+        if (!burned.has('conves')) g.add(buildShipDeckGroup(deckY, deckMat));
         // Cabine atrás do leme, com janelas e telhado.
         addBox(cabinMat, 2.9, 1.9, 3.4, 0, deckY + 0.95, -3.4, 'cabine');
         addBox(roofMat, 3.25, 0.22, 3.8, 0, deckY + 2.02, -3.4, 'cabine');
@@ -15556,38 +15746,52 @@ export class ResourceSystem {
         );
         stackCap.position.set(-side * 1.1, deckY + 2.56, -0.6);
         g.add(stackCap);
-        // Caixas e barril na proa do convés.
-        addBox(deckMat, 1.05, 1.05, 1.05, -side * 1.2, deckY + 0.53, 4.4, 'conves');
-        addBox(mastMat, 0.8, 0.8, 0.8, -side * 1.25, deckY + 1.45, 4.35, 'conves');
+        // Caixas e barril assentados no convés, dentro da
+        // borda moldada (v9) — antes vazavam pela proa afilada.
+        const crateMat = new THREE.MeshStandardMaterial({
+          color: scorched(0x9a7648, burnMark(pl, 'conves')),
+          flatShading: true, roughness: 1,
+        });
+        addBox(crateMat, 0.92, 0.92, 0.92,
+          -side * SHIP_DECK_ITEMS.crate.x, deckY + 0.46,
+          SHIP_DECK_ITEMS.crate.z, 'conves');
+        addBox(mastMat, 0.7, 0.7, 0.7,
+          -side * SHIP_DECK_ITEMS.crate.x, deckY + 1.27,
+          SHIP_DECK_ITEMS.crate.z - 0.05, 'conves');
         const barrel = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.42, 0.42, 0.95, 10), mastMat,
+          new THREE.CylinderGeometry(
+            SHIP_DECK_ITEMS.barrel.radius,
+            SHIP_DECK_ITEMS.barrel.radius, 0.9, 10),
+          mastMat,
         );
-        barrel.position.set(side * 0.4, deckY + 0.48, 5.2);
+        barrel.position.set(
+          side * SHIP_DECK_ITEMS.barrel.x, deckY + 0.45,
+          SHIP_DECK_ITEMS.barrel.z);
         barrel.castShadow = true;
         if (!burned.has('conves')) g.add(barrel);
-        // Tanque lateral apoiado no casco (não flutua ao sair):
-        // vigas e postes ligam o tanque à borda; válvula e
-        // mangueira curta presas nele, sem ligação com o píer.
-        for (const bz of [-0.72, 0.72]) {
-          addBox(mastMat, 1.9, 0.18, 0.22, side * 2.55, 0.72, bz, 'casco');
-          addBox(mastMat, 0.16, 1.15, 0.16, side * 3.42, 0.62, bz, 'casco');
-        }
+        // Tanque assentado sobre o convés, dentro do casco
+        // (v9): base no chão moldado, medidor e válvula na
+        // face voltada ao píer, sem flutuar ao lado do navio.
+        const tankX = side * SHIP_DECK_ITEMS.tank.x;
         const tankMesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.88, 0.88, 1.9, 14), metalMat,
+          new THREE.CylinderGeometry(
+            SHIP_DECK_ITEMS.tank.radius,
+            SHIP_DECK_ITEMS.tank.radius, 1.72, 14),
+          metalMat,
         );
-        tankMesh.position.set(side * 2.8, deckY + 0.98, 0);
+        tankMesh.position.set(tankX, deckY + 0.92, SHIP_DECK_ITEMS.tank.z);
         tankMesh.castShadow = true;
         tankMesh.receiveShadow = true;
         if (!burned.has('tanque')) g.add(tankMesh);
         const tankTop = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.94, 0.94, 0.14, 14), darkMat,
+          new THREE.CylinderGeometry(0.78, 0.78, 0.14, 14), darkMat,
         );
-        tankTop.position.set(side * 2.8, deckY + 1.99, 0);
+        tankTop.position.set(tankX, deckY + 1.85, SHIP_DECK_ITEMS.tank.z);
         if (!burned.has('tanque')) g.add(tankTop);
         const tankBase = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.94, 0.94, 0.14, 14), darkMat,
+          new THREE.CylinderGeometry(0.78, 0.78, 0.14, 14), darkMat,
         );
-        tankBase.position.set(side * 2.8, deckY + 0.02, 0);
+        tankBase.position.set(tankX, deckY + 0.07, SHIP_DECK_ITEMS.tank.z);
         if (!burned.has('tanque')) g.add(tankBase);
         // Medidor na face externa: tubo fixo + nível que sobe.
         const gaugeTube = new THREE.Mesh(
@@ -15597,7 +15801,7 @@ export class ResourceSystem {
             flatShading: true, roughness: 0.3,
           }),
         );
-        gaugeTube.position.set(side * 3.78, 2.13, 0.55);
+        gaugeTube.position.set(side * 1.8, deckY + 0.92, 0.48);
         if (!burned.has('tanque')) g.add(gaugeTube);
         const gaugeFill = new THREE.Mesh(
           new THREE.CylinderGeometry(0.058, 0.058, 1.42, 8),
@@ -15606,7 +15810,7 @@ export class ResourceSystem {
             flatShading: true, roughness: 0.45,
           }),
         );
-        gaugeFill.position.set(side * 3.78, 2.13, 0.55);
+        gaugeFill.position.set(side * 1.8, deckY + 0.92, 0.48);
         if (!burned.has('tanque')) g.add(gaugeFill);
         this.shipGaugeFills.set(pl, gaugeFill);
         // Válvula com roda e mangueira curta enrolada no tanque.
@@ -15616,13 +15820,13 @@ export class ResourceSystem {
             color: 0xa83a2a, flatShading: true, roughness: 0.6,
           }),
         );
-        valve.position.set(side * 3.74, 1.62, -0.35);
+        valve.position.set(side * 1.82, deckY + 0.55, -0.42);
         valve.rotation.y = Math.PI / 2;
         if (!burned.has('tanque')) g.add(valve);
         const hose = new THREE.Mesh(
           new THREE.CylinderGeometry(0.055, 0.055, 1.15, 7), darkMat,
         );
-        hose.position.set(side * 3.62, 1.05, -0.35);
+        hose.position.set(side * 1.76, deckY + 0.28, -0.42);
         hose.rotation.z = side * 0.32;
         if (!burned.has('tanque')) g.add(hose);
         // Hélice e leme atrás, debaixo d'água.
@@ -17286,6 +17490,7 @@ export class ResourceSystem {
       sunState(this.hour).daylight, playerPos.x, playerPos.z,
     );
     this.lastPlayerPos.copy(playerPos);
+    this.playerPoseKnown = true;
     // Queda de objetos/vegetação e pose de estruturas (v13).
     this.updateFallingItems(dt);
     this.vegetation.updateExcavation(

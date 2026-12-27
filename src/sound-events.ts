@@ -108,6 +108,8 @@ export const SOUND_EVENTS = [
   // batendo murcho e vento no pano cheio
   'navio-vela-desenrolar', 'navio-vela-enrolar',
   'navio-vela-pano-batendo', 'navio-vela-vento',
+  // Camada 7 · v9: salvamento imediato pelo menu
+  'salvar-agora',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

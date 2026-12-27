@@ -95,6 +95,71 @@ export const BOAT_DECK_SPECS: Record<BoatKind, BoatDeckSpec> = {
   },
 };
 
+/**
+ * Perfil do casco do navio (Camada 7 · v9): a mesma curva que
+ * desenha o casco loftado manda na largura do convés em cada
+ * ponto — atrás o chão chega ao espelho da popa e na proa ele
+ * afila com o casco, sem canto quadrado vazando pela borda.
+ */
+export const SHIP_HULL_PROFILE = {
+  length: 15.2,
+  halfBeam: 2.22,
+  depth: 0.95,
+  sheerMid: 1.52,
+  sheerBow: 2.0,
+  sheerStern: 1.78,
+} as const;
+
+/** Itens do convés do navio: dentro da borda, assentados nele. */
+export const SHIP_DECK_ITEMS = {
+  tank: { x: 1.16, z: 0, radius: 0.72 },
+  crate: { x: 0.78, z: 3.35, half: 0.46 },
+  barrel: { x: 0.68, z: 4.15, radius: 0.36 },
+} as const;
+
+function shipSmooth(a: number, b: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Seção do casco do navio num Z local: meia-largura, borda e quilha. */
+export function shipHullSectionAt(localZ: number): {
+  half: number; sheer: number; keel: number;
+} {
+  const p = SHIP_HULL_PROFILE;
+  const t = Math.max(-1, Math.min(1, localZ / (p.length / 2)));
+  const bowTaper = Math.pow(1 - shipSmooth(0.05, 1, t), 0.62);
+  const sternTaper = 1 - 0.24 * shipSmooth(0.45, 1, -t);
+  const half = Math.max(0.015, p.halfBeam
+    * Math.min(1, bowTaper + 0.02) * sternTaper
+    * (0.94 + 0.06 * Math.cos(t * Math.PI * 0.5)));
+  const sheer = p.sheerMid
+    + (p.sheerBow - p.sheerMid) * Math.pow(shipSmooth(0.3, 1, t), 1.6)
+    + (p.sheerStern - p.sheerMid) * Math.pow(shipSmooth(0.35, 1, -t), 1.6);
+  const keel = -p.depth
+    * (1 - Math.pow(shipSmooth(0.45, 1, t), 1.7))
+    * (1 - 0.42 * shipSmooth(0.5, 1, -t))
+    + (sheer - 0.04) * Math.pow(shipSmooth(0.82, 1, t), 2.2);
+  return { half, sheer, keel };
+}
+
+/**
+ * Meia-largura do chão do navio num Z local, na altura do
+ * convés: lê a seção em V do casco naquela altura e recua uma
+ * margem da borda — o visual e o apoio andável usam o mesmo
+ * número, então ninguém anda sobre chão que não existe nem vê
+ * chão fora do casco.
+ */
+export function shipDeckHalfWidthAt(
+  localZ: number,
+  deckY: number = BOAT_DECK_SPECS.navio.deckY,
+): number {
+  const { half, sheer, keel } = shipHullSectionAt(localZ);
+  if (deckY >= sheer || deckY <= keel) return 0;
+  const u = Math.pow((deckY - keel) / (sheer - keel), 1 / 2.35);
+  return Math.max(0, half * Math.pow(u, 0.72) - 0.07);
+}
+
 /** Cabine do barco a motor: baixa e para a proa, fora da vista. */
 export const MOTOR_CABIN = {
   width: 1.12,
@@ -400,10 +465,18 @@ export function boatDeckContains(
   kind: BoatKind, localX: number, localZ: number, margin = 0,
 ): boolean {
   const spec = BOAT_DECK_SPECS[kind];
-  const halfWidth = spec.halfWidth + margin;
-  const halfLength = spec.halfLength + margin;
   const ax = Math.abs(localX);
   const az = Math.abs(localZ);
+  if (kind === 'navio') {
+    // Apoio moldado pelo casco (v9): chega perto da popa e
+    // afila na proa junto do chão desenhado, sem retângulo.
+    return az <= 7.05 + margin
+      && ax <= Math.min(
+        spec.halfWidth, shipDeckHalfWidthAt(localZ) - 0.1,
+      ) + margin;
+  }
+  const halfWidth = spec.halfWidth + margin;
+  const halfLength = spec.halfLength + margin;
   if (ax > halfWidth || az > halfLength) return false;
   // Canto arredondado pela largura, não pelo comprimento:
   // no navio comprido, o convés apoia até perto da proa/popa.

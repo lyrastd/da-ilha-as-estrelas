@@ -483,6 +483,12 @@ if (resources.arrival && resources.isAboardBoat) {
     resources.arrival.rot - Math.PI,
     -0.04,
   );
+} else if (resources.savedPlayer) {
+  // Posição gravada (v9): abrir o jogo volta onde salvou —
+  // terra, leme ou convés — com o olhar que tinha.
+  const saved = resources.savedPlayer;
+  player.boatMode = saved.mode === 'leme';
+  player.placeForBench(saved.x, saved.y, saved.z, saved.yaw, saved.pitch);
 }
 
 // Névoa acima e abaixo d'água; a submersão mistura as duas. A de
@@ -786,6 +792,19 @@ function startGame(): void {
   schedulePointerRelock();
 }
 menuStartBtn?.addEventListener('click', startGame);
+// Salvamento imediato no menu (v9): grava tudo agora — posição,
+// status, itens e necessidades — com retorno visível e som.
+document.getElementById('btn-menu-save')?.addEventListener('click', (event) => {
+  const btn = event.currentTarget as HTMLButtonElement;
+  const ok = resources.saveNow(true);
+  btn.textContent = ok ? 'Salvo' : 'Não deu para salvar';
+  if (menuNoteEl) {
+    menuNoteEl.textContent = ok
+      ? 'Salvo agora: posição, itens, necessidades e progresso guardados.'
+      : 'Não deu para salvar neste navegador — o jogo segue sem persistência.';
+  }
+  window.setTimeout(() => { btn.textContent = 'Salvar agora'; }, 2600);
+});
 // Modo criativo (Camada 6 · v3): save separado do normal.
 // Alternar grava o modo vigente, preserva as configurações e
 // recarrega já dentro do jogo, no namespace certo — inventário

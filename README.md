@@ -2280,3 +2280,37 @@ Selo Camada 7 · v8. 241 verificações, build limpo.
 Inconclusivo até o olho do Thiago no aparelho: sensação de
 navegar a vela, leitura do pano enchendo/batendo, silhueta
 dos cascos novos e sons.
+
+## Camada 7 · v9 — convés moldado, mar escuro de fora e Salvar agora
+
+Correções apontadas pelo Thiago (2026-12-27): o chão do
+navio era um retângulo — faltava atrás e vazava nos cantos
+da proa afilada — e barris, caixas e o tanque de combustível
+ficavam para fora do chão, flutuando ao lado do navio. Agora
+o convés é moldado pela mesma curva do casco
+(`shipDeckHalfWidthAt` em `src/boats.ts`, lida pelo visual e
+pelo apoio andável): chega ao espelho da popa, afila na proa
+até a roda, tábuas por cor de vértice e saia encostando no
+casco. Tanque assentado sobre o convés dentro da borda
+(medidor/válvula na face do píer), caixas e barril dentro do
+chão moldado, postes da amurada seguindo a borda real.
+Obstáculos, fogo e o ponto de extração leem as mesmas
+posições (`SHIP_DECK_ITEMS`).
+
+Mar mais escuro para quem está fora: da areia não se lê mais
+tudo através da água — a superfície nasce bem fechada
+(alfa 0,82 no raso, fechando com a profundidade) e a cor
+fecha mais cedo; o leito também fecha mais raso visto de
+fora. Submerso a leitura continua: o alfa volta ao véu claro
+e quem manda é a névoa da água.
+
+Botão **Salvar agora** no menu: grava tudo na hora — posição
+e olhar do jogador, ilha, vínculo com a embarcação (terra,
+leme ou convés, com a âncora local), status, itens,
+necessidades e todo o resto do save — com retorno visível
+(botão e nota do menu) e som no evento (`salvar-agora`).
+Abrir o jogo volta à posição gravada em vez da praia
+inicial. Selo Camada 7 · v9. 243 verificações, build limpo.
+Inconclusivo até o olho do Thiago no aparelho: leitura do
+convés moldado por cima, do mar da praia e do retorno do
+salvamento.

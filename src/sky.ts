@@ -195,11 +195,14 @@ const OCEAN_FRAG = /* glsl */ `
       seabedDepthAt(vWorld.xz, 0),
       seabedDepthAt(vWorld.xz - vec2(0.0, uOtherOffsetZ), 1)
     );
-    vec3 shallow = vec3(0.18, 0.62, 0.70);
-    vec3 mid = vec3(0.10, 0.52, 0.66);
-    vec3 deep = vec3(0.045, 0.31, 0.53);
-    vec3 col = mix(shallow, mid, smoothstep(0.4, 3.2, depth));
-    col = mix(col, deep, smoothstep(3.0, 9.5, depth));
+    // Mar escuro para quem está fora (v9): da areia não se lê
+    // o fundo como vidro — a cor fecha cedo com a profundidade
+    // e o raso já nasce verde-azulado fundo, não piscina clara.
+    vec3 shallow = vec3(0.05, 0.30, 0.42);
+    vec3 mid = vec3(0.035, 0.25, 0.42);
+    vec3 deep = vec3(0.025, 0.20, 0.40);
+    vec3 col = mix(shallow, mid, smoothstep(0.25, 2.2, depth));
+    col = mix(col, deep, smoothstep(2.0, 7.5, depth));
     float sparkle = smoothstep(0.24, 0.38, vWave) * 0.22 * uShine;
     col += sparkle;
     // Espuma só onde a água é rasa de verdade, perto da costa.
@@ -212,11 +215,13 @@ const OCEAN_FRAG = /* glsl */ `
     col = mix(col, vec3(0.72, 0.84, 0.92),
       smoothstep(190.0, 680.0, camDist) * 0.78);
     col *= mix(0.12, 1.0, uDaylight);
-    // Transparência pela profundidade: raso deixa ler areia,
-    // concha e peixe; fundo fecha e cobre o leito que não
-    // instancia longe. De baixo, a superfície clareia.
-    float alpha = mix(0.22, 0.985, smoothstep(0.0, 5.5, depth));
-    alpha = mix(alpha, 0.55, uUnderwater * 0.7);
+    // Transparência pela profundidade (v9): fora d'água a
+    // superfície já nasce bem fechada — da praia só se insinua
+    // o raso imediato, sem ler cardume/recife/fundo de longe.
+    // Submerso a leitura continua: o alfa volta ao véu claro
+    // de sempre e quem manda é a névoa da água.
+    float alpha = mix(0.82, 0.995, smoothstep(0.0, 3.2, depth));
+    alpha = mix(alpha, 0.5, uUnderwater * 0.85);
     gl_FragColor = vec4(col, alpha);
   }
 `;

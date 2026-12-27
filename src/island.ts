@@ -330,7 +330,7 @@ function makeSeabedMaterial(): THREE.MeshStandardMaterial {
           - smoothstep(uSeabedFadeNear, uSeabedFadeFar, seabedDist);
         // Fora d'água: só raso se lê. Dentro: leito muito abaixo
         // da câmera some na água turva até descer perto dele.
-        float seabedDepthAbove = smoothstep(-4.6, -2.7, vSeabedWorld.y);
+        float seabedDepthAbove = smoothstep(-2.6, -1.4, vSeabedWorld.y);
         float seabedDepthUnder = 1.0 - smoothstep(
           13.0, 20.0, uSeabedCamera.y - vSeabedWorld.y);
         float seabedDepthFade = mix(
@@ -342,11 +342,11 @@ function makeSeabedMaterial(): THREE.MeshStandardMaterial {
           mix(vec3(0.035, 0.20, 0.30), vec3(0.05, 0.34, 0.44),
             uSeabedAmount),
           diffuseColor.rgb,
-          clamp(seabedFade * 1.18, 0.0, 1.0));
+          clamp(seabedFade * 1.35, 0.0, 1.0));
         diffuseColor.a *= seabedFade;
         if (diffuseColor.a < 0.004) discard;`);
   };
-  material.customProgramCacheKey = () => 'fundo-do-mar-proximidade-v8';
+  material.customProgramCacheKey = () => 'fundo-do-mar-proximidade-v9';
   return material;
 }
 
