@@ -265,6 +265,13 @@ export interface ShipTank {
   stolenTotal: number;
   /** Epoch ms do último roubo (0 = nunca). */
   lastTheftAt: number;
+  /**
+   * Navio fora desta ilha (pilotado para a outra, v3): a vila
+   * não renasce outro no lugar enquanto ele estiver fora.
+   */
+  away?: boolean;
+  /** Navio consumido/desmontado: não renasce nem repõe. */
+  destroyed?: boolean;
 }
 
 export interface ShipTanksState {
@@ -279,6 +286,7 @@ export function initialShipTanks(nowMs = 0): ShipTanksState {
   return {
     ships: Array.from({ length: SHIP_COUNT }, () => ({
       level: SHIP_TANK_CAPACITY, stolenTotal: 0, lastTheftAt: 0,
+      away: false, destroyed: false,
     })),
     alarmUntil: 0,
     updatedAt: nowMs,
@@ -308,6 +316,8 @@ export function normalizeShipTanks(
         ? num(ship.level, SHIP_TANK_CAPACITY) : SHIP_TANK_CAPACITY,
       stolenTotal: num(ship.stolenTotal, Number.MAX_SAFE_INTEGER),
       lastTheftAt: num(ship.lastTheftAt, Number.MAX_SAFE_INTEGER),
+      away: ship.away === true,
+      destroyed: ship.destroyed === true,
     };
   });
   base.alarmUntil = typeof data.alarmUntil === 'number'
@@ -335,6 +345,7 @@ export function advanceShipTanks(
   const seconds = Math.max(0, (nowMs - refillFrom) / 1000);
   if (seconds > 0) {
     for (const ship of state.ships) {
+      if (ship.destroyed) continue;
       ship.level = Math.min(
         SHIP_TANK_CAPACITY,
         ship.level + seconds * SHIP_REFILL_PER_SECOND,
@@ -365,7 +376,7 @@ export function stealShipFuel(
 ): { ok: boolean; amount: number; alarm: boolean } {
   advanceShipTanks(state, nowMs);
   const ship = state.ships[shipIndex];
-  if (!ship) return { ok: false, amount: 0, alarm: false };
+  if (!ship || ship.destroyed) return { ok: false, amount: 0, alarm: false };
   if (creative) {
     return { ok: true, amount: CONTAINER_FUEL_UNITS, alarm: false };
   }
@@ -381,4 +392,33 @@ export function stealShipFuel(
   state.alarmUntil = nowMs + SHIP_ALARM_MS;
   state.updatedAt = nowMs;
   return { ok: true, amount, alarm: true };
+}
+
+/**
+ * Consumo do motor do navio pilotado (v3): debita do tanque
+ * dele mesmo, na mesma curva de alavanca/velocidade do barco a
+ * motor, em unidades de refinado. Escolha declarada: na máxima
+ * um tanque cheio (60) dura ~8 min; na lenta, ~20 min. Criativo
+ * e neutro não consomem; acabou, só resta a inércia.
+ */
+export const SHIP_ENGINE_RATE_FACTOR = 0.055;
+
+export function consumeShipFuel(
+  state: ShipTanksState,
+  shipIndex: number,
+  level: MotorThrottleLevel,
+  speed: number,
+  dt: number,
+  creative = false,
+): { fueled: boolean; emptied: boolean; level: number } {
+  const ship = state.ships[shipIndex];
+  if (!ship || ship.destroyed) return { fueled: false, emptied: false, level: 0 };
+  if (creative) return { fueled: true, emptied: false, level: ship.level };
+  if (dt <= 0 || level === 0) {
+    return { fueled: ship.level > 0, emptied: false, level: ship.level };
+  }
+  if (ship.level <= 0) return { fueled: false, emptied: false, level: 0 };
+  const rate = motorFuelRate(level, speed, 'navio') * SHIP_ENGINE_RATE_FACTOR;
+  ship.level = Math.max(0, ship.level - rate * dt);
+  return { fueled: true, emptied: ship.level <= 0, level: ship.level };
 }

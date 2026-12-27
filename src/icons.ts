@@ -151,6 +151,8 @@ const PATHS: Record<string, string> = {
     '<path d="M6 48 L58 48 L52 58 L12 58 Z" fill="#8a6238"/><path d="M32 48 L32 10" stroke="#7a5230" stroke-width="4.4"/><path d="M34 12 L52 38 L34 38 Z" fill="#efe3c2"/><path d="M30 16 L16 38 L30 38 Z" fill="#ddcda6"/><path d="M6 62 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.2" fill="none"/>',
   barco_motor:
     '<path d="M4 42 L60 42 L52 56 L12 56 Z" fill="#7a5230"/><path d="M14 42 L14 30 L34 30 L34 42" fill="#b0824e"/><path d="M42 42 L42 24 L52 24 L52 42" fill="#8d8578"/><path d="M47 24 L47 14" stroke="#5d5348" stroke-width="5"/><circle cx="47" cy="10" r="5" fill="#c9c2b4" opacity=".8"/><path d="M4 62 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.2" fill="none"/>',
+  navio:
+    '<path d="M3 44 L61 44 L54 57 L10 57 Z" fill="#6e4c28"/><path d="M14 44 L14 32 L30 32 L30 44" fill="#d9b98c"/><path d="M38 44 L38 16" stroke="#654626" stroke-width="4.4"/><path d="M38 18 L54 34 L38 34 Z" fill="#3a6e8a"/><path d="M46 44 L46 28 L54 28 L54 44" fill="#9aa4ac"/><path d="M3 62 q8 -4 16 0 q8 4 16 0 q8 -4 16 0" stroke="#5aa7c9" stroke-width="3.2" fill="none"/>',
   torre_vigia:
     '<path d="M18 62 L26 24 M46 62 L38 24 M22 44 L42 44 M24 34 L40 34" stroke="#7a5230" stroke-width="5"/><path d="M14 24 L50 24 L46 14 L18 14 Z" fill="#a97c4c"/><path d="M12 14 L32 3 L52 14 Z" fill="#557f3a"/><path d="M28 62 L32 44 L36 62 M29 52 L35 52" stroke="#a97c4c" stroke-width="3.4" fill="none"/>',
   resina:

@@ -95,6 +95,8 @@ export const SOUND_EVENTS = [
   // Camada 7 · v1: resina, destilador, tanque e roubo no porto
   'coleta-resina', 'destilador-borbulhando', 'destilador-pronto',
   'tanque-abastecer', 'navio-roubar', 'porto-alarme',
+  // Camada 7 · v3: subir/pilotar o navio da vila
+  'navio-leme', 'navio-motor',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

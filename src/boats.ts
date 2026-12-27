@@ -16,7 +16,7 @@
  */
 import { waveHeightAt } from './waves';
 
-export type BoatKind = 'barco' | 'jangada' | 'barco_motor';
+export type BoatKind = 'barco' | 'jangada' | 'barco_motor' | 'navio';
 
 export interface BoatPose {
   x: number;
@@ -79,6 +79,19 @@ export const BOAT_DECK_SPECS: Record<BoatKind, BoatDeckSpec> = {
     bowDistance: 3.4,
     maxSpeed: 9.5,
     maxReverseSpeed: 2,
+  },
+  // Navio da vila (Camada 7 · v3): casco grande de verdade,
+  // convés alto e andável, leme à frente da cabine enxergando
+  // a proa; pesado para acelerar, virar e responder à onda.
+  navio: {
+    halfWidth: 1.92,
+    halfLength: 6.3,
+    deckY: 1.23,
+    helmZ: -1.35,
+    helmEyeY: 2.95,
+    bowDistance: 7.6,
+    maxSpeed: 7.5,
+    maxReverseSpeed: 1.8,
   },
 };
 
@@ -174,9 +187,12 @@ export function boatDeckContains(
   const ax = Math.abs(localX);
   const az = Math.abs(localZ);
   if (ax > halfWidth || az > halfLength) return false;
+  // Canto arredondado pela largura, não pelo comprimento:
+  // no navio comprido, o convés apoia até perto da proa/popa.
+  const corner = halfWidth * 0.48;
   const cornerX = Math.max(0, ax - halfWidth * 0.62);
-  const cornerZ = Math.max(0, az - halfLength * 0.72);
-  return Math.hypot(cornerX, cornerZ) <= halfWidth * 0.48;
+  const cornerZ = Math.max(0, az - (halfLength - corner));
+  return Math.hypot(cornerX, cornerZ) <= corner;
 }
 
 /**
@@ -268,7 +284,8 @@ export function boatWavePose(
   const waveY = center * 0.34 + (bow + stern) * 0.18
     + (starboard + port) * 0.15;
   const response = options.response
-    ?? (kind === 'jangada' ? 0.72 : kind === 'barco_motor' ? 0.82 : 0.92);
+    ?? (kind === 'jangada' ? 0.72 : kind === 'barco_motor' ? 0.82
+      : kind === 'navio' ? 0.48 : 0.92);
   // Proa na crista levanta a proa (pitch negativo); estibordo
   // na crista levanta esse lado (roll positivo).
   const pitch = Math.atan2(stern - bow, bowZ * 2) * response;
@@ -342,7 +359,8 @@ export function advanceBoatWaveState(
     }
     return state;
   }
-  const mass = kind === 'barco_motor' ? 1.35
+  const mass = kind === 'navio' ? 3.4
+    : kind === 'barco_motor' ? 1.35
     : kind === 'jangada' ? 1.15 : 0.9;
   const spring = (value: number, vel: number, goal: number, k: number) => {
     const accel = (goal - value) * k - vel * 2 * Math.sqrt(k) * 0.82;
@@ -408,7 +426,13 @@ export function boatCollisionCircles(
   const spec = BOAT_DECK_SPECS[kind];
   const radius = spec.halfWidth + 0.14;
   const reach = Math.max(0, spec.halfLength - radius * 0.55);
-  return [-reach, 0, reach].map((localZ) => {
+  // Casco comprido (navio) ganha círculos intermediários: três
+  // círculos deixariam vãos laterais por onde outro casco
+  // entraria sem encostar.
+  const count = Math.max(3, Math.ceil((reach * 2) / (radius * 1.25)) + 1);
+  const offsets = Array.from({ length: count }, (_, i) =>
+    count === 1 ? 0 : -reach + (2 * reach * i) / (count - 1));
+  return offsets.map((localZ) => {
     const at = boatLocalToWorld(
       { x: pose.x, y: 0, z: pose.z, rot: pose.rot }, 0, localZ,
     );
@@ -600,13 +624,17 @@ export function normalizeMotorRudder(value: unknown): number {
 }
 
 /** Velocidade que cada nível da alavanca persegue sozinho. */
-export function motorTargetSpeed(level: MotorThrottleLevel): number {
+export function motorTargetSpeed(
+  level: MotorThrottleLevel,
+  kind: BoatKind = 'barco_motor',
+): number {
+  const spec = BOAT_DECK_SPECS[kind];
   switch (level) {
-    case -1: return -BOAT_DECK_SPECS.barco_motor.maxReverseSpeed;
-    case 1: return 2.2;
-    case 2: return 4.6;
-    case 3: return 7.1;
-    case 4: return BOAT_DECK_SPECS.barco_motor.maxSpeed;
+    case -1: return -spec.maxReverseSpeed;
+    case 1: return spec.maxSpeed * 0.23;
+    case 2: return spec.maxSpeed * 0.48;
+    case 3: return spec.maxSpeed * 0.75;
+    case 4: return spec.maxSpeed;
     default: return 0;
   }
 }
@@ -619,10 +647,11 @@ export function motorTargetSpeed(level: MotorThrottleLevel): number {
 export function motorFuelRate(
   level: MotorThrottleLevel,
   speed: number,
+  kind: BoatKind = 'barco_motor',
 ): number {
   if (level === 0) return 0;
   const effort = level < 0 ? 0.75 : 0.42 + level * 0.34;
-  return effort + Math.abs(speed) / BOAT_DECK_SPECS.barco_motor.maxSpeed * 0.55;
+  return effort + Math.abs(speed) / BOAT_DECK_SPECS[kind].maxSpeed * 0.55;
 }
 
 export interface MotorAdvance {
@@ -643,21 +672,27 @@ export function advanceMotorSpeed(
     fueled: boolean; braking?: boolean; grounded?: boolean;
     /** Potência do combustível (Camada 7: refinado > lenha). */
     power?: number;
+    /** Casco do motor: navio acelera/freia com peso próprio. */
+    kind?: BoatKind;
   },
 ): MotorAdvance {
   if (!(dt > 0)) return { speed, running: false };
+  const heavy = options.kind === 'navio';
   if (options.braking) {
-    const stopped = Math.abs(speed) <= 3.4 * dt
-      ? 0 : speed - Math.sign(speed) * 3.4 * dt;
+    const brakeRate = heavy ? 1.15 : 3.4;
+    const stopped = Math.abs(speed) <= brakeRate * dt
+      ? 0 : speed - Math.sign(speed) * brakeRate * dt;
     return { speed: stopped, running: options.fueled && level !== 0 };
   }
   if (!options.fueled || level === 0) {
     return { speed, running: false };
   }
   const power = Math.max(0.5, Math.min(1.6, options.power ?? 1));
-  let target = motorTargetSpeed(level) * power;
+  let target = motorTargetSpeed(level, options.kind ?? 'barco_motor') * power;
   if (options.grounded && target > 0) target = Math.min(target, 0.55);
-  const accel = (level < 0 ? 1.25 : 0.85 + level * 0.34) * power;
+  const accel = (heavy
+    ? (level < 0 ? 0.42 : 0.3 + level * 0.13)
+    : (level < 0 ? 1.25 : 0.85 + level * 0.34)) * power;
   const delta = target - speed;
   const step = Math.max(-accel * dt, Math.min(accel * dt, delta));
   return { speed: speed + step, running: true };
@@ -668,8 +703,12 @@ export function advanceMotorSpeed(
  * rot diminui no referencial do jogo). Parado quase não vira;
  * andando, a resposta cresce com a velocidade e inverte de ré.
  */
-export function motorTurnRate(speed: number, rudder: number): number {
+export function motorTurnRate(
+  speed: number, rudder: number, kind: BoatKind = 'barco_motor',
+): number {
   const helm = normalizeMotorRudder(rudder);
-  const response = 0.1 + Math.min(Math.abs(speed), 4.5) * 0.14;
+  const response = kind === 'navio'
+    ? 0.025 + Math.min(Math.abs(speed), 5) * 0.038
+    : 0.1 + Math.min(Math.abs(speed), 4.5) * 0.14;
   return -helm * response * (speed < -0.1 ? -1 : 1);
 }

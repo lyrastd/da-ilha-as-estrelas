@@ -1985,6 +1985,43 @@ class SoundEngine {
     }
   }
 
+  /** Assumir/largar o leme do navio: madeira grande rangendo. */
+  shipHelm(pos?: SoundPos, strength = 1): void {
+    const t = Math.min(1, Math.max(0.1, strength));
+    this.noise('navio-leme', {
+      dur: 0.55, freq: 420, sweepTo: 180, type: 'bandpass',
+      gain: 0.1 + t * 0.12, pos, range: 42,
+    });
+    this.tone('navio-leme', {
+      freq: 76, slideTo: 54, dur: 0.65, type: 'triangle',
+      gain: 0.05 + t * 0.06, pos, range: 42,
+    });
+  }
+
+  /** Motor grande do navio: ronco grave conforme alavanca/velocidade. */
+  shipEngine(action: 'ligar' | 'andando', pos?: SoundPos, strength = 1): void {
+    const t = Math.min(1, Math.max(0, strength));
+    if (action === 'ligar') {
+      this.noise('navio-motor', {
+        dur: 1.0, freq: 520, sweepTo: 170, type: 'bandpass',
+        gain: 0.22, pos, range: 80,
+      });
+      this.tone('navio-motor', {
+        freq: 52, slideTo: 74, dur: 1.1, type: 'triangle', delay: 0.18,
+        gain: 0.16, pos, range: 80,
+      });
+    } else {
+      this.tone('navio-motor', {
+        freq: 44 + t * 34, dur: 0.7, gain: 0.09 + t * 0.08,
+        type: 'triangle', pos, range: 90,
+      });
+      this.noise('navio-motor', {
+        dur: 0.55, freq: 340 + t * 360, type: 'bandpass',
+        gain: 0.05 + t * 0.06, pos, range: 90,
+      });
+    }
+  }
+
   ui(kind: 'confirmar' | 'voltar'): void {
     this.tone(kind === 'confirmar' ? 'interface-confirmar' : 'interface-voltar', {
       freq: kind === 'confirmar' ? 700 : 480,

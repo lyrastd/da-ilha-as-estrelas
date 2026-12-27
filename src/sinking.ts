@@ -17,12 +17,14 @@
 import type { BoatKind } from './boats';
 
 export type BoatBurnPart =
-  | 'casco' | 'conves' | 'plataforma' | 'mastro' | 'vela' | 'cabine';
+  | 'casco' | 'conves' | 'plataforma' | 'mastro' | 'vela' | 'cabine'
+  | 'tanque';
 
 export const BOAT_BURN_PARTS: Record<BoatKind, BoatBurnPart[]> = {
   barco: ['casco', 'conves'],
   jangada: ['plataforma', 'mastro', 'vela'],
   barco_motor: ['casco', 'conves', 'cabine'],
+  navio: ['casco', 'conves', 'cabine', 'mastro', 'vela', 'tanque'],
 };
 
 export const BOAT_PART_LABELS: Record<BoatBurnPart, string> = {
@@ -32,6 +34,7 @@ export const BOAT_PART_LABELS: Record<BoatBurnPart, string> = {
   mastro: 'mastro',
   vela: 'vela',
   cabine: 'cabine',
+  tanque: 'tanque de combustível',
 };
 
 /** Rendimento desmontável do naufrágio, por tipo de embarcação. */
@@ -296,6 +299,12 @@ export function boatSalvageYield(
     add('madeira', left(6, 'plataforma'));
     add('corda', left(2, 'plataforma'));
     add('tecido', left(2, 'vela'));
+  } else if (kind === 'navio') {
+    add('tabua', left(14, 'casco') + left(4, 'cabine'));
+    add('madeira', left(6, 'conves') + left(2, 'mastro'));
+    add('metal', left(5, 'tanque'));
+    add('tecido', left(2, 'vela'));
+    add('corda', left(4, 'casco'));
   } else {
     add('tabua', left(7, 'casco') + left(2, 'cabine'));
     add('madeira', left(3, 'conves'));

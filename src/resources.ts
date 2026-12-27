@@ -118,17 +118,17 @@ import {
   BOAT_TANK_CAPACITY, CONTAINER_FUEL_UNITS, DISTILLER_HEAT_CAP,
   DISTILLER_READY_CAP, DISTILLER_RESIN_CAP, RESIN_PER_BATCH,
   SHIP_TANK_CAPACITY, advanceDistiller, advanceShipTanks,
-  consumeMotorFuel, harvestResin, initialDistiller, initialShipTanks,
+  consumeMotorFuel, consumeShipFuel, harvestResin, initialDistiller, initialShipTanks,
   motorFuelSource, motorPower, normalizeDistiller, normalizeRefined,
   normalizeResinTree, normalizeShipTanks, pourContainerIntoTank,
   resinAvailable, shipAlarmActive, startDistilling, stealShipFuel,
-  tankPercent, type DistillerState, type ShipTanksState,
+  tankPercent, type DistillerState, type ShipTank, type ShipTanksState,
 } from './fuel';
 import {
   BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
   boatDeckContains, boatDeckHeightAt, boatHelmEye,
-  boatLocalPointToWorld, boatLocalToWorld, boatOverlapDepth,
+  boatCollisionCircles, boatLocalPointToWorld, boatLocalToWorld, boatOverlapDepth,
   boatWavePose, type BoatWaveState,
   boatWorldToLocal, motorFuelRate, motorTargetSpeed, motorTurnRate,
   normalizeMotorRudder, normalizeMotorThrottle,
@@ -285,8 +285,9 @@ export type PlacedKind =
   | 'lampiao' | 'barco'
   // v13: prensa de papel e veículos de projeto.
   | 'prensa_papel' | 'jangada' | 'barco_motor' | 'torre_vigia'
-  // Camada 7: destilador primitivo (estrutura processadora).
-  | 'destilador';
+  // Camada 7: destilador primitivo (estrutura processadora) e
+  // navio da vila pilotável (v3; nunca item de inventário).
+  | 'destilador' | 'navio';
 
 /** Mesa guardando itens de verdade (v13): unidades com desgaste. */
 export interface WorkbenchState {
@@ -303,6 +304,8 @@ export interface ActiveProject {
 export interface PlacedStructure {
   kind: PlacedKind;
   x: number; y: number; z: number; rot: number;
+  /** Identidade do navio da vila (0/1, v3): tanque e vaga dele. */
+  shipIndex?: number;
   /** Legado: epoch ms em que o fogo apagava (migra para combustível). */
   until?: number;
   /** Legado: fogo já apagou (migra para cinzas). */
@@ -354,11 +357,20 @@ export interface PlacedStructure {
 const PLACED_KINDS: PlacedKind[] = [
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa',
   'lampiao', 'barco', 'prensa_papel', 'jangada', 'barco_motor', 'torre_vigia',
-  'destilador',
+  'destilador', 'navio',
 ];
-const BOAT_KINDS: BoatKind[] = ['barco', 'jangada', 'barco_motor'];
+const BOAT_KINDS: BoatKind[] = ['barco', 'jangada', 'barco_motor', 'navio'];
 function isBoatKind(kind: PlacedKind): kind is BoatKind {
   return (BOAT_KINDS as PlacedKind[]).includes(kind);
+}
+/** Motor com alavanca/freio/timão na tela: barco a motor e navio. */
+function isMotorKind(kind: PlacedKind): boolean {
+  return kind === 'barco_motor' || kind === 'navio';
+}
+/** Lado do tanque do navio (local X): voltado para o píer na vaga. */
+function shipTankSide(shipIndex: number): number {
+  const ship = VILLAGE_SHIPS[shipIndex];
+  return ship ? Math.sign(ship.tankX - ship.x) || 1 : 1;
 }
 function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
   return kind === 'fogueira' || kind === 'fogueira_grande';
@@ -431,7 +443,7 @@ interface SaveData {
   survival?: SurvivalState;
   /** Camada 6 · v9: incêndio/umidade por nó inflamável (fica na ilha). */
   fire?: Record<string, SavedFireNode>;
-  /** Camada 7: tanque dos navios do porto (fica na vila). */
+  /** Camada 7: tanque dos navios (na ilha onde o casco está). */
   layer7?: ShipTanksState;
 }
 
@@ -445,6 +457,8 @@ export interface VoyageState {
   boat: PlacedStructure | null;
   /** Travessia a nado: chega nadando, sem barco nascendo. */
   swimming?: boolean;
+  /** Tanque do navio em travessia legada (v3). */
+  shipTank?: { index: number; tank: ShipTank; alarmUntil: number } | null;
   cargoLog: PhysicalLog | null;
   heldLog: PhysicalLog | null;
 }
@@ -482,6 +496,8 @@ export interface TravelerState {
   boat: PlacedStructure | null;
   /** No leme ou livre sobre o convés ao cruzar (v4). */
   boatControl: 'leme' | 'conves' | null;
+  /** Tanque do navio que cruza junto (v3): nível/marca viajam. */
+  shipTank: { index: number; tank: ShipTank; alarmUntil: number } | null;
   cargoLog: PhysicalLog | null;
   heldLog: PhysicalLog | null;
   /** Mão/braço herdados (v16): não reconstruir nem recarregar GLB. */
@@ -1014,13 +1030,19 @@ export class ResourceSystem {
   private aimedDistiller: PlacedStructure | null = null;
   /** Tanque de navio mirado/perto no porto (Camada 7): índice. */
   private aimedShip: number | null = null;
-  /** Tanques dos navios do porto: ficam na vila, persistem. */
+  /** Tanques dos navios: persistem na ilha onde o casco está. */
   private shipTanks: ShipTanksState = initialShipTanks(Date.now());
+  /** Medidor/luz de alarme de cada navio (visual acompanha o casco). */
+  private shipGaugeFills = new Map<PlacedStructure, THREE.Mesh>();
+  private shipAlarmVisuals = new Map<PlacedStructure, {
+    lamp: THREE.Mesh; light: THREE.PointLight;
+  }>();
   /** Resfriamento do borbulhar audível e do sino do alarme. */
   private distillerBubbleT = 0;
   private portAlarmSoundT = 0;
   private motorSoundT = 0;
   private motorWasRunning = false;
+  private shipEngineWasRunning = false;
   private motorNoFuelWarned = false;
   private backpackTab: 'recursos' | 'ferramentas' | 'construir' | 'diario' = 'recursos';
   private fusionMsg = '';
@@ -1525,6 +1547,22 @@ export class ResourceSystem {
       ? this.logs.find((l) => l.id === boat.boat!.cargoLogId) ?? null
       : null;
     const heldLog = this.heldLog();
+    // Navio cruzando (v3): tanque viaja com o casco e a ilha de
+    // partida marca a vaga como vazia — voltar sem ele não
+    // renasce outro; voltar com ele não duplica.
+    let shipTank: TravelerState['shipTank'] = null;
+    if (boat?.kind === 'navio'
+      && (boat.shipIndex === 0 || boat.shipIndex === 1)) {
+      const tank = this.shipTanks.ships[boat.shipIndex];
+      if (tank) {
+        shipTank = {
+          index: boat.shipIndex,
+          tank: { ...tank, away: false },
+          alarmUntil: this.shipTanks.alarmUntil,
+        };
+        tank.away = true;
+      }
+    }
     if (boat) {
       boat.z += shiftZ;
       this.placed = this.placed.filter((pl) => pl !== boat);
@@ -1574,6 +1612,7 @@ export class ResourceSystem {
       survival: { ...this.survival },
       boat,
       boatControl,
+      shipTank,
       cargoLog,
       heldLog,
       hand: {
@@ -1644,8 +1683,26 @@ export class ResourceSystem {
     const cargoLog = adoptLog(state.cargoLog);
     const heldLog = adoptLog(state.heldLog);
     if (heldLog) this.heldLogId = heldLog.id;
+    if (state.shipTank
+      && (state.shipTank.index === 0 || state.shipTank.index === 1)) {
+      this.shipTanks.ships[state.shipTank.index] = {
+        ...state.shipTank.tank, away: false,
+      };
+      this.shipTanks.alarmUntil = Math.max(
+        this.shipTanks.alarmUntil, state.shipTank.alarmUntil ?? 0,
+      );
+    }
     if (state.boat?.boat) {
       if (cargoLog) state.boat.boat.cargoLogId = cargoLog.id;
+      if (state.boat.kind === 'navio'
+        && (state.boat.shipIndex === 0 || state.boat.shipIndex === 1)) {
+        // Mesmo navio nunca duas vezes na mesma ilha.
+        this.placed = this.placed.filter((pl) => !(
+          pl.kind === 'navio' && pl.shipIndex === state.boat!.shipIndex
+        ));
+        const tank = this.shipTanks.ships[state.boat.shipIndex];
+        if (tank) tank.away = false;
+      }
       this.placed.push(state.boat);
       // Quem cruzou sobre o convés continua sobre ele (v4).
       if (state.boatControl === 'conves') this.deckBoat = state.boat;
@@ -1850,13 +1907,16 @@ export class ResourceSystem {
       grounded: pl?.boat?.grounded ?? false,
       fuel: pl?.boat?.fuel ?? null,
       refined: pl?.boat ? normalizeRefined(pl.boat.refined) : null,
-      throttle: pl?.kind === 'barco_motor'
+      throttle: pl && isMotorKind(pl.kind)
         ? normalizeMotorThrottle(pl.boat?.throttle) : null,
-      throttleLabel: pl?.kind === 'barco_motor'
+      throttleLabel: pl && isMotorKind(pl.kind)
         ? MOTOR_THROTTLE_LABELS[normalizeMotorThrottle(pl.boat?.throttle)]
         : null,
-      rudder: pl?.kind === 'barco_motor'
+      rudder: pl && isMotorKind(pl.kind)
         ? normalizeMotorRudder(pl.boat?.rudder) : null,
+      shipIndex: pl?.shipIndex ?? null,
+      shipLevel: pl?.kind === 'navio' && pl.shipIndex !== undefined
+        ? this.shipTanks.ships[pl.shipIndex]?.level ?? null : null,
       braking: this.motorBraking,
       x: pl?.x ?? null,
       z: pl?.z ?? null,
@@ -1872,7 +1932,7 @@ export class ResourceSystem {
 
   /** No leme do barco a motor (controles na tela, v8). */
   get isMotorHelm(): boolean {
-    return this.boatAboard?.kind === 'barco_motor';
+    return !!this.boatAboard && isMotorKind(this.boatAboard.kind);
   }
 
   /** Hora total escolhida no painel criativo (v8), salva no modo. */
@@ -2086,6 +2146,14 @@ export class ResourceSystem {
         && normalizeRefined(pl.boat.refined) < BOAT_TANK_CAPACITY) {
         pl.boat.refined = BOAT_TANK_CAPACITY;
         changed = true;
+      }
+      // Criativo: tanque do navio cheio para pilotar testando.
+      if (pl.kind === 'navio' && pl.shipIndex !== undefined) {
+        const tank = this.shipTanks.ships[pl.shipIndex];
+        if (tank && !tank.destroyed && tank.level < SHIP_TANK_CAPACITY) {
+          tank.level = SHIP_TANK_CAPACITY;
+          changed = true;
+        }
       }
     }
     this.survival = {
@@ -2422,23 +2490,37 @@ export class ResourceSystem {
       }
       if (isBoatKind(pl.kind)) {
         const spec = BOAT_DECK_SPECS[pl.kind];
-        const ax = Math.sin(pl.rot);
-        const az = Math.cos(pl.rot);
-        const halfLength = pl.kind === 'jangada' ? 1.7
-          : pl.kind === 'barco_motor' ? 2.3 : 2.0;
-        const radius = pl.kind === 'jangada' ? 1.05 : 0.82;
-        for (const t of [-0.62, 0, 0.62]) {
-          out.push({
-            x: pl.x + ax * halfLength * t,
-            z: pl.z + az * halfLength * t,
-            radius,
-            // Para o jogador, o topo é o convés: nadando ao lado
-            // o casco barra; sobre ele, os pés já passaram do
-            // topo e nada empurra para fora (v4).
-            topY: audience === 'player'
-              ? pl.y + spec.deckY - 0.02
-              : pl.y + 0.72,
-          });
+        if (pl.kind === 'navio') {
+          // Casco grande: mesma cápsula da colisão entre barcos.
+          // Jogador no píer/água é barrado pela borda; pés no
+          // convés já passaram do topo e andam livres (v3).
+          for (const circle of boatCollisionCircles(pl.kind, pl)) {
+            out.push({
+              x: circle.x, z: circle.z, radius: circle.radius,
+              topY: audience === 'player'
+                ? pl.y + spec.deckY - 0.02
+                : pl.y + 1.55,
+            });
+          }
+        } else {
+          const ax = Math.sin(pl.rot);
+          const az = Math.cos(pl.rot);
+          const halfLength = pl.kind === 'jangada' ? 1.7
+            : pl.kind === 'barco_motor' ? 2.3 : 2.0;
+          const radius = pl.kind === 'jangada' ? 1.05 : 0.82;
+          for (const t of [-0.62, 0, 0.62]) {
+            out.push({
+              x: pl.x + ax * halfLength * t,
+              z: pl.z + az * halfLength * t,
+              radius,
+              // Para o jogador, o topo é o convés: nadando ao lado
+              // o casco barra; sobre ele, os pés já passaram do
+              // topo e nada empurra para fora (v4).
+              topY: audience === 'player'
+                ? pl.y + spec.deckY - 0.02
+                : pl.y + 0.72,
+            });
+          }
         }
         if (audience === 'player') {
           const obstacle = (
@@ -2447,7 +2529,26 @@ export class ResourceSystem {
             const at = boatLocalToWorld(pl, lx, lz);
             out.push({ x: at.x, z: at.z, radius: r, topY: pl.y + top });
           };
-          if (pl.kind === 'barco_motor') {
+          if (pl.kind === 'navio') {
+            // Convés andável com obstáculos reais: cabine (com
+            // passagem lateral estreita), mastro, chaminé,
+            // tanque, caixas/barril e pedestais do timão. O
+            // lugar do leme fica livre para desembarcar nele.
+            const side = shipTankSide(pl.shipIndex ?? 0);
+            const burned = new Set(pl.burnedParts ?? []);
+            if (!burned.has('cabine')) {
+              obstacle(0, -3.4, 1.18, 3.3);
+              obstacle(-0.95, -3.4, 0.52, 3.3);
+              obstacle(0.95, -3.4, 0.52, 3.3);
+            }
+            if (!burned.has('mastro')) obstacle(0, 1.6, 0.22, 7.6);
+            obstacle(-side * 1.1, -0.6, 0.42, 2.95);
+            if (!burned.has('tanque')) obstacle(side * 2.8, 0, 0.98, 3.3);
+            obstacle(-side * 1.2, 4.4, 0.62, 2.25);
+            obstacle(side * 0.4, 5.2, 0.5, 2.2);
+            obstacle(-0.55, -1.0, 0.22, 2.0);
+            obstacle(0.55, -1.0, 0.22, 2.0);
+          } else if (pl.kind === 'barco_motor') {
             // Cabine baixa e caldeira: anda-se ao redor, não
             // através; o leme atrás da cabine fica livre.
             obstacle(0, MOTOR_CABIN.centerZ, 0.62, MOTOR_CABIN.roofY);
@@ -3716,6 +3817,7 @@ export class ResourceSystem {
       }
       if (!merged) {
         // Criativo novo já nasce liberado, sem save anterior.
+        this.ensureVillageShips();
         this.ensureCreativeUnlocks();
         return;
       }
@@ -3913,6 +4015,9 @@ export class ResourceSystem {
             }
             const placed: PlacedStructure = {
               kind: pl.kind,
+              shipIndex: pl.kind === 'navio'
+                && (pl.shipIndex === 0 || pl.shipIndex === 1)
+                ? pl.shipIndex : undefined,
               x,
               y: sameLayout && Number.isFinite(pl.y) ? pl.y : terrainHeight(x, z),
               z,
@@ -3954,9 +4059,9 @@ export class ResourceSystem {
                 // Camada 7: save antigo nasce tanque vazio.
                 refined: pl.kind === 'barco_motor'
                   ? normalizeRefined(pl.boat?.refined) : undefined,
-                throttle: pl.kind === 'barco_motor'
+                throttle: isMotorKind(pl.kind)
                   ? normalizeMotorThrottle(pl.boat?.throttle) : undefined,
-                rudder: pl.kind === 'barco_motor'
+                rudder: isMotorKind(pl.kind)
                   ? normalizeMotorRudder(pl.boat?.rudder) : undefined,
                 sinking: normalizeBoatSinking(pl.boat?.sinking, pl.kind),
               };
@@ -4181,10 +4286,10 @@ export class ResourceSystem {
               fuel: voyage.boat.boat?.fuel,
               refined: voyage.boat.kind === 'barco_motor'
                 ? normalizeRefined(voyage.boat.boat?.refined) : undefined,
-              throttle: voyage.boat.kind === 'barco_motor'
+              throttle: isMotorKind(voyage.boat.kind)
                 ? normalizeMotorThrottle(voyage.boat.boat?.throttle)
                 : undefined,
-              rudder: voyage.boat.kind === 'barco_motor'
+              rudder: isMotorKind(voyage.boat.kind)
                 ? normalizeMotorRudder(voyage.boat.boat?.rudder)
                 : undefined,
               sinking: normalizeBoatSinking(
@@ -4192,6 +4297,15 @@ export class ResourceSystem {
               ),
             },
           };
+          if (voyage.shipTank
+            && (voyage.shipTank.index === 0 || voyage.shipTank.index === 1)) {
+            this.shipTanks.ships[voyage.shipTank.index] = {
+              ...voyage.shipTank.tank, away: false,
+            };
+            this.shipTanks.alarmUntil = Math.max(
+              this.shipTanks.alarmUntil, voyage.shipTank.alarmUntil ?? 0,
+            );
+          }
           this.placed.push(boat);
           this.boatAboard = boat;
         }
@@ -4214,10 +4328,12 @@ export class ResourceSystem {
         this.voyage = null;
         this.discoveries.add(this.islandId === 'vila' ? 'vila' : 'retorno');
       }
+      this.ensureVillageShips();
       // Criativo repõe/libera tudo por cima do save dele.
       this.ensureCreativeUnlocks();
     } catch {
       // localStorage indisponível (arquivo local restrito): joga sem salvar.
+      this.ensureVillageShips();
       this.ensureCreativeUnlocks();
     }
   }
@@ -4311,7 +4427,7 @@ export class ResourceSystem {
               .map((node) => [node.id, saveFireNode(node)]),
           ),
         },
-        // Camada 7: tanque dos navios fica na vila (partição).
+        // Camada 7: tanque dos navios fica na ilha do casco (partição).
         layer7: advanceShipTanks(this.shipTanks, Date.now()),
         layer5: {
           seeded: this.logsSeeded,
@@ -6241,7 +6357,7 @@ export class ResourceSystem {
     } else if (this.survival.hunger < 35) {
       text = 'A fome apertou: colha fruta, pesque ou cace e asse';
     } else if (this.islandId === 'vila') {
-      text = 'Vila: casas, praça e porto com navios atracados — o tanque deles guarda combustível pronto';
+      text = 'Vila: casas, praça e porto — suba no convés dos navios, pilote pelo leme ou encha o recipiente no tanque deles';
     } else if (this.discoveries.size === 0) {
       text = total >= 3
         ? 'Experimente construir com os itens na mochila (M)'
@@ -7276,7 +7392,9 @@ export class ResourceSystem {
     }
     else if (this.boatAboard) {
       action = 'nenhum';
-      label = this.boatAboard.kind === 'barco_motor'
+      label = this.boatAboard.kind === 'navio'
+        ? `Navio (${this.shipTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme sobre o convés`
+        : this.boatAboard.kind === 'barco_motor'
         ? `Motor (${this.motorTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme`
         : this.boatAboard.kind === 'jangada'
           ? 'Jangada a vela — W avança, A/D vira, S freia, E larga o leme'
@@ -7285,8 +7403,12 @@ export class ResourceSystem {
             : 'Remando — W rema, A/D vira, S freia, E larga o leme';
     }
     else if (this.deckBoat) {
-      label = Math.abs(this.deckBoat.boat?.speed ?? 0) > 0.35
-        ? 'Sobre o convés — o barco segue andando; E volta ao leme, pule ou saia pela borda'
+      label = this.aimedShip !== null
+        && this.deckBoat.kind === 'navio'
+        && this.deckBoat.shipIndex === this.aimedShip
+        ? `${this.shipPrompt(this.aimedShip).label}; longe do tanque, E volta ao leme`
+        : Math.abs(this.deckBoat.boat?.speed ?? 0) > 0.35
+        ? 'Sobre o convés — a embarcação segue andando; E volta ao leme, pule ou saia pela borda'
         : 'Sobre o convés — ande livre; E volta ao leme, pule ou saia pela borda';
     }
     else if (this.fishing?.state === 'beliscando') {
@@ -7304,6 +7426,8 @@ export class ResourceSystem {
           ? `Embarcar — vazando e alagando (${Math.round(
             (this.aimedBoat.boat!.sinking!.flood) * 100,
           )}%)`
+          : this.aimedBoat.kind === 'navio'
+        ? `Subir no navio e ir ao leme (${this.shipTankLabel(this.aimedBoat)}) — ou ande do píer para o convés`
           : this.aimedBoat.kind === 'barco_motor'
         ? `Embarcar no barco a motor (${this.motorTankLabel(this.aimedBoat)})`
         : this.aimedBoat.kind === 'jangada'
@@ -7447,6 +7571,10 @@ export class ResourceSystem {
         : null;
       const btnText = this.boatAboard
         ? 'CONVÉS'
+        : this.deckBoat && this.aimedShip !== null
+          && this.deckBoat.kind === 'navio'
+          && this.deckBoat.shipIndex === this.aimedShip
+          ? this.shipPrompt(this.aimedShip).button
         : this.deckBoat
           ? 'LEME'
         : this.fishing?.state === 'beliscando'
@@ -7667,6 +7795,13 @@ export class ResourceSystem {
   /** E / botão COLETAR: recurso, exploração, pedra, árvore ou água. */
   private interact(): void {
     if (this.boatAboard) this.disembarkBoat(this.currentPlayerPos ?? this.lastPlayerPos);
+    else if (this.deckBoat && this.aimedShip !== null
+      && this.deckBoat.kind === 'navio'
+      && this.deckBoat.shipIndex === this.aimedShip) {
+      // Sobre o convés, mirando/perto do tanque: E enche o
+      // recipiente; longe dele, E volta ao leme (abaixo).
+      this.interactShip(this.aimedShip);
+    }
     else if (this.deckBoat) this.boardBoat(this.deckBoat);
     else if (this.fishing?.state === 'beliscando'
       && this.equipped()?.kind === 'vara_pesca') {
@@ -8901,6 +9036,35 @@ export class ResourceSystem {
    * estado dos tanques/alarme dos navios (na vila). Só monta a
    * cena do close — visual continua aguardando o olho dele.
    */
+  /** Bancada v3: navio no porto, no leme andando, ou no convés. */
+  benchShip(mode: 'porto' | 'leme' | 'conves'): Record<string, unknown> {
+    this.ensureVillageShips();
+    const pl = this.shipPlaced(0) ?? this.shipPlaced(1);
+    if (!pl?.boat) return { island: this.islandId, ship: null };
+    if (mode === 'leme' || mode === 'conves') {
+      this.boardBoat(pl);
+      pl.boat.throttle = 2;
+      pl.boat.speed = Math.max(pl.boat.speed, 2.4);
+      this.refreshMotorControls(true);
+      if (mode === 'conves') {
+        this.disembarkBoat(this.currentPlayerPos ?? this.lastPlayerPos);
+      }
+    }
+    this.rebuildPlaced();
+    this.refreshShipVisuals();
+    this.refreshPrompt();
+    return {
+      island: this.islandId,
+      ship: {
+        index: pl.shipIndex, x: pl.x, y: pl.y, z: pl.z, rot: pl.rot,
+        speed: pl.boat.speed, throttle: pl.boat.throttle,
+        level: pl.shipIndex !== undefined
+          ? this.shipTanks.ships[pl.shipIndex]?.level : null,
+      },
+      boat: this.boatState(),
+    };
+  }
+
   benchLayer7(): Record<string, unknown> {
     const p = this.lastPlayerPos;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
@@ -8935,11 +9099,16 @@ export class ResourceSystem {
         rot: distiller.rot, state: { ...distiller.distiller },
         prompt: this.distillerPrompt(distiller),
       },
-      ships: this.shipTanks.ships.map((ship, i) => ({
-        index: i, ...ship,
-        tankX: VILLAGE_SHIPS[i].tankX, tankZ: VILLAGE_SHIPS[i].tankZ,
-        prompt: this.shipPrompt(i),
-      })),
+      ships: this.shipTanks.ships.map((ship, i) => {
+        const pl = this.shipPlaced(i);
+        const tankPos = this.shipTankWorld(i);
+        return {
+          index: i, ...ship,
+          placed: pl ? { x: pl.x, y: pl.y, z: pl.z, rot: pl.rot } : null,
+          tankX: tankPos?.x ?? null, tankZ: tankPos?.z ?? null,
+          prompt: this.shipPrompt(i),
+        };
+      }),
       alarmActive: shipAlarmActive(this.shipTanks, Date.now()),
       inventory: {
         resina: this.inventory.resina,
@@ -9442,7 +9611,9 @@ export class ResourceSystem {
     this.gainItem(next.item, 1);
     if (!this.boatSalvageNext(pl)) {
       // Desmontou tudo: o casco some onde pousou, sem resíduo
-      // invisível bloqueando a água.
+      // invisível bloqueando a água. Navio desmontado não
+      // renasce na vaga do porto (v3).
+      this.markShipDestroyed(pl);
       this.placed = this.placed.filter((other) => other !== pl);
       this.sinkingSoundT.delete(pl);
       if (this.aimedBoat === pl) this.aimedBoat = null;
@@ -9577,6 +9748,33 @@ export class ResourceSystem {
             'madeira-seca', false,
             shape(0.82, 0.68, 1.0, pl.rot, 0.16, 0.72, 'y', boatPitch, boatRoll),
             { x: 0, z: 1.45 });
+        } else if (pl.kind === 'navio') {
+          // Navio pilotável (v3): queima por parte acompanhando
+          // o casco; casco consumido na água abre vazamento e
+          // afunda como as outras embarcações; tanque queimado
+          // zera o combustível e não dá mais para roubar.
+          const side = shipTankSide(pl.shipIndex ?? 0);
+          add('casco', 'Casco do navio', 0.85, 4.4, 560,
+            'madeira-seca', false,
+            shape(2.2, 0.62, 6.9, pl.rot, 0.34, 0.62, 'z', boatPitch, boatRoll));
+          add('conves', 'Convés do navio', 1.3, 3.4, 300,
+            'madeira-seca', false,
+            shape(1.95, 0.14, 6.3, pl.rot, 0.16, 0.88, 'z', boatPitch, boatRoll));
+          add('cabine', 'Cabine do navio', 2.2, 2.1, 280,
+            'madeira-seca', false,
+            shape(1.45, 0.95, 1.7, pl.rot, 0.18, 0.78, 'y', boatPitch, boatRoll),
+            { x: 0, z: -3.4 });
+          add('mastro', 'Mastro do navio', 4.4, 1.4, 180,
+            'madeira-seca', false,
+            shape(0.14, 3.2, 0.14, pl.rot, 0.2, 0.94, 'y', boatPitch, boatRoll),
+            { x: 0, z: 1.6 });
+          add('vela', 'Vela enrolada do navio', 6.5, 1.9, 80, 'vela', false,
+            shape(2.05, 0.2, 0.2, pl.rot, 0.05, 1, 'x', boatPitch, boatRoll),
+            { x: 0, z: 1.6 });
+          add('tanque', 'Tanque de combustível do navio', 2.2, 1.25, 140,
+            'madeira-seca', false,
+            shape(0.88, 0.95, 0.88, pl.rot, 0.12, 0.9, 'y', boatPitch, boatRoll),
+            { x: side * 2.8, z: 0 });
         }
       }
     }
@@ -9743,19 +9941,8 @@ export class ResourceSystem {
           meta: { kind: 'village' },
         });
       });
-      // Navios atracados (Camada 7): casco de madeira com
-      // tanque de combustível — queima como o resto da vila e
-      // o tanque roubável some junto.
-      VILLAGE_SHIPS.forEach((ship, i) => {
-        desired.push({
-          id: `vila:navio:${i}`, label: 'Navio atracado',
-          x: ship.x, y: 1.6, z: ship.z, radius: 4.6,
-          material: 'madeira-seca', fuelSeconds: 420,
-          waterContact: false,
-          shape: shape(2.2, 1.1, 6.8, 0, 0.2, 0.78, 'z'),
-          meta: { kind: 'village' },
-        });
-      });
+      // Navios (v3) queimam como embarcação colocada, por
+      // parte e acompanhando o casco — sem nó estático aqui.
       desired.push({
         id: 'vila:poco', label: 'Telhado do poço',
         x: VILLAGE_CENTER.x,
@@ -10038,6 +10225,11 @@ export class ResourceSystem {
     } else if (meta.kind === 'placed' && meta.pl && meta.part) {
       const pl = meta.pl;
       pl.burnedParts = [...new Set([...(pl.burnedParts ?? []), meta.part])];
+      if (pl.kind === 'navio' && meta.part === 'tanque'
+        && pl.shipIndex !== undefined) {
+        const tank = this.shipTanks.ships[pl.shipIndex];
+        if (tank) tank.level = 0;
+      }
       const hullGone = meta.part === 'casco' || meta.part === 'plataforma';
       const sinking = isBoatKind(pl.kind) ? this.boatSinking(pl) : null;
       if (sinking) {
@@ -10071,6 +10263,7 @@ export class ResourceSystem {
         // lugar, sem escombro carbonizado fingindo a peça.
         if (this.boatAboard === pl) this.boatAboard = null;
         if (this.deckBoat === pl) this.deckBoat = null;
+        this.markShipDestroyed(pl);
         this.placed = this.placed.filter((other) => other !== pl);
         this.rainDousing.delete(pl);
       }
@@ -12109,17 +12302,117 @@ export class ResourceSystem {
     this.save();
   }
 
+  /**
+   * Navios da vila como embarcações de verdade (v3): nascem nas
+   * vagas do porto se ainda não existem nesta ilha, não estão
+   * fora (pilotados para a outra ilha) nem foram destruídos.
+   * Save antigo (navio estático da v1/v2) migra assim, com o
+   * tanque vindo do layer7; navio queimado no save antigo
+   * (vila:navio:i consumido) não renasce.
+   */
+  private ensureVillageShips(): void {
+    if (this.islandId !== 'vila') return;
+    // Identidade: navio sem índice ganha a vaga livre mais
+    // perto; duplicado do mesmo índice sai (um casco por navio).
+    const seen = new Set<number>();
+    this.placed = this.placed.filter((pl) => {
+      if (pl.kind !== 'navio') return true;
+      if (pl.shipIndex !== 0 && pl.shipIndex !== 1) {
+        const free = [0, 1].find((i) => !seen.has(i)
+          && !this.placed.some((other) => other !== pl
+            && other.kind === 'navio' && other.shipIndex === i));
+        if (free === undefined) return false;
+        pl.shipIndex = free;
+      }
+      if (seen.has(pl.shipIndex)) return false;
+      seen.add(pl.shipIndex);
+      return true;
+    });
+    VILLAGE_SHIPS.forEach((berth, index) => {
+      const tank = this.shipTanks.ships[index];
+      if (!tank) return;
+      if (this.savedFire[`vila:navio:${index}`]?.consumed) {
+        tank.destroyed = true;
+        tank.away = true;
+        tank.level = 0;
+      }
+      const exists = this.placed.some(
+        (pl) => pl.kind === 'navio' && pl.shipIndex === index,
+      );
+      if (exists || tank.away || tank.destroyed) return;
+      this.placed.push({
+        kind: 'navio',
+        shipIndex: index,
+        x: berth.x, y: -0.04, z: berth.z, rot: 0,
+        integrity: 3,
+        boat: {
+          speed: 0, grounded: false, cargoLogId: null,
+          throttle: 0, rudder: 0, sinking: initialBoatSinking(),
+        },
+      });
+    });
+  }
+
+  /** Navio colocado pelo índice (0/1), onde ele estiver. */
+  private shipPlaced(index: number): PlacedStructure | null {
+    return this.placed.find(
+      (pl) => pl.kind === 'navio' && pl.shipIndex === index,
+    ) ?? null;
+  }
+
+  /** Posição mundial da válvula do tanque, acompanhando o casco. */
+  private shipTankWorld(index: number): { x: number; y: number; z: number } | null {
+    const pl = this.shipPlaced(index);
+    if (!pl || (pl.burnedParts ?? []).includes('tanque')) return null;
+    return boatLocalPointToWorld(pl, shipTankSide(index) * 2.8, 2.1, 0);
+  }
+
+  /** Nível legível do tanque do navio (prompt/controles). */
+  private shipTankLabel(pl: PlacedStructure): string {
+    advanceShipTanks(this.shipTanks, Date.now());
+    const tank = pl.shipIndex !== undefined
+      ? this.shipTanks.ships[pl.shipIndex] : undefined;
+    const level = Math.floor(tank?.level ?? 0);
+    return `tanque do navio ${level}/${SHIP_TANK_CAPACITY}`;
+  }
+
+  /** Navio consumido/desmontado não renasce na vaga. */
+  private markShipDestroyed(pl: PlacedStructure): void {
+    if (pl.kind !== 'navio'
+      || (pl.shipIndex !== 0 && pl.shipIndex !== 1)) return;
+    const tank = this.shipTanks.ships[pl.shipIndex];
+    if (tank) {
+      tank.destroyed = true;
+      tank.away = true;
+      tank.level = 0;
+    }
+  }
+
   /** Medidores dos navios e luzes do alarme conforme o estado. */
   private refreshShipVisuals(): void {
-    const village = this.exploration.village;
-    if (!village) return;
     advanceShipTanks(this.shipTanks, Date.now());
-    this.shipTanks.ships.forEach((ship, i) => {
-      village.setShipTankLevel(i, ship.level / SHIP_TANK_CAPACITY);
-    });
-    village.setShipAlarm(
-      shipAlarmActive(this.shipTanks, Date.now()), Date.now(),
-    );
+    const active = shipAlarmActive(this.shipTanks, Date.now());
+    const blink = active && Math.floor(Date.now() / 420) % 2 === 0;
+    for (const pl of this.placed) {
+      if (pl.kind !== 'navio' || pl.shipIndex === undefined) continue;
+      const tank = this.shipTanks.ships[pl.shipIndex];
+      const fill = this.shipGaugeFills.get(pl);
+      if (fill && tank) {
+        const t = Math.min(1, Math.max(0, tank.level / SHIP_TANK_CAPACITY));
+        fill.scale.y = Math.max(0.001, t);
+        // Base do medidor fixa no tanque: nível sobe de baixo.
+        fill.position.y = 1.42 + (1.42 * t) / 2;
+        fill.visible = t > 0.005
+          && !(pl.burnedParts ?? []).includes('tanque');
+      }
+      const alarm = this.shipAlarmVisuals.get(pl);
+      if (alarm) {
+        const material = alarm.lamp.material as THREE.MeshStandardMaterial;
+        material.emissiveIntensity = blink ? 2.6 : 0;
+        alarm.light.visible = blink;
+        alarm.light.intensity = blink ? 22 : 0;
+      }
+    }
   }
 
   private shipPrompt(index: number): { label: string; button: string } {
@@ -12146,9 +12439,8 @@ export class ResourceSystem {
 
   /** Rouba combustível do navio: sino, luzes e tanque que baixa. */
   private interactShip(index: number): void {
-    const ship = VILLAGE_SHIPS[index];
-    if (!ship) return;
-    const pos = { x: ship.tankX, y: 1.6, z: ship.tankZ };
+    const pos = this.shipTankWorld(index);
+    if (!pos) return;
     if (this.inventory.recipiente <= 0) {
       this.showTextPopup(
         'O tanque do navio está cheio de combustível pronto — falta um recipiente vazio para encher',
@@ -12189,11 +12481,10 @@ export class ResourceSystem {
 
   /** Alarme do porto em curso: sino repetindo e luzes piscando. */
   private updatePortAlarm(dt: number): void {
-    if (this.islandId !== 'vila') return;
     const now = Date.now();
     const active = shipAlarmActive(this.shipTanks, now);
-    this.exploration.village?.setShipAlarm(active, now);
-    if (!active) return;
+    this.refreshShipVisuals();
+    if (!active || this.islandId !== 'vila') return;
     this.portAlarmSoundT -= dt;
     if (this.portAlarmSoundT <= 0) {
       sounds.portAlarm({ x: VILLAGE_PORT.x, y: 3, z: VILLAGE_PORT.z });
@@ -12329,7 +12620,7 @@ export class ResourceSystem {
   private refreshMotorControls(force = false): void {
     const el = document.getElementById('motor-controls');
     const pl = this.boatAboard;
-    if (!el || !this.active || pl?.kind !== 'barco_motor' || !pl.boat
+    if (!el || !this.active || !pl || !isMotorKind(pl.kind) || !pl.boat
       || this.modalOpen) {
       if (el && this.active) this.hideMotorControls();
       return;
@@ -12338,10 +12629,12 @@ export class ResourceSystem {
     const throttle = normalizeMotorThrottle(pl.boat.throttle);
     const rudder = normalizeMotorRudder(pl.boat.rudder);
     const key = [
-      throttle, rudder.toFixed(2), this.motorBraking ? 1 : 0,
+      pl.kind, throttle, rudder.toFixed(2), this.motorBraking ? 1 : 0,
       Math.round(pl.boat.speed * 2),
       Math.round((pl.boat.fuel ?? 0) / 5),
       Math.round(normalizeRefined(pl.boat.refined)),
+      pl.kind === 'navio' && pl.shipIndex !== undefined
+        ? Math.round(this.shipTanks.ships[pl.shipIndex]?.level ?? 0) : 0,
     ].join('|');
     if (!force && key === this.motorUiKey) return;
     const wasHidden = this.motorUiKey === 'oculto' || this.motorUiKey === '';
@@ -12354,11 +12647,13 @@ export class ResourceSystem {
     const readout = document.getElementById('motor-readout');
     if (readout) {
       const speed = Math.abs(pl.boat.speed).toFixed(1).replace('.', ',');
-      const power = motorPower({
+      const power = pl.kind === 'navio' ? 1 : motorPower({
         woodSeconds: pl.boat.fuel ?? 0,
         refined: normalizeRefined(pl.boat.refined),
       }, CREATIVE_MODE);
-      const target = motorTargetSpeed(throttle) * power;
+      const target = motorTargetSpeed(
+        throttle, pl.kind as BoatKind,
+      ) * power;
       readout.innerHTML = '';
       const main = document.createElement('span');
       main.textContent = this.motorBraking
@@ -12367,7 +12662,7 @@ export class ResourceSystem {
       const small = document.createElement('small');
       small.textContent = CREATIVE_MODE
         ? `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · criativo sem consumo`
-        : `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · ${this.motorTankLabel(pl)}`;
+        : `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · ${pl.kind === 'navio' ? this.shipTankLabel(pl) : this.motorTankLabel(pl)}`;
       readout.append(main, small);
     }
     const rotor = document.getElementById('motor-wheel-rotor');
@@ -12389,10 +12684,11 @@ export class ResourceSystem {
 
   private setMotorThrottle(level: MotorThrottleLevel): void {
     const pl = this.boatAboard;
-    if (!this.active || pl?.kind !== 'barco_motor' || !pl.boat) return;
+    if (!this.active || !pl || !isMotorKind(pl.kind) || !pl.boat) return;
     if (normalizeMotorThrottle(pl.boat.throttle) === level) return;
     pl.boat.throttle = level;
-    sounds.motorControl('alavanca', pl, (level + 1) / 5);
+    if (pl.kind === 'navio') sounds.shipHelm(pl, (level + 1) / 5);
+    else sounds.motorControl('alavanca', pl, (level + 1) / 5);
     this.refreshMotorControls(true);
     this.refreshPrompt();
     this.save();
@@ -12401,7 +12697,7 @@ export class ResourceSystem {
   private lastRudderSound = 0;
   private setMotorRudder(value: number): void {
     const pl = this.boatAboard;
-    if (!this.active || pl?.kind !== 'barco_motor' || !pl.boat) return;
+    if (!this.active || !pl || !isMotorKind(pl.kind) || !pl.boat) return;
     const rudder = normalizeMotorRudder(value);
     if (Math.abs(rudder - normalizeMotorRudder(pl.boat.rudder)) < 0.005) {
       return;
@@ -12409,20 +12705,25 @@ export class ResourceSystem {
     pl.boat.rudder = rudder;
     if (Math.abs(rudder - this.lastRudderSound) > 0.22) {
       this.lastRudderSound = rudder;
-      sounds.motorControl('timao', pl, Math.abs(rudder));
+      if (pl.kind === 'navio') sounds.shipHelm(pl, Math.abs(rudder));
+      else sounds.motorControl('timao', pl, Math.abs(rudder));
     }
     this.refreshMotorControls(true);
   }
 
   private setMotorBraking(braking: boolean): void {
     const pl = this.boatAboard;
-    if (!this.active || pl?.kind !== 'barco_motor' || !pl.boat) return;
+    if (!this.active || !pl || !isMotorKind(pl.kind) || !pl.boat) return;
     if (this.motorBraking === braking) return;
     this.motorBraking = braking;
     if (braking) {
-      sounds.motorControl(
-        'freio', pl, Math.min(1, Math.abs(pl.boat.speed) / 6 + 0.25),
-      );
+      if (pl.kind === 'navio') {
+        sounds.shipHelm(pl, Math.min(1, Math.abs(pl.boat.speed) / 6 + 0.25));
+      } else {
+        sounds.motorControl(
+          'freio', pl, Math.min(1, Math.abs(pl.boat.speed) / 6 + 0.25),
+        );
+      }
     }
     this.refreshMotorControls(true);
   }
@@ -12789,10 +13090,13 @@ export class ResourceSystem {
     this.boatAboard = pl;
     this.aimedBoat = null;
     this.onBoatMode?.(true);
-    sounds.boat('casco', pl, 0.7);
+    if (pl.kind === 'navio') sounds.shipHelm(pl, 0.8);
+    else sounds.boat('casco', pl, 0.7);
     this.showTextPopup(
       fromDeck
         ? 'De volta ao leme'
+        : pl.kind === 'navio'
+          ? `No leme do navio — alavanca de aceleração, timão e FREIO na tela; E larga o leme sobre o convés (${this.shipTankLabel(pl)})`
         : pl.kind === 'barco_motor'
           ? `Embarcado — alavanca de aceleração, timão e FREIO na tela; E larga o leme (lenha: ${formatBurnTime(pl.boat.fuel ?? 0)})`
           : pl.kind === 'jangada'
@@ -12832,6 +13136,7 @@ export class ResourceSystem {
     this.aimedBoat = null;
     this.onBoatMode?.(false);
     this.hideMotorControls();
+    if (pl.kind === 'navio') sounds.shipHelm(pl, 0.65);
     sounds.boat('desembarcar', pl, 0.8);
     this.showTextPopup(
       'Sobre o convés — ande livre, E volta ao leme, pule ou saia pela borda',
@@ -13004,13 +13309,15 @@ export class ResourceSystem {
     const input = this.boatInput?.() ?? { x: 0, z: 0, run: false };
     const forward = -input.z; // W = -1
     let motorRunning = false;
+    let shipEngineRunning = false;
     for (const pl of [...this.placed]) {
       if (!isBoatKind(pl.kind) || !pl.boat) continue;
       const boat = pl.boat;
       const spec = BOAT_DECK_SPECS[pl.kind];
       const atHelm = this.boatAboard === pl;
       const onDeck = this.deckBoat === pl;
-      const isMotor = pl.kind === 'barco_motor';
+      const isMotor = isMotorKind(pl.kind);
+      const isShip = pl.kind === 'navio';
       const isRaft = pl.kind === 'jangada';
       // Alagamento (v12): água dentro pesa — força, resposta e
       // velocidade caem; naufrágio não navega mais.
@@ -13044,46 +13351,74 @@ export class ResourceSystem {
           woodSeconds: boat.fuel ?? 0,
           refined: normalizeRefined(boat.refined),
         };
+        // Navio (v3): o motor bebe do tanque dele mesmo — o
+        // mesmo que dá para roubar com recipiente. Tanque
+        // queimado ou vazio: só a inércia empurra.
+        if (isShip) advanceShipTanks(this.shipTanks, Date.now());
+        const shipTank = isShip && pl.shipIndex !== undefined
+          ? this.shipTanks.ships[pl.shipIndex] : undefined;
         const fueled = !wrecked && flood < 0.45
-          && (CREATIVE_MODE || motorFuelSource(tank) !== 'nenhum');
+          && (CREATIVE_MODE || (isShip
+            ? !!shipTank && !shipTank.destroyed
+              && !(pl.burnedParts ?? []).includes('tanque')
+              && shipTank.level > 0
+            : motorFuelSource(tank) !== 'nenhum'));
         const braking = atHelm && this.motorBraking;
         const advanced = advanceMotorSpeed(boat.speed, throttle, dt, {
           fueled, braking, grounded: boat.grounded,
-          power: motorPower(tank, CREATIVE_MODE),
+          power: isShip ? 1 : motorPower(tank, CREATIVE_MODE),
+          kind: pl.kind,
         });
         boat.speed = advanced.speed;
         motorDriving = advanced.running;
         if (advanced.running) {
-          motorRunning = true;
+          if (isShip) shipEngineRunning = true;
+          else motorRunning = true;
           this.motorNoFuelWarned = false;
           if (!braking) {
-            const consumed = consumeMotorFuel(
-              tank, throttle, boat.speed, dt, CREATIVE_MODE,
-            );
-            boat.fuel = tank.woodSeconds;
-            boat.refined = tank.refined;
-            if (consumed.emptied && (atHelm || onDeck)) {
-              this.showTextPopup(
-                consumed.source === 'refinado'
-                  && (boat.fuel ?? 0) > 0
-                  ? 'O refinado acabou — o motor caiu para a lenha da caldeira'
-                  : 'Combustível acabou — abasteça pela mochila (lenha na caldeira ou recipiente no tanque)',
-                'barco_motor',
+            if (isShip && pl.shipIndex !== undefined) {
+              const consumed = consumeShipFuel(
+                this.shipTanks, pl.shipIndex, throttle,
+                boat.speed, dt, CREATIVE_MODE,
               );
-              this.refreshPrompt();
+              if (consumed.emptied && (atHelm || onDeck)) {
+                this.showTextPopup(
+                  'O tanque do navio acabou — ele segue só na inércia; a reposição é lenta',
+                  'navio',
+                );
+                this.refreshPrompt();
+              }
+            } else {
+              const consumed = consumeMotorFuel(
+                tank, throttle, boat.speed, dt, CREATIVE_MODE,
+              );
+              boat.fuel = tank.woodSeconds;
+              boat.refined = tank.refined;
+              if (consumed.emptied && (atHelm || onDeck)) {
+                this.showTextPopup(
+                  consumed.source === 'refinado'
+                    && (boat.fuel ?? 0) > 0
+                    ? 'O refinado acabou — o motor caiu para a lenha da caldeira'
+                    : 'Combustível acabou — abasteça pela mochila (lenha na caldeira ou recipiente no tanque)',
+                  'barco_motor',
+                );
+                this.refreshPrompt();
+              }
             }
           }
         } else if (throttle !== 0 && !fueled && atHelm
           && !this.motorNoFuelWarned) {
           this.motorNoFuelWarned = true;
           this.showTextPopup(
-            'Motor sem combustível — lenha na caldeira ou recipiente cheio no tanque, pela mochila',
-            'barco_motor',
+            isShip
+              ? 'Navio sem combustível no tanque — espere a reposição ou volte na inércia'
+              : 'Motor sem combustível — lenha na caldeira ou recipiente cheio no tanque, pela mochila',
+            pl.kind,
           );
         }
         if (throttle === 0) this.motorNoFuelWarned = false;
         if (throttle !== 0 || Math.abs(boat.speed) > 0.2) {
-          pl.rot += motorTurnRate(boat.speed, rudder)
+          pl.rot += motorTurnRate(boat.speed, rudder, pl.kind)
             * (1 - flood * 0.65) * dt;
         }
       } else if (atHelm && !wrecked) {
@@ -13109,7 +13444,7 @@ export class ResourceSystem {
       }
       const maxSpeed = (pl.kind === 'barco' && atHelm && !input.run
         ? 4.2 : spec.maxSpeed
-          * (isMotor ? motorPower({
+          * (isShip ? 1 : isMotor ? motorPower({
             woodSeconds: boat.fuel ?? 0,
             refined: normalizeRefined(boat.refined),
           }, CREATIVE_MODE) : 1)) * (1 - flood * 0.68);
@@ -13123,13 +13458,14 @@ export class ResourceSystem {
         pl.x + fx * spec.bowDistance * Math.sign(boat.speed || 1),
         pl.z + fz * spec.bowDistance * Math.sign(boat.speed || 1),
       );
-      if (bowGround > -0.28 && Math.abs(boat.speed) > 0.45) {
+      if (bowGround > (isShip ? -0.85 : -0.28)
+        && Math.abs(boat.speed) > 0.45) {
         if (!boat.grounded) {
           sounds.boat('encalhar', pl, 1);
           if (atHelm || onDeck) {
             this.showTextPopup(
-              pl.kind === 'barco_motor'
-              ? 'Encalhou na areia — alavanca em Ré ou saia pelo convés'
+              isMotor
+              ? 'Encalhou — alavanca em Ré ou saia pelo convés'
               : 'Encalhou na areia — volte de ré (S) ou saia pelo convés',
               pl.kind,
             );
@@ -13137,7 +13473,7 @@ export class ResourceSystem {
         }
         boat.grounded = true;
         boat.speed *= 0.25;
-      } else if (boat.grounded && bowGround < -0.45) {
+      } else if (boat.grounded && bowGround < (isShip ? -1.05 : -0.45)) {
         boat.grounded = false;
       }
       pl.x += fx * boat.speed * dt;
@@ -13192,12 +13528,16 @@ export class ResourceSystem {
           this.dockedAtPort = false;
         }
         // O píer é sólido: o casco não atravessa o convés.
+        // Navio é largo: a borda dele para a 2,25 m do centro
+        // do píer, sem prender na vaga ao sair de ré.
+        const pierClearance = isShip ? 2.25 : 1.15;
         if (Math.abs(pl.x - VILLAGE_PORT.x)
-            < VILLAGE_PORT.halfWidth + 1.15
-          && pl.z > 70 && pl.z < VILLAGE_PORT.seaZ + 1) {
+            < VILLAGE_PORT.halfWidth + pierClearance
+          && pl.z > (isShip ? 64 : 70)
+          && pl.z < VILLAGE_PORT.seaZ + (isShip ? 6 : 1)) {
           pl.x = VILLAGE_PORT.x
             + Math.sign(pl.x - VILLAGE_PORT.x || 1)
-            * (VILLAGE_PORT.halfWidth + 1.15);
+            * (VILLAGE_PORT.halfWidth + pierClearance);
           boat.speed *= 0.35;
         }
       }
@@ -13227,7 +13567,8 @@ export class ResourceSystem {
             sample: this.effectiveWaveProvider(),
             draft: (sinking?.sinkDepth ?? 0) * 0.85,
             clearance: 0.17 * (1 - flood * 0.72),
-            response: (pl.kind === 'jangada' ? 0.72
+            response: (pl.kind === 'navio' ? 0.48
+              : pl.kind === 'jangada' ? 0.72
               : pl.kind === 'barco_motor' ? 0.82 : 0.92)
               * (1 - flood * 0.45),
           });
@@ -13347,8 +13688,24 @@ export class ResourceSystem {
       if (pl) sounds.motor('ligar', pl);
     }
     this.motorWasRunning = motorRunning;
+    if (shipEngineRunning && !this.shipEngineWasRunning) {
+      const pl = this.placed.find((c) => c.kind === 'navio'
+        && normalizeMotorThrottle(c.boat?.throttle) !== 0);
+      if (pl) sounds.shipEngine('ligar', pl);
+    }
+    this.shipEngineWasRunning = shipEngineRunning;
     this.motorSoundT -= dt;
-    if (motorRunning && this.motorSoundT <= 0) {
+    if (shipEngineRunning && this.motorSoundT <= 0) {
+      const pl = this.placed.find((c) => c.kind === 'navio'
+        && (Math.abs(c.boat?.speed ?? 0) > 0.2
+          || normalizeMotorThrottle(c.boat?.throttle) !== 0));
+      if (pl?.boat) {
+        this.motorSoundT = 0.8;
+        sounds.shipEngine(
+          'andando', pl, Math.abs(pl.boat.speed) / BOAT_DECK_SPECS.navio.maxSpeed,
+        );
+      }
+    } else if (motorRunning && this.motorSoundT <= 0) {
       const pl = this.placed.find(
         (candidate) => candidate.kind === 'barco_motor'
           && (Math.abs(candidate.boat?.speed ?? 0) > 0.2
@@ -13384,6 +13741,7 @@ export class ResourceSystem {
   // --- Fogueira / abrigo colocáveis ----------------------------------------
 
   private placeStructure(kind: PlacedKind | 'tripe'): void {
+    if (kind === 'navio') return; // navio só nasce da vila/travessia
     if (kind === 'barco' || kind === 'jangada' || kind === 'barco_motor') {
       this.placeBoat(kind);
       return;
@@ -13407,7 +13765,7 @@ export class ResourceSystem {
       this.mountTripe(pl);
       return;
     }
-    const placedKind = kind as Exclude<PlacedKind, 'lampiao'>;
+    const placedKind = kind as Exclude<PlacedKind, 'lampiao' | 'navio'>;
     if (this.inventory[placedKind] <= 0) return;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z).normalize();
     const x = this.lastPlayerPos.x + dir.x * 2.3;
@@ -13943,6 +14301,8 @@ export class ResourceSystem {
     this.fireVisuals.clear();
     this.placedFlames.clear();
     this.placedGroups.clear();
+    this.shipGaugeFills.clear();
+    this.shipAlarmVisuals.clear();
     this.placedBillboards.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
@@ -14261,6 +14621,242 @@ export class ResourceSystem {
           seat.castShadow = true;
           if (!(pl.burnedParts ?? []).includes('conves')) g.add(seat);
         }
+      } else if (pl.kind === 'navio') {
+        // Navio da vila pilotável (v3): mesmo casco grande do
+        // porto, agora em coordenadas locais — convés andável,
+        // cabine atrás, timão à frente dela, mastro/vela
+        // enrolada, chaminé e tanque lateral com medidor e
+        // válvula. Tudo acompanha o casco (onda, rumo, fogo).
+        const side = shipTankSide(pl.shipIndex ?? 0);
+        const burned = new Set(pl.burnedParts ?? []);
+        const hullMat = new THREE.MeshStandardMaterial({
+          color: scorched(0x7a4a26, burnMark(pl, 'casco')),
+          flatShading: true, roughness: 1,
+        });
+        const deckMat = new THREE.MeshStandardMaterial({
+          color: scorched(0xb08a58, burnMark(pl, 'conves')),
+          flatShading: true, roughness: 1,
+        });
+        const cabinMat = new THREE.MeshStandardMaterial({
+          color: scorched(0xd9b98c, burnMark(pl, 'cabine')),
+          flatShading: true, roughness: 1,
+        });
+        const roofMat = new THREE.MeshStandardMaterial({
+          color: scorched(0x8a3b2e, burnMark(pl, 'cabine')),
+          flatShading: true, roughness: 1,
+        });
+        const mastMat = new THREE.MeshStandardMaterial({
+          color: scorched(0x654626, burnMark(pl, 'mastro')),
+          flatShading: true, roughness: 1,
+        });
+        const sailMat = new THREE.MeshStandardMaterial({
+          color: scorched(0x3a6e8a, burnMark(pl, 'vela')),
+          flatShading: true, roughness: 1,
+        });
+        const metalMat = new THREE.MeshStandardMaterial({
+          color: scorched(0x9aa4ac, burnMark(pl, 'tanque')),
+          flatShading: true, roughness: 0.5, metalness: 0.4,
+        });
+        const darkMat = new THREE.MeshStandardMaterial({
+          color: 0x2c3844, flatShading: true, roughness: 0.6,
+        });
+        const addBox = (
+          mat: THREE.Material, w: number, h: number, d: number,
+          x: number, y: number, z: number, part?: BoatBurnPart,
+        ): THREE.Mesh => {
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+          mesh.position.set(x, y, z);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          if (!part || !burned.has(part)) g.add(mesh);
+          return mesh;
+        };
+        const deckY = BOAT_DECK_SPECS.navio.deckY;
+        // Casco: fundo, bordas, trilhos e cones de proa/popa.
+        addBox(hullMat, 4.4, 0.5, 13.5, 0, 0.28, 0, 'casco');
+        for (const sx of [-1, 1]) {
+          addBox(hullMat, 0.28, 1.15, 12.6, sx * 2.05, 0.85, 0, 'casco');
+          addBox(mastMat, 0.34, 0.14, 12.8, sx * 2.05, 1.48, 0, 'casco');
+          for (const pz of [-5.4, -3.6, -1.8, 0, 1.8, 3.6, 5.4]) {
+            addBox(mastMat, 0.12, 0.34, 0.12, sx * 2.02, 1.34, pz, 'casco');
+          }
+        }
+        for (const end of [-1, 1]) {
+          const tip = new THREE.Mesh(
+            new THREE.ConeGeometry(2.0, 2.6, 4), hullMat,
+          );
+          tip.position.set(0, 0.72, end * 8.0);
+          tip.rotation.x = end * Math.PI / 2;
+          tip.rotation.y = Math.PI / 4;
+          tip.scale.set(1.08, 1, 0.42);
+          tip.castShadow = true;
+          if (!burned.has('casco')) g.add(tip);
+        }
+        // Convés andável com tábuas marcadas.
+        addBox(deckMat, 3.9, 0.16, 12.6, 0, deckY - 0.08, 0, 'conves');
+        for (const px of [-1.44, -0.72, 0, 0.72, 1.44]) {
+          addBox(mastMat, 0.07, 0.025, 12.2, px, deckY + 0.012, 0, 'conves');
+        }
+        // Cabine atrás do leme, com janelas e telhado.
+        addBox(cabinMat, 2.9, 1.9, 3.4, 0, deckY + 0.95, -3.4, 'cabine');
+        addBox(roofMat, 3.25, 0.22, 3.8, 0, deckY + 2.02, -3.4, 'cabine');
+        for (const sx of [-1, 1]) {
+          for (const wz of [-4.35, -3.4, -2.45]) {
+            addBox(darkMat, 0.06, 0.62, 0.62, sx * 1.47, deckY + 1.2, wz, 'cabine');
+          }
+        }
+        addBox(darkMat, 0.72, 1.45, 0.07, 0, deckY + 0.74, -1.68, 'cabine');
+        // Timão: pedestais laterais e roda no centro; o lugar
+        // de quem pilota (z −1,35) fica livre para desembarcar.
+        for (const sx of [-1, 1]) {
+          addBox(mastMat, 0.22, 0.85, 0.3, sx * 0.55, deckY + 0.43, -1.0, 'conves');
+        }
+        const wheel = new THREE.Mesh(
+          new THREE.TorusGeometry(0.44, 0.05, 7, 20), mastMat,
+        );
+        wheel.position.set(0, deckY + 0.82, -1.0);
+        wheel.castShadow = true;
+        if (!burned.has('conves')) g.add(wheel);
+        for (let i = 0; i < 4; i++) {
+          const spoke = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.03, 0.03, 1.12, 6), mastMat,
+          );
+          spoke.position.copy(wheel.position);
+          spoke.rotation.z = (i / 4) * Math.PI;
+          if (!burned.has('conves')) g.add(spoke);
+        }
+        // Mastro, verga e vela enrolada; luz do alarme no topo.
+        const mast = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.09, 0.14, 6.4, 8), mastMat,
+        );
+        mast.position.set(0, deckY + 3.2, 1.6);
+        mast.castShadow = true;
+        if (!burned.has('mastro')) g.add(mast);
+        const yard = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.05, 0.05, 4.4, 7), mastMat,
+        );
+        yard.rotation.z = Math.PI / 2;
+        yard.position.set(0, deckY + 5.5, 1.6);
+        if (!burned.has('mastro')) g.add(yard);
+        const furled = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.17, 0.17, 4.1, 8), sailMat,
+        );
+        furled.rotation.z = Math.PI / 2;
+        furled.position.set(0, deckY + 5.28, 1.6);
+        furled.castShadow = true;
+        if (!burned.has('vela') && !burned.has('mastro')) g.add(furled);
+        const alarmLamp = new THREE.Mesh(
+          new THREE.SphereGeometry(0.17, 10, 8),
+          new THREE.MeshStandardMaterial({
+            color: 0x7a1f16, emissive: 0xff2a18, emissiveIntensity: 0,
+            flatShading: true, roughness: 0.5,
+          }),
+        );
+        alarmLamp.position.set(0, deckY + 6.62, 1.6);
+        g.add(alarmLamp);
+        const alarmLight = new THREE.PointLight(0xff3a24, 0, 34, 1.6);
+        alarmLight.position.copy(alarmLamp.position);
+        alarmLight.visible = false;
+        g.add(alarmLight);
+        this.shipAlarmVisuals.set(pl, { lamp: alarmLamp, light: alarmLight });
+        // Chaminé do motor, do lado oposto ao tanque.
+        const stack = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.3, 0.38, 2.5, 10), metalMat,
+        );
+        stack.position.set(-side * 1.1, deckY + 1.25, -0.6);
+        stack.castShadow = true;
+        g.add(stack);
+        const stackCap = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42, 0.42, 0.16, 10), darkMat,
+        );
+        stackCap.position.set(-side * 1.1, deckY + 2.56, -0.6);
+        g.add(stackCap);
+        // Caixas e barril na proa do convés.
+        addBox(deckMat, 1.05, 1.05, 1.05, -side * 1.2, deckY + 0.53, 4.4, 'conves');
+        addBox(mastMat, 0.8, 0.8, 0.8, -side * 1.25, deckY + 1.45, 4.35, 'conves');
+        const barrel = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42, 0.42, 0.95, 10), mastMat,
+        );
+        barrel.position.set(side * 0.4, deckY + 0.48, 5.2);
+        barrel.castShadow = true;
+        if (!burned.has('conves')) g.add(barrel);
+        // Tanque lateral apoiado no casco (não flutua ao sair):
+        // vigas e postes ligam o tanque à borda; válvula e
+        // mangueira curta presas nele, sem ligação com o píer.
+        for (const bz of [-0.72, 0.72]) {
+          addBox(mastMat, 1.9, 0.18, 0.22, side * 2.55, 0.72, bz, 'casco');
+          addBox(mastMat, 0.16, 1.15, 0.16, side * 3.42, 0.62, bz, 'casco');
+        }
+        const tankMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.88, 0.88, 1.9, 14), metalMat,
+        );
+        tankMesh.position.set(side * 2.8, deckY + 0.98, 0);
+        tankMesh.castShadow = true;
+        tankMesh.receiveShadow = true;
+        if (!burned.has('tanque')) g.add(tankMesh);
+        const tankTop = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.94, 0.94, 0.14, 14), darkMat,
+        );
+        tankTop.position.set(side * 2.8, deckY + 1.99, 0);
+        if (!burned.has('tanque')) g.add(tankTop);
+        const tankBase = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.94, 0.94, 0.14, 14), darkMat,
+        );
+        tankBase.position.set(side * 2.8, deckY + 0.02, 0);
+        if (!burned.has('tanque')) g.add(tankBase);
+        // Medidor na face externa: tubo fixo + nível que sobe.
+        const gaugeTube = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.085, 0.085, 1.5, 8),
+          new THREE.MeshStandardMaterial({
+            color: 0xcfe4ec, transparent: true, opacity: 0.45,
+            flatShading: true, roughness: 0.3,
+          }),
+        );
+        gaugeTube.position.set(side * 3.78, 2.13, 0.55);
+        if (!burned.has('tanque')) g.add(gaugeTube);
+        const gaugeFill = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.058, 0.058, 1.42, 8),
+          new THREE.MeshStandardMaterial({
+            color: 0xd88a2e, emissive: 0x6e3c08, emissiveIntensity: 0.55,
+            flatShading: true, roughness: 0.45,
+          }),
+        );
+        gaugeFill.position.set(side * 3.78, 2.13, 0.55);
+        if (!burned.has('tanque')) g.add(gaugeFill);
+        this.shipGaugeFills.set(pl, gaugeFill);
+        // Válvula com roda e mangueira curta enrolada no tanque.
+        const valve = new THREE.Mesh(
+          new THREE.TorusGeometry(0.24, 0.045, 7, 16),
+          new THREE.MeshStandardMaterial({
+            color: 0xa83a2a, flatShading: true, roughness: 0.6,
+          }),
+        );
+        valve.position.set(side * 3.74, 1.62, -0.35);
+        valve.rotation.y = Math.PI / 2;
+        if (!burned.has('tanque')) g.add(valve);
+        const hose = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.055, 0.055, 1.15, 7), darkMat,
+        );
+        hose.position.set(side * 3.62, 1.05, -0.35);
+        hose.rotation.z = side * 0.32;
+        if (!burned.has('tanque')) g.add(hose);
+        // Hélice e leme atrás, debaixo d'água.
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.06, 0.06, 1.2, 7), metalMat,
+        );
+        shaft.rotation.x = Math.PI / 2;
+        shaft.position.set(0, 0.05, -7.15);
+        g.add(shaft);
+        for (let i = 0; i < 3; i++) {
+          const blade = new THREE.Mesh(
+            new THREE.BoxGeometry(0.14, 0.95, 0.05), metalMat,
+          );
+          blade.position.set(0, 0.05, -7.72);
+          blade.rotation.z = (i / 3) * Math.PI * 2;
+          blade.rotation.y = 0.5;
+          g.add(blade);
+        }
+        addBox(mastMat, 0.12, 1.0, 0.7, 0, 0.05, -7.95, 'casco');
       } else if (pl.kind === 'prensa_papel') {
         // Prensa de papel: pés, duas pranchas, pedra de peso e o
         // estado visível — fibra macerada, pasta molhada ou folha.
@@ -14766,6 +15362,7 @@ export class ResourceSystem {
       this.placedBillboards.set(pl, sprite);
       this.placedGroup.add(sprite.mesh);
     }
+    this.refreshShipVisuals();
     // Construção nova/movida entra na grade dos bichos já,
     // sem janela para atravessar (Camada 6 · v2).
     this.wildlife.refreshEnvironment();
@@ -16245,12 +16842,28 @@ export class ResourceSystem {
         if (pl.kind !== 'lampiao' && !isBoat
           && !(pl.kind === 'prensa_papel' && !pl.collapsed)
           && !(pl.kind === 'destilador' && !pl.collapsed)) continue;
-        tmpVec.set(pl.x, pl.y + (isBoat ? 0.5 : 0.55), pl.z)
-          .sub(playerPos);
+        if (pl.kind === 'navio') {
+          // Mira no ponto mais perto do convés: o centro do
+          // casco comprido fica longe demais do píer.
+          const local = boatWorldToLocal(pl, playerPos.x, playerPos.z);
+          const spec = BOAT_DECK_SPECS.navio;
+          const near = boatLocalPointToWorld(
+            pl,
+            Math.max(-spec.halfWidth, Math.min(spec.halfWidth, local.x)),
+            spec.deckY,
+            Math.max(-spec.halfLength, Math.min(spec.halfLength, local.z)),
+          );
+          tmpVec.set(near.x, near.y, near.z).sub(playerPos);
+        } else {
+          tmpVec.set(pl.x, pl.y + (isBoat ? 0.5 : 0.55), pl.z)
+            .sub(playerPos);
+        }
         const dist = tmpVec.length();
-        const maxDist = isBoat ? reach + 1.6 : reach + 0.3;
+        const maxDist = pl.kind === 'navio' ? reach + 2.8
+          : isBoat ? reach + 1.6 : reach + 0.3;
         if (dist > maxDist) continue;
-        if (tmpVec.normalize().dot(tmpDir) > 0.8 || dist < 1.4) {
+        if (tmpVec.normalize().dot(tmpDir) > (pl.kind === 'navio' ? 0.5 : 0.8)
+          || dist < (pl.kind === 'navio' ? 2.4 : 1.4)) {
           if (pl.kind === 'lampiao') this.aimedLamp = pl;
           else if (pl.kind === 'prensa_papel') this.aimedPress = pl;
           else if (pl.kind === 'destilador') this.aimedDistiller = pl;
@@ -16308,17 +16921,18 @@ export class ResourceSystem {
     } else {
       this.aimedWell = false;
     }
-    // Tanque dos navios do porto (Camada 7): válvula/mangueira
-    // alcançável do píer, mirado ou bem perto — como o poço.
+    // Tanque do navio (Camada 7): válvula acompanha o casco —
+    // alcançável do píer atracado ou do convés com ele fora.
+    // No leme não rouba pilotando.
     this.aimedShip = null;
-    if (this.islandId === 'vila' && !this.boatAboard && !this.deckBoat) {
-      for (const [i, ship] of VILLAGE_SHIPS.entries()) {
-        if (this.savedFire[`vila:navio:${i}`]?.consumed
-          || this.fireNodes.get(`vila:navio:${i}`)?.consumed) continue;
-        tmpVec.set(ship.tankX, 1.7, ship.tankZ).sub(playerPos);
+    if (!this.boatAboard) {
+      for (let i = 0; i < VILLAGE_SHIPS.length; i++) {
+        const pos = this.shipTankWorld(i);
+        if (!pos) continue;
+        tmpVec.set(pos.x, pos.y, pos.z).sub(playerPos);
         const shipDist = tmpVec.length();
-        if (shipDist <= 4.6
-          && (shipDist < 2.6 || tmpVec.normalize().dot(tmpDir) > 0.5)) {
+        if (shipDist <= 5.0
+          && (shipDist < 2.8 || tmpVec.normalize().dot(tmpDir) > 0.45)) {
           this.aimedShip = i;
           break;
         }

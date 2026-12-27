@@ -2053,3 +2053,61 @@ trocar de espaço). Lógica pura em `src/ui-flow.ts`, com
 testes de tecla do criativo, bloqueio de tecla com modal e
 prompt touch. Inconclusivo até o olho do Thiago no aparelho:
 sensação do fluxo e leitura do HUD em jogo normal.
+
+## Camada 7 · v3 — navios da vila pilotáveis
+
+Pedido do Thiago (2026-12-27): subir nos navios da vila e
+pilotar eles. Os dois navios do porto deixaram de ser
+geometria estática da vila e viraram embarcações de verdade
+(`PlacedKind 'navio'`, identidade `shipIndex` 0/1): casco
+grande com convés andável (topo a ~1,19 m; do píer é um
+degrau), cabine atrás, timão à frente dela enxergando a proa,
+mastro com vela enrolada, chaminé, caixas/barril e tanque
+lateral apoiado no casco, com medidor, válvula e mangueira
+curta presos nele — tudo acompanha o casco na onda, no rumo
+e no fogo. Sobe-se andando do píer para o convés (adota o
+convés e o passo vira madeira) ou mirando o navio com E, que
+leva ao leme. No leme valem os mesmos controles de tela do
+barco a motor — alavanca de aceleração que fica no nível e
+acelera sozinho, FREIO de segurar e timão arrastável — com
+peso de navio: acelera, freia e vira bem mais devagar que o
+barco a motor (máxima declarada 7,5 m/s, ré 1,8 m/s). O motor
+bebe do tanque do próprio navio, o mesmo que dá para roubar
+com recipiente: na máxima um tanque cheio (60) dura ~8 min,
+na lenta ~20 min (escolhas declaradas, sem validação dele);
+acabou, o navio segue só na inércia e a reposição lenta
+continua. Desembarcar com E larga o leme e mantém o jogador
+sobre o convés andando livre, com força e direção do casco
+preservadas; E longe do tanque volta ao leme, sair pela borda
+cai na água. Roubar combustível continua possível do píer
+com o navio atracado e do convés com ele fora: mirando/perto
+do tanque, E enche o recipiente (sino, luzes piscando no
+topo do mastro, tanque baixando e reposição pausada no
+alarme, como na v1). Colisão de casco grande com círculos
+intermediários (sem vão lateral): píer sólido sem prender na
+vaga ao sair de ré, outro navio, barcos/jangadas, jogador
+nadando e bichos não atravessam; encalhe pelo calado maior.
+Ondas com resposta e massa de navio, folga garantida para a
+água não atravessar o convés e jogador carregado no leme e
+no convés. Identidade sem duplicar nem perder: save antigo
+nasce com os dois navios nas vagas e o tanque vindo do
+`layer7`; navio pilotado para a outra ilha marca a vaga como
+vazia (`away`) e o tanque viaja com o casco, voltar com ele
+não duplica e voltar sem ele não renasce outro; navio
+queimado no save antigo, desmontado do naufrágio ou consumido
+fora d'água não renasce (`destroyed`). Fogo por parte
+(casco, convés, cabine, mastro, vela, tanque): casco
+consumido na água abre vazamento, alaga, inclina, afunda e
+pousa naufragado desmontável com rendimento de navio;
+tanque queimado zera o combustível e não dá mais para roubar
+nem pilotar com motor. Criativo não consome e nasce com o
+tanque cheio. Sons novos amarrados ao evento real
+(`navio-leme` ao assumir/largar o leme, mexer na alavanca,
+timão e freio; `navio-motor` ligando/andando conforme
+alavanca e velocidade), reaproveitando casco/onda/colisão/
+encalhe/roubo/alarme existentes. Selo Camada 7 · v3. 230
+verificações, build limpo. Inconclusivo até o olho do Thiago
+no aparelho: leitura do convés/timão, sensação de pilotar o
+casco grande, sair da vaga sem prender, colisões e sons —
+closes não saíram porque o Chrome headless da VM recusou
+subir (política de WebGL do ambiente).
