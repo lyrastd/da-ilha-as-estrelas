@@ -218,6 +218,28 @@ export function boatDeckHeightAt(
   return top <= feetY + 0.68 ? top : null;
 }
 
+/**
+ * Pousando/andando sobre o convés (Camada 7 · v4): dentro da
+ * pegada do convés e com os pés na altura dele (ou um pouco
+ * abaixo, penetrando no quadro do pouso, ou logo acima, ainda
+ * descendo). Quem está assim NÃO é empurrado para fora pelo
+ * casco — antes, voando no criativo e descendo para o navio,
+ * a colisão casco×jogador expulsava para o lado antes de o
+ * convés ser adotado, e só saltando dava para subir. Nadando
+ * ao lado fica fora da pegada ou bem abaixo do convés e o
+ * casco continua barrando.
+ */
+export function isLandingOnBoatDeck(
+  kind: BoatKind,
+  pose: BoatPose,
+  x: number,
+  z: number,
+  feetY: number,
+): boolean {
+  const deck = boatDeckHeightAt(kind, pose, x, z, feetY);
+  return deck !== null && feetY >= deck - 0.35;
+}
+
 /** Posição do olho no leme, no mundo (com o balanço da onda). */
 export function boatHelmEye(
   kind: BoatKind, pose: BoatPose,

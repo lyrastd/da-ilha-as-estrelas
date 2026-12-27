@@ -2111,3 +2111,32 @@ no aparelho: leitura do convés/timão, sensação de pilotar o
 casco grande, sair da vaga sem prender, colisões e sons —
 closes não saíram porque o Chrome headless da VM recusou
 subir (política de WebGL do ambiente).
+
+## Camada 7 · v4 — pouso voando no navio e extrair sem conflito
+
+Correções do Thiago (2026-12-27). Pousar voando no criativo
+sobre o navio expulsava o jogador para o lado, só saltando
+subia: a colisão casco×jogador empurrava quem descia para o
+convés antes de o convés ser adotado, e o voo descia num
+quadro só penetrando o convés. Agora quem está dentro da
+pegada do convés na altura dele (logo acima descendo, nele
+ou penetrando um pouco no quadro do pouso) não é expulso —
+`isLandingOnBoatDeck` em `src/boats.ts`, valendo para
+qualquer embarcação —, o topo do apoio não empurra no
+quadro do pouso no jogador, o voo é fatiado em passos
+curtos como o passo em terra e a adoção do convés tolera a
+penetração do pouso. Nadando ao lado o casco continua
+barrando, saltar continua igual e obstáculo sobre o convés
+(cabine/mastro/tanque) continua sólido. Extrair combustível
+saiu do E: no convés perto do tanque o E roubava em vez de
+voltar ao leme. Agora extrair é outro botão — **F** no
+desktop junto ao tanque, botão **ENCHER** no celular — e o
+**E** é só assumir/largar o leme, do píer, do convés e
+perto do tanque, com prompt nomeando os dois gestos
+("F enche o recipiente…; E volta ao leme") e botão grande
+LEME/EMBARCAR no celular. Longe do tanque, F continua
+abrindo o painel da fogueira. Sons existentes nos eventos
+reais (roubo/alarme ao extrair, leme ao assumir, desembarcar
+ao pousar no convés). Selo Camada 7 · v4. 232 verificações,
+build limpo. Inconclusivo até o olho do Thiago no aparelho:
+pouso voando no convés e leitura dos gestos F/E.

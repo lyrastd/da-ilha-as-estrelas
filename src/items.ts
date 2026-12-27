@@ -2452,7 +2452,7 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   },
   recipiente: {
     title: 'Recipiente de combustível',
-    body: 'Dois metais de corpo e tampa com uma corda de alça fazem o recipiente: vazio ele é reutilizável, cheio ele despeja inteiro no tanque do barco a motor — pela mochila, embarcado no leme, como a lenha da caldeira. Encher é no destilador, com resina da própria ilha. Ou nos navios atracados no porto da vila: o tanque deles está cheio de combustível pronto, e encher de lá é rápido — mas o sino do porto toca, as luzes do navio acendem e o tanque esvaziado demora a repor. Quem mora lá vai perceber a falta. A escolha do caminho é sua.',
+    body: 'Dois metais de corpo e tampa com uma corda de alça fazem o recipiente: vazio ele é reutilizável, cheio ele despeja inteiro no tanque do barco a motor — pela mochila, embarcado no leme, como a lenha da caldeira. Encher é no destilador, com resina da própria ilha. Ou nos navios atracados no porto da vila: o tanque deles está cheio de combustível pronto, e encher de lá é rápido, com F junto ao tanque (o E é do leme) — mas o sino do porto toca, as luzes do navio acendem e o tanque esvaziado demora a repor. Quem mora lá vai perceber a falta. A escolha do caminho é sua.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',

@@ -453,6 +453,12 @@ export class Player {
     const all = this.dynamicColliders
       ? [...near, ...this.dynamicColliders()]
       : near;
+    // Apoio sob os pés (preguiçoso: só calcula se algum colisor
+    // for empurrar): pousando sobre convés/mesa/pedra, o topo
+    // do próprio apoio não expulsa para o lado no quadro em
+    // que os pés penetram um pouco antes do pouso assentar —
+    // voando no criativo para o navio era expulso assim (v4).
+    let supportCache: number | null | undefined;
     for (const c of all) {
       if (c.animalOnly) continue;
       // Parede com topo (casco/mesa/pedra): em cima da plataforma
@@ -473,6 +479,19 @@ export class Player {
       const minDist = radius + PLAYER_RADIUS;
       const distSq = dx * dx + dz * dz;
       if (distSq >= minDist * minDist) continue;
+      if (c.topY !== undefined && feetY >= c.topY - 0.35) {
+        if (supportCache === undefined) {
+          supportCache = this.platformHeightAt?.(
+            this.position.x, this.position.z, feetY,
+          ) ?? null;
+        }
+        // O apoio é o topo deste colisor: é pouso, não parede.
+        // Obstáculo sobre o convés (cabine/mastro) tem topo bem
+        // acima do apoio e continua empurrando.
+        if (supportCache !== null && supportCache >= c.topY - 0.05) {
+          continue;
+        }
+      }
       const dist = Math.sqrt(distSq);
       if (dist < 1e-6) {
         this.position.x = c.x + minDist;
@@ -580,8 +599,14 @@ export class Player {
    * qualquer velocidade e qualquer taxa de quadros.
    */
   update(dt: number): void {
-    const maxStepDt = 0.14 / CONFIG.player.runSpeed;
-    if (!this.boatMode && !this.flying && dt > maxStepDt) {
+    // Voando também fatia (v4): descer a 8–16 m/s num quadro
+    // só penetrava o convés do navio além da janela de pouso
+    // e o casco expulsava para o lado; passo de ~0,14 m na
+    // velocidade máxima do voo (turbo 22 m/s) pousa limpo.
+    const maxStepDt = this.flying
+      ? 0.14 / 22
+      : 0.14 / CONFIG.player.runSpeed;
+    if (!this.boatMode && dt > maxStepDt) {
       const steps = Math.ceil(dt / maxStepDt);
       const subDt = dt / steps;
       for (let i = 0; i < steps; i++) this.updateStep(subDt);

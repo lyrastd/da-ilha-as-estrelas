@@ -6,6 +6,15 @@
  * tecla que não existe na tela.
  */
 
+/**
+ * Tecla de extrair combustível do tanque do navio (desktop,
+ * Camada 7 · v4): outro botão, porque o E é assumir o leme —
+ * no convés perto do tanque, E roubava em vez de pilotar.
+ * No celular o mesmo gesto é o botão ENCHER (useBtn), com o
+ * botão grande continuando LEME/EMBARCAR.
+ */
+export const SHIP_FUEL_KEY = 'KeyF';
+
 /** Tecla do painel de clima/hora/turno do criativo (desktop). */
 export const CREATIVE_WORLD_KEY = 'KeyV';
 
@@ -47,6 +56,8 @@ export function touchPromptLabel(label: string): string {
       : 'Sobre o convés — ande livre; LEME volta ao leme, pule ou saia pela borda';
   }
   return label
+    .replace(/F enche o recipiente/g, 'ENCHER enche o recipiente')
+    .replace(/; E volta ao leme/g, '; LEME volta ao leme')
     .replace(/\(F — [^)]*\)/g, '(botão FOGUEIRA)')
     .replace(/\(M\)/g, '(mochila)')
     .replace(/Clique\/E/g, 'USAR/COLETAR')

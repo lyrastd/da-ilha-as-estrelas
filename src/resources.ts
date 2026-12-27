@@ -10,7 +10,9 @@ import {
 } from './density';
 import { iconSvg } from './icons';
 import { ArmView } from './armview';
-import { modalBlocksGameKey, touchPromptLabel } from './ui-flow';
+import {
+  SHIP_FUEL_KEY, modalBlocksGameKey, touchPromptLabel,
+} from './ui-flow';
 import {
   buildHandViewModelsSteps, buildToolModelsSteps,
 } from './handview';
@@ -127,7 +129,7 @@ import {
 import {
   BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
-  boatDeckContains, boatDeckHeightAt, boatHelmEye,
+  boatDeckContains, boatDeckHeightAt, boatHelmEye, isLandingOnBoatDeck,
   boatCollisionCircles, boatLocalPointToWorld, boatLocalToWorld, boatOverlapDepth,
   boatWavePose, type BoatWaveState,
   boatWorldToLocal, motorFuelRate, motorTargetSpeed, motorTurnRate,
@@ -6357,7 +6359,7 @@ export class ResourceSystem {
     } else if (this.survival.hunger < 35) {
       text = 'A fome apertou: colha fruta, pesque ou cace e asse';
     } else if (this.islandId === 'vila') {
-      text = 'Vila: casas, praça e porto — suba no convés dos navios, pilote pelo leme ou encha o recipiente no tanque deles';
+      text = 'Vila: casas, praça e porto — suba no convés dos navios, E assume o leme e F enche o recipiente no tanque deles';
     } else if (this.discoveries.size === 0) {
       text = total >= 3
         ? 'Experimente construir com os itens na mochila (M)'
@@ -6460,7 +6462,14 @@ export class ResourceSystem {
         else if (this.canRoastHold()) this.startRoastHold();
         else this.interact();
       }
-      if (e.code === 'KeyF' && this.aimedCampfire && !this.placement) {
+      // Extrair combustível é outro botão (v4): F junto ao
+      // tanque do navio enche o recipiente; o E fica só para
+      // assumir/largar o leme, sem conflito no convés. Longe
+      // do tanque, F continua abrindo o painel da fogueira.
+      if (e.code === SHIP_FUEL_KEY && this.aimedShip !== null
+        && !this.boatAboard) {
+        this.interactShip(this.aimedShip);
+      } else if (e.code === 'KeyF' && this.aimedCampfire && !this.placement) {
         this.openCampfirePanel(this.aimedCampfire);
       }
       if (e.code === 'KeyM' || e.code === 'Tab') {
@@ -6577,6 +6586,13 @@ export class ResourceSystem {
         const nowMs = performance.now();
         if (nowMs - lastUseAt < 350) return;
         lastUseAt = nowMs;
+        // Junto ao tanque do navio, o botão secundário é
+        // ENCHER (v4, o F do desktop): extrair sem roubar o
+        // botão grande, que continua LEME/EMBARCAR.
+        if (this.aimedShip !== null && !this.boatAboard) {
+          this.interactShip(this.aimedShip);
+          return;
+        }
         // Mesmo clique do desktop, conforme o que está na mão:
         // comer do espeto, beber da concha, assar segurando ou
         // golpear com a ferramenta.
@@ -7403,13 +7419,18 @@ export class ResourceSystem {
             : 'Remando — W rema, A/D vira, S freia, E larga o leme';
     }
     else if (this.deckBoat) {
-      label = this.aimedShip !== null
+      if (this.aimedShip !== null
         && this.deckBoat.kind === 'navio'
-        && this.deckBoat.shipIndex === this.aimedShip
-        ? `${this.shipPrompt(this.aimedShip).label}; longe do tanque, E volta ao leme`
-        : Math.abs(this.deckBoat.boat?.speed ?? 0) > 0.35
-        ? 'Sobre o convés — a embarcação segue andando; E volta ao leme, pule ou saia pela borda'
-        : 'Sobre o convés — ande livre; E volta ao leme, pule ou saia pela borda';
+        && this.deckBoat.shipIndex === this.aimedShip) {
+        // Perto do tanque os dois gestos aparecem nomeados:
+        // F/ENCHER extrai, E assume o leme (v4).
+        action = 'nenhum';
+        label = `${this.shipPrompt(this.aimedShip).label}; E volta ao leme`;
+      } else {
+        label = Math.abs(this.deckBoat.boat?.speed ?? 0) > 0.35
+          ? 'Sobre o convés — a embarcação segue andando; E volta ao leme, pule ou saia pela borda'
+          : 'Sobre o convés — ande livre; E volta ao leme, pule ou saia pela borda';
+      }
     }
     else if (this.fishing?.state === 'beliscando') {
       action = 'nenhum';
@@ -7427,7 +7448,7 @@ export class ResourceSystem {
             (this.aimedBoat.boat!.sinking!.flood) * 100,
           )}%)`
           : this.aimedBoat.kind === 'navio'
-        ? `Subir no navio e ir ao leme (${this.shipTankLabel(this.aimedBoat)}) — ou ande do píer para o convés`
+        ? `Subir no navio e ir ao leme (${this.shipTankLabel(this.aimedBoat)}) — ou ande do píer para o convés${this.aimedShip !== null ? '; F enche o recipiente no tanque' : ''}`
           : this.aimedBoat.kind === 'barco_motor'
         ? `Embarcar no barco a motor (${this.motorTankLabel(this.aimedBoat)})`
         : this.aimedBoat.kind === 'jangada'
@@ -7435,7 +7456,9 @@ export class ResourceSystem {
     }
     else if (this.aimedPress) label = this.pressPrompt(this.aimedPress).label;
     else if (this.aimedDistiller) label = this.distillerPrompt(this.aimedDistiller).label;
-    else if (this.aimedShip !== null) label = this.shipPrompt(this.aimedShip).label;
+    else if (this.aimedShip !== null) {
+      label = `Subir no navio e ir ao leme; ${this.shipPrompt(this.aimedShip).label}`;
+    }
     else if (this.aimedLamp) {
       label = this.aimedLamp.lamp?.hung
         ? 'Recolher o lampião pendurado' : 'Recolher o lampião';
@@ -7571,10 +7594,6 @@ export class ResourceSystem {
         : null;
       const btnText = this.boatAboard
         ? 'CONVÉS'
-        : this.deckBoat && this.aimedShip !== null
-          && this.deckBoat.kind === 'navio'
-          && this.deckBoat.shipIndex === this.aimedShip
-          ? this.shipPrompt(this.aimedShip).button
         : this.deckBoat
           ? 'LEME'
         : this.fishing?.state === 'beliscando'
@@ -7589,7 +7608,7 @@ export class ResourceSystem {
               : this.aimedDistiller
                 ? this.distillerPrompt(this.aimedDistiller).button
               : this.aimedShip !== null
-                ? this.shipPrompt(this.aimedShip).button
+                ? 'EMBARCAR'
               : this.yardPlacementMode
         ? 'COLOCAR'
         : this.heldLog()
@@ -7628,11 +7647,14 @@ export class ResourceSystem {
     this.useBtn?.classList.toggle(
       'visible',
       this.equipped() !== null || this.shellEquipped
-        || this.heldItemId !== null,
+        || this.heldItemId !== null
+        || (this.aimedShip !== null && !this.boatAboard),
     );
     if (this.useBtn) {
       const handAction = this.currentHandUse();
-      const useText = this.roastHold || handAction === 'assar-espeto'
+      const useText = this.aimedShip !== null && !this.boatAboard
+        ? this.shipPrompt(this.aimedShip).button
+        : this.roastHold || handAction === 'assar-espeto'
         ? 'ASSAR'
         : handAction === 'comer-espeto' || handAction === 'comer-item'
           ? 'COMER'
@@ -7795,13 +7817,9 @@ export class ResourceSystem {
   /** E / botão COLETAR: recurso, exploração, pedra, árvore ou água. */
   private interact(): void {
     if (this.boatAboard) this.disembarkBoat(this.currentPlayerPos ?? this.lastPlayerPos);
-    else if (this.deckBoat && this.aimedShip !== null
-      && this.deckBoat.kind === 'navio'
-      && this.deckBoat.shipIndex === this.aimedShip) {
-      // Sobre o convés, mirando/perto do tanque: E enche o
-      // recipiente; longe dele, E volta ao leme (abaixo).
-      this.interactShip(this.aimedShip);
-    }
+    // E é assumir o controle (v4): sobre o convés volta ao
+    // leme mesmo perto do tanque — extrair combustível é F
+    // no desktop e o botão ENCHER no celular.
     else if (this.deckBoat) this.boardBoat(this.deckBoat);
     else if (this.fishing?.state === 'beliscando'
       && this.equipped()?.kind === 'vara_pesca') {
@@ -7819,7 +7837,12 @@ export class ResourceSystem {
     else if (this.aimedLamp) this.pickUpLamp(this.aimedLamp);
     else if (this.aimedPress) this.interactPress(this.aimedPress);
     else if (this.aimedDistiller) this.interactDistiller(this.aimedDistiller);
-    else if (this.aimedShip !== null) this.interactShip(this.aimedShip);
+    else if (this.aimedShip !== null) {
+      // Perto do tanque sem mirar o casco: E ainda assume o
+      // leme do navio; encher o recipiente é F/ENCHER (v4).
+      const ship = this.shipPlaced(this.aimedShip);
+      if (ship) this.boardBoat(ship);
+    }
     else if (this.yardPlacementMode) this.confirmYardPlacement();
     else if (this.heldLog()) this.dropHeldLog();
     else if (this.aimedLog) this.pickUpLog(this.aimedLog);
@@ -12432,7 +12455,7 @@ export class ResourceSystem {
       };
     }
     return {
-      label: `Encher o recipiente no tanque do navio (${level}/${SHIP_TANK_CAPACITY}) — o sino do porto vai tocar`,
+      label: `Tanque do navio (${level}/${SHIP_TANK_CAPACITY}) — F enche o recipiente, o sino do porto vai tocar`,
       button: 'ENCHER',
     };
   }
@@ -13027,6 +13050,14 @@ export class ResourceSystem {
       for (const pl of boats) {
         const deckTop = pl.y + BOAT_DECK_SPECS[pl.kind].deckY;
         if (feetY > deckTop + 0.28) continue;
+        // Pousando sobre o convés (v4, inclusive voando no
+        // criativo): dentro da pegada e na altura do convés,
+        // o casco não expulsa para o lado — a adoção do
+        // convés vem logo abaixo, no mesmo quadro. Nadando
+        // ao lado continua barrado pela borda.
+        if (isLandingOnBoatDeck(
+          pl.kind, pl, playerPos.x, playerPos.z, feetY,
+        )) continue;
         const body = bodies.get(pl)!;
         const hit = resolveBoatPlayerCollision(body, playerPos);
         if (hit > impact) {
@@ -13728,7 +13759,8 @@ export class ResourceSystem {
         const deck = boatDeckHeightAt(
           pl.kind, pl, playerPos.x, playerPos.z, feetY,
         );
-        if (deck !== null && Math.abs(feetY - deck) < 0.22) {
+        if (deck !== null && feetY - deck < 0.22
+          && feetY >= deck - 0.35) {
           this.deckBoat = pl;
           sounds.boat('desembarcar', pl, 0.55);
           this.refreshPrompt();
