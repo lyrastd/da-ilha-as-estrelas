@@ -151,9 +151,9 @@ const MODELS: Record<string, ModelDef> = {
   onca: {
     url: oncaUrl, height: 0.6553, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
-    // v22: sem clipe de correr, o Caminhar acelera de verdade
-    // na fuga (antes rate ~1 a 7,4 m/s: deslizava).
-    walkClipSpeed: 1.5, runClipSpeed: 2.6,
+    // v22/v23: sem clipe de correr, o Caminhar acompanha sem
+    // vibrar; o galope legível é o procedural da coluna/pernas.
+    walkClipSpeed: 1.5, runClipSpeed: 4.2,
   },
   javali: {
     url: javaliUrl, height: 0.6535, yaw: FAUNA,
@@ -172,8 +172,9 @@ const MODELS: Record<string, ModelDef> = {
   gato: {
     url: gatoUrl, height: 0.2931, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
-    // v22: idem onça — Caminhar acelerado + galope por código.
-    walkClipSpeed: 1.05, runClipSpeed: 2.2,
+    // v22/v23: idem onça — Caminhar sem vibrar + galope por
+    // código com coluna alongando/encolhendo (v23).
+    walkClipSpeed: 1.05, runClipSpeed: 3.4,
   },
   papagaio: {
     url: papagaioUrl, height: 0.3116, yaw: FAUNA,
@@ -349,6 +350,9 @@ export const COLLAR_ADJUST_APPLIED: Record<string, AnimalCollarAdjust> = {
  */
 const DEFORM_SPECIES = new Set([
   'garca', 'papagaio', 'macaco', 'cobra', 'caranguejo',
+  // v23: gato/onça deformam só o rig_corpo (coluna flexível
+  // do galope); as pernas continuam nós rígidos animados.
+  'gato', 'onca',
 ]);
 
 interface DeformPart {
@@ -365,6 +369,8 @@ interface DeformCtx {
   move: number;
   /** 0 no chão … 1 voando. */
   fly: number;
+  /** 0 andando … 1 galope cheio (gato/onça, v23). */
+  run: number;
 }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
@@ -416,6 +422,53 @@ function deformVertex(
 ): void {
   const { phase, move, fly } = ctx;
   const ground = move * (1 - fly);
+  if (species === 'gato' || species === 'onca') {
+    // Galope felino (v23, defeito do Thiago: gato correndo
+    // continuava igual ao andar): como o Gallop do cachorro,
+    // mas com a coluna trabalhando — estica e afina na pose
+    // estendida (frente para a frente, trás para trás) e
+    // encolhe arqueando o dorso na pose recolhida (pernas
+    // sob o corpo). Sem isso o tronco rígido lia deslizando,
+    // por mais que as pernas girassem.
+    const run = ctx.run * move;
+    if (run <= 0) return;
+    const cat = species === 'gato';
+    const centerZ = cat ? -0.16 : -0.02;
+    const halfLen = cat ? 0.34 : 0.32;
+    const spineY = cat ? 0.21 : 0.32;
+    const heightLocal = cat ? 0.325 : 0.426;
+    const extension = Math.sin(phase); // +1 estendido, −1 recolhido
+    const gathered = Math.max(0, -extension) ** 1.15;
+    const stretched = Math.max(0, extension);
+    const along = (p[2] - centerZ) / halfLen;
+    const bell = Math.max(0, 1 - along * along);
+    const topW = smooth(0.3, 0.78, p[1] / heightLocal);
+    // Alongamento da coluna em torno do centro do tronco.
+    p[2] = centerZ + (p[2] - centerZ)
+      * (1 + (cat ? 0.2 : 0.15) * run * extension);
+    // Estendido afina; recolhido engrossa de leve (volume).
+    p[0] *= 1 - 0.07 * run * extension + 0.035 * run * gathered;
+    p[1] = spineY + (p[1] - spineY)
+      * (1 - 0.06 * run * extension + 0.05 * run * gathered);
+    // Dorso arqueia no recolhido e achata/mergulha no estendido,
+    // com inclinação do tronco acompanhando a passada.
+    p[1] += ((cat ? 0.06 : 0.055) * gathered
+      - 0.014 * stretched) * bell * topW * run;
+    p[1] += Math.sin(phase + 0.55) * 0.05 * (p[2] - centerZ)
+      * topW * run;
+    if (cat) {
+      // Cabeça e cauda moram na mesma malha do corpo.
+      if (p[2] < -0.34) {
+        p[1] += Math.sin(phase + 0.8) * 0.018 * run;
+      }
+      if (p[2] > 0.1) {
+        const tailW = smooth(0.1, 0.48, p[2]);
+        p[0] += Math.sin(phase - 0.9) * 0.028 * tailW * run;
+        p[1] += Math.sin(phase - 0.4) * 0.02 * tailW * run;
+      }
+    }
+    return;
+  }
   if (species === 'garca') {
     // Asa (lateral do tronco): abre e bate no voo, recolhe no chão.
     if (mat !== 'verde_oliva' && Math.abs(p[0]) > 0.055
@@ -641,7 +694,8 @@ export function createImportedAnimal(
       return c;
     });
     mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
-    if (deform) {
+    if (deform && (!['gato', 'onca'].includes(species)
+      || obj.parent?.name === 'rig_corpo')) {
       // Geometria própria por indivíduo (o clone compartilha a
       // do modelo) e material de cada vértice, para a máscara
       // da animação procedural (v21).
@@ -690,24 +744,34 @@ export function createImportedAnimal(
   // deslizando. Correndo, a passada diagonal vira galope:
   // par da frente junto, par de trás junto, em oposição.
   const rigLegs: Array<{
-    node: THREE.Object3D; baseY: number; diag: number; front: boolean;
+    node: THREE.Object3D; baseY: number; baseZ: number;
+    diag: number; front: boolean; side: number;
   }> = [];
   let rigBody: THREE.Object3D | null = null;
   let rigTail: THREE.Object3D | null = null;
   let rigHead: THREE.Object3D | null = null;
+  let rigHeadBase: THREE.Vector3 | null = null;
+  let rigTailBase: THREE.Vector3 | null = null;
   if (species === 'gato' || species === 'onca') {
     inner.traverse((obj) => {
       if (obj.name === 'rig_corpo') rigBody = obj;
-      if (obj.name === 'rig_cauda') rigTail = obj;
-      if (obj.name === 'rig_cabeca') rigHead = obj;
+      if (obj.name === 'rig_cauda') {
+        rigTail = obj;
+        rigTailBase = obj.position.clone();
+      }
+      if (obj.name === 'rig_cabeca') {
+        rigHead = obj;
+        rigHeadBase = obj.position.clone();
+      }
       const diag = obj.name === 'rig_frente1' || obj.name === 'rig_tras-1'
         ? 0
         : obj.name === 'rig_frente-1' || obj.name === 'rig_tras1'
           ? Math.PI : null;
       if (diag !== null) {
         rigLegs.push({
-          node: obj, baseY: obj.position.y, diag,
-          front: obj.name.startsWith('rig_frente'),
+          node: obj, baseY: obj.position.y, baseZ: obj.position.z,
+          diag, front: obj.name.startsWith('rig_frente'),
+          side: obj.name.endsWith('-1') ? -1 : 1,
         });
       }
     });
@@ -761,7 +825,9 @@ export function createImportedAnimal(
     tagPos: collarBase.plaquinha.position.clone(),
   } : null;
 
+  let collarAdjustCurrent: AnimalCollarAdjust = { ...DEFAULT_COLLAR_ADJUST };
   const applyCollarAdjust = (adjust: AnimalCollarAdjust): void => {
+    collarAdjustCurrent = { ...adjust };
     if (!collarBase || !collarHome) return;
     const h = def.height ?? 0.6;
     collarBase.aro.position.set(
@@ -868,10 +934,17 @@ export function createImportedAnimal(
       const ease = Math.min(1, dt * 4.5);
       moveBlend += ((moving || state.flying || state.swimming ? 1 : 0)
         - moveBlend) * ease;
+      // Felino entra no galope cedo e fecha antes da fuga
+      // máxima (v23): esperar a velocidade de fuga fazia o
+      // gato "correndo" continuar quase andando.
+      const feline = species === 'gato' || species === 'onca';
+      const runStart = state.walkSpeed * (feline ? 1.25 : 1.55);
+      const runFull = feline
+        ? state.walkSpeed * 3.2 : state.fleeSpeed;
       const runTarget = moving && !state.flying && !state.swimming
         ? Math.max(0, Math.min(1,
-          (state.speed - state.walkSpeed * 1.55)
-          / Math.max(0.5, state.fleeSpeed - state.walkSpeed * 1.55)))
+          (state.speed - runStart)
+          / Math.max(0.5, runFull - runStart)))
         : 0;
       runBlend += (runTarget - runBlend) * Math.min(1, dt * 5);
       flyBlend += ((state.flying ? 1 : 0) - flyBlend) * ease;
@@ -882,41 +955,77 @@ export function createImportedAnimal(
             elapsed: state.elapsed,
             move: moveBlend,
             fly: flyBlend,
+            run: runBlend,
           });
           deformDirty = moveBlend > 0.002 || flyBlend > 0.002;
         }
       }
       if (rigLegs.length > 0 && moveBlend > 0.002) {
-        // Andando: passada diagonal. Correndo (v22): galope —
-        // frente junto, trás junto, amplitude e elevação
-        // maiores, corpo arqueando com a suspensão.
-        const amplitude = 0.58 + runBlend * 0.42;
+        // Andando: passada diagonal. Correndo (v22/v23):
+        // galope como o do cachorro — frente junto, trás
+        // junto (com um fio de defasagem entre lados), mas
+        // felino: amplitude maior, ombro/quadril viajando
+        // com a coluna que estica/encolhe e pata subindo
+        // mais na suspensão.
+        const cat = species === 'gato';
+        const extension = Math.sin(state.phase);
+        const amplitude = 0.58 + runBlend * (cat ? 0.7 : 0.6);
         for (const leg of rigLegs) {
-          const gallopOffset = leg.front ? 0 : Math.PI;
+          const gallopOffset = leg.front
+            ? leg.side * 0.16 : Math.PI - leg.side * 0.16;
           const offset = leg.diag
             + (gallopOffset - leg.diag) * runBlend;
           const swing = Math.sin(state.phase + offset) * amplitude;
           leg.node.rotation.x = leg.node.rotation.x * (1 - moveBlend)
             + swing * moveBlend;
           const lift = Math.max(0, Math.cos(state.phase + offset))
-            * (0.035 + runBlend * 0.055);
+            * (0.035 + runBlend * 0.075);
           leg.node.position.y = leg.node.position.y * (1 - moveBlend)
             + (leg.baseY + lift) * moveBlend;
+          const travel = (leg.front ? -1 : 1)
+            * (cat ? 0.038 : 0.05) * runBlend * extension;
+          leg.node.position.z = leg.node.position.z * (1 - moveBlend)
+            + (leg.baseZ + travel) * moveBlend;
         }
         if (rigBody) {
-          rigBody.position.y = (Math.sin(state.phase * 2) * 0.01
-            + Math.abs(Math.sin(state.phase)) * 0.03 * runBlend)
+          // O arco de verdade é a deformação da coluna; aqui
+          // só um fio de inclinação para não descolar do resto.
+          rigBody.position.y = Math.sin(state.phase * 2) * 0.008
             * moveBlend;
-          rigBody.rotation.x = Math.sin(state.phase)
-            * (0.035 + runBlend * 0.09) * moveBlend;
+          rigBody.rotation.x = Math.sin(state.phase + 0.55)
+            * (0.02 + runBlend * 0.03) * moveBlend;
         }
-        if (rigTail) {
-          rigTail.rotation.x = Math.sin(state.phase - 0.7)
-            * 0.16 * runBlend * moveBlend;
+        if (rigTail && rigTailBase) {
+          rigTail.position.z = rigTailBase.z
+            + 0.035 * runBlend * extension * moveBlend;
+          rigTail.position.y = rigTailBase.y
+            + Math.sin(state.phase - 0.4) * 0.025
+            * runBlend * moveBlend;
+          rigTail.rotation.x = rigTail.rotation.x * (1 - moveBlend)
+            + Math.sin(state.phase - 0.8) * 0.3
+            * runBlend * moveBlend;
+          rigTail.rotation.y = Math.sin(state.phase - 0.9) * 0.14
+            * runBlend * moveBlend;
         }
-        if (rigHead) {
-          rigHead.rotation.x = Math.sin(state.phase + 0.5)
-            * 0.07 * runBlend * moveBlend;
+        if (species === 'gato' && collarBase && collarHome) {
+          // Coleira acompanha o pescoço na coluna que estica/
+          // encolhe (v23), sem mudar os números regulados.
+          const neckDelta = -0.036 * runBlend * extension * moveBlend;
+          const h = def.height ?? 0.6;
+          collarBase.aro.position.z = collarHome.aroPos.z
+            + collarAdjustCurrent.frente * h + neckDelta;
+          collarBase.plaquinha.position.z = collarHome.tagPos.z
+            + collarAdjustCurrent.frente * h + neckDelta;
+        }
+        if (rigHead && rigHeadBase) {
+          rigHead.position.z = rigHeadBase.z
+            - 0.01 * runBlend * extension * moveBlend;
+          rigHead.position.y = rigHeadBase.y
+            + Math.sin(state.phase + 0.7) * 0.01
+            * runBlend * moveBlend;
+          rigHead.rotation.x = rigHead.rotation.x * (1 - moveBlend)
+            + Math.sin(state.phase + 0.6) * 0.08
+            * runBlend * moveBlend;
         }
       }
       // Balanço por código para quem não tem clipe de andar
@@ -928,11 +1037,17 @@ export function createImportedAnimal(
       const gallopTrio = species === 'cachorro' || species === 'gato'
         || species === 'onca';
       if (gallopTrio && moving && !state.flying && runBlend > 0.002) {
-        // Suspensão do galope (v22): corpo sobe e arqueia no
-        // ritmo da passada longa, sem deslizar rente ao chão.
-        inner.position.y = baseInnerY
-          + Math.abs(Math.sin(state.phase)) * 0.055 * sizeM * runBlend;
-        inner.rotation.x = Math.sin(state.phase) * 0.07 * runBlend;
+        // Suspensão do galope (v22/v23): uma subida por passada
+        // (não duas), maior no felino, com o tronco inclinando
+        // no ritmo da coluna que estica e recolhe.
+        const feline = species === 'gato' || species === 'onca';
+        const suspension = feline
+          ? (0.5 + 0.5 * Math.sin(state.phase - 0.5)) ** 2
+          : Math.abs(Math.sin(state.phase));
+        inner.position.y = baseInnerY + suspension
+          * (feline ? 0.105 : 0.055) * sizeM * runBlend;
+        inner.rotation.x = Math.sin(state.phase + (feline ? 0.35 : 0))
+          * (feline ? 0.115 : 0.07) * runBlend;
         inner.rotation.z = 0;
       } else if (bob > 0 && moving && !state.flying) {
         const k = Math.min(1, state.speed / Math.max(0.1, state.fleeSpeed));
@@ -962,7 +1077,7 @@ export function createImportedAnimal(
       dead = stage !== 'vivo';
       if (dead && deformDirty) {
         // Carcaça sem a pose de andar/voar deformada.
-        applyDeform({ phase: 0, elapsed: 0, move: 0, fly: 0 });
+        applyDeform({ phase: 0, elapsed: 0, move: 0, fly: 0, run: 0 });
         deformDirty = false;
         moveBlend = 0;
         flyBlend = 0;

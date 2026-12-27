@@ -2822,3 +2822,20 @@ Rótulo do nome: profundidade de verdade e renderOrder abaixo
 das nuvens (a nuvem na frente cobre o nome), aparecendo só
 com a mira no morador conhecido e dentro do alcance — sem
 forçar a mira ao perguntar o nome. Selo Camada 7 · v22.
+
+## Camada 7 · v23 — galope felino alongado e flexível
+
+Defeito apontado pelo Thiago: a animação do cachorro correndo
+melhorou, mas a do gato continuava a mesma; gato e onça
+correndo devem ser similares à do cachorro, com o corpo mais
+alongado e flexível. Correção: galope procedural felino com a
+coluna trabalhando por deformação de vértice no `rig_corpo` —
+estica e afina na pose estendida (par da frente para a frente,
+par de trás para trás) e encolhe arqueando o dorso na pose
+recolhida, com ombro/quadril viajando junto, amplitude de
+perna maior, suspensão uma por passada e galope entrando cedo
+(fechando antes da velocidade de fuga máxima, que era quando o
+gato "correndo" ainda lia quase andando). Cabeça/cauda da
+onça e a coleira do gato acompanham a coluna sem mudar os
+números regulados. Bancada lateral ampliada conferiu as poses
+estendida e recolhida do trio. Selo Camada 7 · v23.
