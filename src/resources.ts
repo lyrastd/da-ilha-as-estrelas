@@ -121,7 +121,7 @@ import {
 import { creativeStockValue } from './creative';
 import { VILLAGE_SHIPS, type VillageSupportHit } from './village';
 import {
-  IMPORTED_SHIP_INDEX, buildImportedShip, updateImportedShip,
+  buildImportedShip, updateImportedShip,
   type ImportedShipVisual,
 } from './ship-model';
 import { VillageNpcs, type NpcPerformanceSettings } from './npcs';
@@ -140,13 +140,14 @@ import {
   tankPercent, type DistillerState, type ShipTank, type ShipTanksState,
 } from './fuel';
 import {
-  BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
+  BOAT_DECK_SPECS, HELM_CONTROLS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
   SHIP_DECK_ITEMS, SHIP_HULL_PROFILE, shipDeckHalfWidthAt,
   shipHullSectionAt,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
-  advanceAnchoredBoat, advanceDeckAnchor, advanceShipSailAmount,
-  advanceShipSailSpeed, anchorDropPoint, initialShipSail,
-  normalizeShipSail, shipSailCloth, shipSailDrive,
+  advanceAnchoredBoat, advanceDeckAnchor, advanceHelmSteering,
+  advanceShipSailAmount, advanceShipSailSpeed, anchorDropPoint,
+  helmGripPoints, initialShipSail, normalizeShipSail,
+  shipSailCloth, shipSailDrive,
   boatDeckContains, boatDeckHeightAt, boatHelmEye, clampDeckWalk,
   deckAnchorWorld, isLandingOnBoatDeck, normalizeBoatAnchor,
   boatCollisionCircles, boatLocalPointToWorld, boatLocalToWorld, boatOverlapDepth,
@@ -328,7 +329,7 @@ export interface ActiveProject {
 export interface PlacedStructure {
   kind: PlacedKind;
   x: number; y: number; z: number; rot: number;
-  /** Identidade do navio da vila (0/1 anteriores, 2 importado v14): tanque e vaga dele. */
+  /** Identidade do navio da vila (0/1, modelo importado duplicado v26): tanque e vaga dele. */
   shipIndex?: number;
   /** Legado: epoch ms em que o fogo apagava (migra para combustível). */
   until?: number;
@@ -368,6 +369,8 @@ export interface PlacedStructure {
     throttle?: MotorThrottleLevel;
     /** Timão/leme do motor (v8): -1 bombordo … 1 estibordo. */
     rudder?: number;
+    /** Direção suavizada da cana (v26, barco/jangada; runtime). */
+    steering?: number;
     /** Queimando sobre a água: vazamento, alagamento e naufrágio (v12). */
     sinking?: BoatSinkingState;
     /** Âncora lançada (Camada 7 · v7): ponto no fundo; persiste. */
@@ -399,6 +402,19 @@ function isMotorKind(kind: PlacedKind): boolean {
 function shipTankSide(shipIndex: number): number {
   const ship = VILLAGE_SHIPS[shipIndex];
   return ship ? Math.sign(ship.tankX - ship.x) || 1 : 1;
+}
+
+/**
+ * Identidade do navio v26: os dois cascos são o importado
+ * duplicado (índices 0/1). Save da v14–v25 tinha três: o
+ * importado era o 2 e vira 0; os anteriores 0/1 somem (o
+ * duplicado nasce na vaga que faltar). Índice avulso fora de
+ * 0/1/2 volta null.
+ */
+function migrateShipIndex(index: unknown): number | null {
+  if (index === 2) return 0;
+  if (index === 0 || index === 1) return index;
+  return null;
 }
 
 /**
@@ -1362,8 +1378,14 @@ export class ResourceSystem {
     furled: THREE.Mesh;
     base: Float32Array;
   }>();
-  /** Navio importado (v14): velas/bandeiras animadas por código. */
+  /** Navios importados (v14, duplicados na v26): velas/bandeiras. */
   private importedShipVisuals = new Map<PlacedStructure, ImportedShipVisual>();
+  /** Comando físico (v26): roda do timão ou cana que gira. */
+  private helmVisuals = new Map<PlacedStructure, THREE.Group>();
+  /** Casco cujo GLB importado falhou: visual de reserva (v26). */
+  private importedShipFailed = new WeakSet<PlacedStructure>();
+  /** Última direção sonorizada da cana, por embarcação (v26). */
+  private tillerSoundMark = new WeakMap<PlacedStructure, number>();
   private sailSoundT = 0;
   /** Resfriamento do borbulhar audível e do sino do alarme. */
   private distillerBubbleT = 0;
@@ -2050,9 +2072,10 @@ export class ResourceSystem {
     const cargoLog = adoptLog(state.cargoLog);
     const heldLog = adoptLog(state.heldLog);
     if (heldLog) this.heldLogId = heldLog.id;
-    if (state.shipTank
-      && (state.shipTank.index === 0 || state.shipTank.index === 1)) {
-      this.shipTanks.ships[state.shipTank.index] = {
+    const travelingShipIndex = state.shipTank
+      ? migrateShipIndex(state.shipTank.index) : null;
+    if (state.shipTank && travelingShipIndex !== null) {
+      this.shipTanks.ships[travelingShipIndex] = {
         ...state.shipTank.tank, away: false,
       };
       this.shipTanks.alarmUntil = Math.max(
@@ -2064,6 +2087,10 @@ export class ResourceSystem {
       // cruzando, ela não viaja grudada em coordenada errada.
       state.boat.boat.anchor = undefined;
       if (cargoLog) state.boat.boat.cargoLogId = cargoLog.id;
+      if (state.boat.kind === 'navio') {
+        const migrated = migrateShipIndex(state.boat.shipIndex);
+        if (migrated !== null) state.boat.shipIndex = migrated;
+      }
       if (state.boat.kind === 'navio'
         && (state.boat.shipIndex !== undefined && state.boat.shipIndex >= 0 && state.boat.shipIndex < VILLAGE_SHIPS.length)) {
         // Mesmo navio nunca duas vezes na mesma ilha.
@@ -2372,6 +2399,9 @@ export class ResourceSystem {
         : null,
       rudder: pl && isMotorKind(pl.kind)
         ? normalizeMotorRudder(pl.boat?.rudder) : null,
+      steering: pl ? this.boatSteering(pl) : null,
+      helm: pl && isBoatKind(pl.kind)
+        ? helmGripPoints(pl.kind, this.boatSteering(pl)) : null,
       shipIndex: pl?.shipIndex ?? null,
       shipLevel: pl?.kind === 'navio' && pl.shipIndex !== undefined
         ? this.shipTanks.ships[pl.shipIndex]?.level ?? null : null,
@@ -2464,7 +2494,7 @@ export class ResourceSystem {
       pitch: Math.max(-1.45, Math.min(1.45, raw.pitch)),
       mode: raw.mode === 'leme' || raw.mode === 'conves' ? raw.mode : 'terra',
       boatKind: raw.boatKind,
-      shipIndex: raw.shipIndex,
+      shipIndex: migrateShipIndex(raw.shipIndex) ?? undefined,
       deckAnchor: raw.deckAnchor
         && Number.isFinite(raw.deckAnchor.x)
         && Number.isFinite(raw.deckAnchor.z)
@@ -4962,9 +4992,14 @@ export class ResourceSystem {
                 ? normalizeShipSail(voyage.boat.boat?.sail) : undefined,
             },
           };
-          if (voyage.shipTank
-            && (voyage.shipTank.index === 0 || voyage.shipTank.index === 1)) {
-            this.shipTanks.ships[voyage.shipTank.index] = {
+          if (boat.kind === 'navio') {
+            const migrated = migrateShipIndex(boat.shipIndex);
+            if (migrated !== null) boat.shipIndex = migrated;
+          }
+          const voyageShipIndex = voyage.shipTank
+            ? migrateShipIndex(voyage.shipTank.index) : null;
+          if (voyage.shipTank && voyageShipIndex !== null) {
+            this.shipTanks.ships[voyageShipIndex] = {
               ...voyage.shipTank.tank, away: false,
             };
             this.shipTanks.alarmUntil = Math.max(
@@ -12101,7 +12136,7 @@ export class ResourceSystem {
     return this.wildlife.benchAnimals();
   }
 
-  /** Bancada v14: os três navios do porto, importado incluso. */
+  /** Bancada: os dois navios importados do porto (v26). */
   benchShips(): Record<string, unknown> {
     this.ensureVillageShips();
     return {
@@ -12110,7 +12145,7 @@ export class ResourceSystem {
         .filter((pl) => pl.kind === 'navio')
         .map((pl) => ({
           index: pl.shipIndex,
-          imported: pl.shipIndex === IMPORTED_SHIP_INDEX,
+          imported: !this.importedShipFailed.has(pl),
           visualLoaded: this.importedShipVisuals.has(pl),
           triangles: this.importedShipVisuals.get(pl)?.triangles ?? null,
           x: pl.x, y: pl.y, z: pl.z, rot: pl.rot,
@@ -13313,6 +13348,22 @@ export class ResourceSystem {
    */
   private ensureVillageShips(): void {
     if (this.islandId !== 'vila') return;
+    // Migração v26: save com o importado no índice 2 — os
+    // navios anteriores 0/1 saem e o importado vira o 0 (o
+    // duplicado nasce na vaga 1 abaixo, se não estiver fora/
+    // destruído). Fogo gravado do casco 2 acompanha o 0.
+    if (this.placed.some((pl) => pl.kind === 'navio' && pl.shipIndex === 2)) {
+      this.placed = this.placed.filter((pl) => !(
+        pl.kind === 'navio' && (pl.shipIndex === 0 || pl.shipIndex === 1)
+      ));
+      for (const pl of this.placed) {
+        if (pl.kind === 'navio' && pl.shipIndex === 2) pl.shipIndex = 0;
+      }
+      if (this.savedFire['vila:navio:2'] && !this.savedFire['vila:navio:0']) {
+        this.savedFire['vila:navio:0'] = this.savedFire['vila:navio:2'];
+      }
+      delete this.savedFire['vila:navio:2'];
+    }
     // Identidade: navio sem índice ganha a vaga livre mais
     // perto; duplicado do mesmo índice sai (um casco por navio).
     const seen = new Set<number>();
@@ -14094,6 +14145,43 @@ export class ResourceSystem {
     visual.cloth.geometry.computeVertexNormals();
   }
 
+  /**
+   * Direção vigente do comando (v26): timão virtual do motor/
+   * navio ou cana suavizada do barco/jangada — uma só verdade
+   * para o visual físico, as mãos do avatar e a bancada.
+   */
+  private boatSteering(pl: PlacedStructure): number {
+    if (!pl.boat) return 0;
+    return isMotorKind(pl.kind)
+      ? normalizeMotorRudder(pl.boat.rudder)
+      : normalizeMotorRudder(pl.boat.steering);
+  }
+
+  /** Pegadas do comando no mundo, com pitch/roll do casco. */
+  private helmGripWorld(pl: PlacedStructure): {
+    left: { x: number; y: number; z: number };
+    right: { x: number; y: number; z: number };
+    steering: number;
+  } | null {
+    if (!isBoatKind(pl.kind) || !pl.boat) return null;
+    const steering = this.boatSteering(pl);
+    const grips = helmGripPoints(pl.kind, steering);
+    return {
+      left: boatLocalPointToWorld(pl, grips.left.x, grips.left.y, grips.left.z),
+      right: boatLocalPointToWorld(pl, grips.right.x, grips.right.y, grips.right.z),
+      steering,
+    };
+  }
+
+  /** Roda/cana física gira com a direção real (v26). */
+  private syncHelmVisual(pl: PlacedStructure): void {
+    const visual = this.helmVisuals.get(pl);
+    if (!visual || !isBoatKind(pl.kind)) return;
+    const grips = helmGripPoints(pl.kind, this.boatSteering(pl));
+    if (isMotorKind(pl.kind)) visual.rotation.z = grips.angle;
+    else visual.rotation.y = grips.angle;
+  }
+
   private syncBoatVisual(pl: PlacedStructure): void {
     if (!isBoatKind(pl.kind) || !pl.boat) return;
     const group = this.placedGroups.get(pl);
@@ -14107,6 +14195,7 @@ export class ResourceSystem {
     }
     this.syncShipSailVisual(pl);
     this.syncAnchorVisual(pl);
+    this.syncHelmVisual(pl);
     const cargo = pl.boat.cargoLogId
       ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
     if (cargo) {
@@ -14295,6 +14384,16 @@ export class ResourceSystem {
     const sail = normalizeShipSail(pl.boat.sail);
     pl.boat.sail = { ...sail, open: !sail.open };
     sounds.shipSail(pl.boat.sail.open ? 'desenrolar' : 'enrolar', pl);
+    // Desenrolar é querer navegar (v26): âncora lançada recolhe
+    // junto, com o som dela — nunca vela aberta e navio preso
+    // em silêncio, que lia como "a vela não move".
+    const anchorWasDown = pl.boat.sail.open && pl.boat.anchor?.down === true;
+    if (anchorWasDown) {
+      pl.boat.anchor = undefined;
+      sounds.boat('ancora-corrente', pl, 0.8);
+      sounds.boat('ancora-recolher', pl, 0.9);
+      this.syncBoatVisual(pl);
+    }
     const drive = shipSailDrive(
       pl.rot, { ...pl.boat.sail, amount: 1 },
       this.weatherWind, this.weatherWindAngle,
@@ -14302,8 +14401,10 @@ export class ResourceSystem {
     this.showTextPopup(
       pl.boat.sail.open
         ? drive.efficiency <= 0.03
-          ? 'Vela desenrolando — mas a proa está contra o vento; vire o navio para o pano encher'
-          : 'Vela desenrolando — o vento empurra sem gastar combustível'
+          ? 'Vela desenrolando — mas a proa está no olho do vento; vire o timão para o pano encher'
+          : anchorWasDown
+            ? 'Âncora recolhida e vela desenrolando — o vento empurra sem gastar combustível'
+            : 'Vela desenrolando — o vento empurra sem gastar combustível'
         : 'Enrolando a vela — o pano sai do vento',
       pl.kind,
     );
@@ -14690,21 +14791,46 @@ export class ResourceSystem {
           );
         }
         if (throttle === 0) this.motorNoFuelWarned = false;
-        if (throttle !== 0 || Math.abs(boat.speed) > 0.2) {
-          pl.rot += motorTurnRate(boat.speed, rudder, pl.kind)
+        // Sob vela (v26) o leme responde mesmo devagar: o pano
+        // aberto conta como fluxo mínimo sobre o leme, para
+        // conseguir virar e sair do olho do vento.
+        const sailFlow = isShip
+          ? normalizeShipSail(boat.sail).amount * 1.6 : 0;
+        if (throttle !== 0 || Math.abs(boat.speed) > 0.2
+          || sailFlow > 0.25) {
+          const flowSpeed = Math.abs(boat.speed) < sailFlow
+            ? Math.sign(boat.speed || 1) * sailFlow : boat.speed;
+          pl.rot += motorTurnRate(flowSpeed, rudder, pl.kind)
             * (1 - flood * 0.65) * dt;
         }
-      } else if (atHelm && !wrecked) {
-        const accel = (isRaft ? 0.85 : 1.55) * (1 - flood * 0.72);
-        if (forward > 0.05) {
-          boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
-        } else if (forward < -0.05) {
-          boat.speed += 1.1 * forward * dt; // freio e ré
+      } else {
+        // Cana de leme (v26): direção suavizada segue A/D ou o
+        // joystick no leme e volta ao centro ao largar — a
+        // cana física e as mãos acompanham este mesmo valor.
+        const before = normalizeMotorRudder(boat.steering);
+        boat.steering = advanceHelmSteering(
+          before, atHelm && !wrecked ? input.x : 0, dt,
+        );
+        const mark = this.tillerSoundMark.get(pl) ?? 0;
+        if (atHelm && Math.abs(boat.steering - mark) >= 0.34) {
+          this.tillerSoundMark.set(pl, boat.steering);
+          sounds.helmTiller(pl, Math.abs(boat.steering - mark));
+        } else if (!atHelm) {
+          this.tillerSoundMark.set(pl, boat.steering);
         }
-        // Virar: mais velocidade, mais resposta; parado, devagar.
-        const turnRate = (0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16)
-          * (1 - flood * 0.6);
-        pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
+        if (atHelm && !wrecked) {
+          const accel = (isRaft ? 0.85 : 1.55) * (1 - flood * 0.72);
+          if (forward > 0.05) {
+            boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
+          } else if (forward < -0.05) {
+            boat.speed += 1.1 * forward * dt; // freio e ré
+          }
+          // Virar: mais velocidade, mais resposta; parado, devagar.
+          const turnRate = (0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16)
+            * (1 - flood * 0.6);
+          pl.rot -= boat.steering * turnRate * dt
+            * (boat.speed < -0.1 ? -1 : 1);
+        }
       }
       // Vela do navio (v8): pano sobe/desce devagar e o vento
       // do clima empurra conforme direção/força — sem tanque,
@@ -14779,9 +14905,10 @@ export class ResourceSystem {
         // Arrasto do casco cheio de água.
         boat.speed *= Math.exp(-dt * (0.12 + flood * 0.85));
       }
+      // Motor mais rápido que a vela (v26): nem motor+vela
+      // passa da máxima da máquina.
       const maxSpeed = (pl.kind === 'barco' && atHelm && !input.run
         ? 4.2 : spec.maxSpeed
-          + (isShip && sailDriving && motorDriving ? 0.8 : 0)
           * (isShip ? 1 : isMotor ? motorPower({
             woodSeconds: boat.fuel ?? 0,
             refined: normalizeRefined(boat.refined),
@@ -14965,6 +15092,7 @@ export class ResourceSystem {
       }
       this.syncShipSailVisual(pl);
       this.syncAnchorVisual(pl);
+      this.syncHelmVisual(pl);
       const cargo = boat.cargoLogId
         ? this.logs.find((l) => l.id === boat.cargoLogId) : null;
       if (cargo) {
@@ -15673,6 +15801,111 @@ export class ResourceSystem {
     if (fire.state !== 'acesa') visual.light.intensity = 0;
   }
 
+  /**
+   * Comando físico (v26): roda de timão giratória no barco a
+   * motor/navio e cana de leme no barco/jangada, nas medidas
+   * de HELM_CONTROLS — as mesmas pegadas que as mãos do avatar
+   * seguram. O grupo guardado gira com a direção real em
+   * syncHelmVisual; pedestal/eixo ficam parados no casco.
+   */
+  private buildHelmVisual(pl: PlacedStructure, g: THREE.Group): void {
+    if (!isBoatKind(pl.kind)) return;
+    const burned = new Set(pl.burnedParts ?? []);
+    if (burned.has('conves') || burned.has('plataforma')) return;
+    const spec = HELM_CONTROLS[pl.kind];
+    const wood = new THREE.MeshStandardMaterial({
+      color: pl.kind === 'navio' ? 0x654626 : 0x6e4c28,
+      flatShading: true, roughness: 1,
+    });
+    const dark = new THREE.MeshStandardMaterial({
+      color: 0x3a2c20, flatShading: true, roughness: 0.9,
+    });
+    const add = (
+      parent: THREE.Object3D, geo: THREE.BufferGeometry,
+      mat: THREE.Material, x: number, y: number, z: number,
+    ): THREE.Mesh => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+    if (spec.kind === 'timao') {
+      const deckY = BOAT_DECK_SPECS[pl.kind].deckY;
+      // Pedestal fixo: coluna e caixa do eixo até o centro.
+      add(g, new THREE.BoxGeometry(0.34, spec.center.y - deckY, 0.34),
+        wood, 0, (deckY + spec.center.y) / 2, spec.center.z + 0.16);
+      const axle = add(g, new THREE.CylinderGeometry(0.055, 0.055, 0.42, 8),
+        dark, spec.center.x, spec.center.y, spec.center.z + 0.1);
+      axle.rotation.x = Math.PI / 2;
+      // Roda: aro, raios com pegas saindo e cubo — gira inteira.
+      const wheel = new THREE.Group();
+      wheel.name = 'timao-fisico';
+      wheel.position.set(spec.center.x, spec.center.y, spec.center.z);
+      add(wheel, new THREE.TorusGeometry(spec.radius, 0.045, 7, 24),
+        wood, 0, 0, 0);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const spoke = add(
+          wheel,
+          new THREE.CylinderGeometry(0.026, 0.026, spec.radius * 2 + 0.22, 6),
+          wood, 0, 0, 0,
+        );
+        spoke.rotation.z = a + Math.PI / 2;
+        for (const end of [-1, 1]) {
+          const knob = add(
+            wheel, new THREE.SphereGeometry(0.045, 7, 6), dark,
+            Math.cos(a) * end * (spec.radius + 0.11),
+            Math.sin(a) * end * (spec.radius + 0.11), 0,
+          );
+          knob.scale.set(1, 1, 1.35);
+        }
+      }
+      const hub = add(wheel, new THREE.CylinderGeometry(0.1, 0.1, 0.16, 10),
+        dark, 0, 0, 0);
+      hub.rotation.x = Math.PI / 2;
+      g.add(wheel);
+      this.helmVisuals.set(pl, wheel);
+    } else {
+      // Eixo vertical na popa + pá do leme atrás dele (fixos
+      // no referencial da cana: giram juntos, como leme real).
+      const tiller = new THREE.Group();
+      tiller.name = 'cana-de-leme';
+      tiller.position.set(spec.pivot.x, spec.pivot.y, spec.pivot.z);
+      const post = add(
+        g, new THREE.CylinderGeometry(0.055, 0.07, spec.pivot.y, 8),
+        dark, spec.pivot.x, spec.pivot.y / 2, spec.pivot.z,
+      );
+      post.castShadow = true;
+      const dz = spec.grip.z - spec.pivot.z;
+      const dy = spec.grip.y - spec.pivot.y;
+      const length = Math.hypot(dz, dy);
+      const arm = add(
+        tiller, new THREE.CylinderGeometry(0.035, 0.045, length, 7),
+        wood, 0, dy / 2, dz / 2,
+      );
+      arm.rotation.x = Math.atan2(dz, dy);
+      // Travessa na ponta: as duas mãos, uma de cada lado.
+      const bar = add(
+        tiller,
+        new THREE.CylinderGeometry(0.032, 0.032, spec.gripHalfWidth * 2 + 0.14, 7),
+        wood, 0, dy, dz,
+      );
+      bar.rotation.z = Math.PI / 2;
+      for (const end of [-1, 1]) {
+        add(tiller, new THREE.SphereGeometry(0.045, 7, 6), dark,
+          end * spec.gripHalfWidth, dy, dz);
+      }
+      // Pá do leme atrás do eixo, entrando na água.
+      add(tiller, new THREE.BoxGeometry(0.07, 0.85, 0.55),
+        wood, 0, -0.42, -0.34);
+      g.add(tiller);
+      this.helmVisuals.set(pl, tiller);
+    }
+    this.syncHelmVisual(pl);
+  }
+
   private rebuildPlaced(): void {
     this.placedGroup.clear();
     this.fireVisuals.clear();
@@ -15683,6 +15916,7 @@ export class ResourceSystem {
     this.shipAlarmVisuals.clear();
     this.shipSailVisuals.clear();
     this.importedShipVisuals.clear();
+    this.helmVisuals.clear();
     this.placedBillboards.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
@@ -16009,10 +16243,11 @@ export class ResourceSystem {
         // válvula. Tudo acompanha o casco (onda, rumo, fogo).
         const side = shipTankSide(pl.shipIndex ?? 0);
         const burned = new Set(pl.burnedParts ?? []);
-        // v14: terceiro casco é o modelo importado (Kenney CC0)
-        // ao lado dos anteriores; convés/timão/tanque/alarme
-        // seguem os do jogo, nas mesmas medidas e recursos.
-        const imported = pl.shipIndex === IMPORTED_SHIP_INDEX;
+        // v26: os dois cascos são o modelo importado (Kenney
+        // CC0) duplicado; convés/timão/tanque/alarme seguem os
+        // do jogo, nas mesmas medidas e recursos. O visual
+        // anterior só aparece se o GLB falhar (reserva).
+        const imported = !this.importedShipFailed.has(pl);
         const hullMat = new THREE.MeshStandardMaterial({
           color: scorched(0x7a4a26, burnMark(pl, 'casco')),
           flatShading: true, roughness: 1,
@@ -16065,11 +16300,13 @@ export class ResourceSystem {
         if (imported && !burned.has('casco')) {
           void buildImportedShip().then((visual) => {
             if (!visual) {
-              // GLB falhou: reserva é o casco anterior, nunca
-              // um navio invisível sem os recursos.
-              g.add(buildHullGroup({
-                ...SHIP_HULL_PROFILE, railRadius: 0.09,
-              }, hullMat, mastMat));
+              // GLB falhou: reconstrói este casco com o visual
+              // de reserva inteiro — nunca navio invisível ou
+              // sem cabine/mastro/vela/tanque.
+              if (!this.importedShipFailed.has(pl)) {
+                this.importedShipFailed.add(pl);
+                this.rebuildPlaced();
+              }
               return;
             }
             if (burned.has('vela') || burned.has('mastro')) {
@@ -16111,25 +16348,9 @@ export class ResourceSystem {
           }
           addBox(darkMat, 0.72, 1.45, 0.07, 0, deckY + 0.74, -1.68, 'cabine');
         }
-        // Timão: pedestais laterais e roda no centro; o lugar
-        // de quem pilota (z −1,35) fica livre para desembarcar.
-        for (const sx of [-1, 1]) {
-          addBox(mastMat, 0.22, 0.85, 0.3, sx * 0.55, deckY + 0.43, -1.0, 'conves');
-        }
-        const wheel = new THREE.Mesh(
-          new THREE.TorusGeometry(0.44, 0.05, 7, 20), mastMat,
-        );
-        wheel.position.set(0, deckY + 0.82, -1.0);
-        wheel.castShadow = true;
-        if (!burned.has('conves')) g.add(wheel);
-        for (let i = 0; i < 4; i++) {
-          const spoke = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.03, 0.03, 1.12, 6), mastMat,
-          );
-          spoke.position.copy(wheel.position);
-          spoke.rotation.z = (i / 4) * Math.PI;
-          if (!burned.has('conves')) g.add(spoke);
-        }
+        // Timão físico giratório (v26): buildHelmVisual, nas
+        // medidas de HELM_CONTROLS — o lugar de quem pilota
+        // (z −1,35) fica livre para desembarcar.
         // Mastro, verga e vela enrolada; luz do alarme no topo.
         const mast = new THREE.Mesh(
           new THREE.CylinderGeometry(0.09, 0.14, 6.4, 8), mastMat,
@@ -16770,7 +16991,10 @@ export class ResourceSystem {
         ridge.position.y = 1.78;
         g.add(ridge);
       }
-      if (isBoatKind(pl.kind)) this.buildBoatSinkingVisual(pl, g);
+      if (isBoatKind(pl.kind)) {
+        this.buildBoatSinkingVisual(pl, g);
+        this.buildHelmVisual(pl, g);
+      }
       this.placedGroups.set(pl, g);
       this.placedGroup.add(g);
       this.applyPlacedPose(pl);
@@ -18766,6 +18990,10 @@ export class ResourceSystem {
         riding: this.wildlife.rideState !== null,
         swing,
         carryingLog: this.heldLog() !== null,
+        // Mãos no comando físico (v26): pegadas do timão/cana
+        // no mundo; a câmera não entra nesta conta.
+        helmGrip: atHelmNow && this.boatAboard
+          ? this.helmGripWorld(this.boatAboard) : null,
         dt,
       });
     }
