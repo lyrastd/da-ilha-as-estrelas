@@ -2680,3 +2680,32 @@ olho do Thiago: leitura do corpo andando/correndo/pulando/
 nadando/embarcado, item na mão do corpo em cada ferramenta,
 câmera em parede/convés/leme, tamanhos e coleira regulados por
 ele no editor.
+
+## Camada 7 · v17 — editor de bichos com faixa maior
+
+Correção apontada pelo Thiago no editor de tamanho dos
+bichos: mesmo no menor ajuste (0,30×) os animais ainda
+estavam 10 vezes maiores que o NPC, e a inclinação da
+coleira tinha liberdade limitada. A faixa do fator desceu
+para **0,01×–2,50×** e o deslizador virou **logarítmico**
+(posição 0–1000, passo relativo de ~0,55%): a maior parte
+do curso é para diminuir, com ajuste fino também nos
+tamanhos bem pequenos — no mínimo, até o boi de 1,32 m fica
+abaixo de 1/10 da altura do morador. Os botões de passo
+viraram multiplicativos (**÷10, −10%, −1%, +1%, +10%, ×10**),
+a leitura mostra cm e porcentagem com decimal nos tamanhos
+pequenos e o JSON exporta o fator com 4 casas. A
+**inclinação da coleira** abriu de ±0,80 rad (±46°) para
+**±π (±180°)**, giro completo do aro. O que ele já tinha
+regulado no editor continua guardado (mesma chave de
+armazenamento) e **nenhum tamanho é aplicado no jogo**
+antes de ele colar o JSON. Editor republicado junto
+(`editor-bichos/`, e o de moradores com o selo novo).
+Também dá para **selecionar malhas (poliedros) do modelo**
+— tocando na parte na vista ou na lista de malhas da
+espécie (nome e triângulos, caixa amarela na selecionada) —
+e **excluir as selecionadas**: elas somem no editor e vão
+no JSON em `bichos.malhasExcluidas` por espécie
+(ids `nome#índice`), sem aplicar no jogo ainda.
+
+Selo Camada 7 · v17. 261 verificações, build limpo.
