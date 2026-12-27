@@ -142,6 +142,86 @@ export const NPC_DEFINITIONS: NpcDefinition[] = [
 
 /** Raio do corpo do morador (colisão com jogador e obstáculos). */
 export const NPC_RADIUS = 0.36;
+/** Distância de conversa: perguntar o nome só de perto (v12). */
+export const NPC_TALK_RANGE = 3.4;
+/** Rótulo do nome conhecido lê até aqui; longe some (v12). */
+export const NPC_LABEL_RANGE = 20;
+
+/**
+ * Nome conhecido (Camada 7 · v12, desenho do Thiago): cada
+ * morador tem nome, mas ele NÃO aparece na tela. Só depois que
+ * o jogador interage e pergunta o nome é que passa a conhecer —
+ * aí o rótulo aparece. Conhecidos são ids estáveis, guardados
+ * no save do jogador (viajam entre ilhas, como as descobertas).
+ */
+export function normalizeKnownNpcIds(saved: unknown): string[] {
+  if (!Array.isArray(saved)) return [];
+  const valid = new Set(NPC_DEFINITIONS.map((d) => d.id));
+  const known: string[] = [];
+  for (const entry of saved) {
+    if (typeof entry === 'string' && valid.has(entry)
+      && !known.includes(entry)) {
+      known.push(entry);
+    }
+  }
+  return known;
+}
+
+/** Nome para exibir: null enquanto o jogador não conhece. */
+export function npcKnownName(
+  id: string, known: readonly string[],
+): string | null {
+  if (!known.includes(id)) return null;
+  return NPC_DEFINITIONS.find((d) => d.id === id)?.name ?? null;
+}
+
+/**
+ * Perguntar o nome: devolve a lista nova de conhecidos, o nome
+ * dito e se foi a primeira vez (a apresentação). Id inválido
+ * não aprende nada.
+ */
+export function askNpcName(
+  known: readonly string[], id: string,
+): { known: string[]; name: string | null; firstTime: boolean } {
+  const def = NPC_DEFINITIONS.find((d) => d.id === id);
+  if (!def) return { known: [...known], name: null, firstTime: false };
+  const firstTime = !known.includes(id);
+  return {
+    known: firstTime ? [...known, id] : [...known],
+    name: def.name,
+    firstTime,
+  };
+}
+
+/**
+ * Morador mirado para conversar: perto e na direção da mira
+ * (horizontal). Perto demais (< 0,9 m) vale sem mirar fino,
+ * como o resto da interação; o mais bem mirado/perto vence.
+ */
+export function findAimedNpc(
+  states: readonly { x: number; z: number }[],
+  player: { x: number; z: number },
+  dir: { x: number; z: number },
+  range: number = NPC_TALK_RANGE,
+  minDot = 0.82,
+): number | null {
+  const dirLen = Math.hypot(dir.x, dir.z);
+  if (dirLen < 0.001) return null;
+  let best: number | null = null;
+  let bestScore = Infinity;
+  states.forEach((state, i) => {
+    const dx = state.x - player.x;
+    const dz = state.z - player.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > range) return;
+    const dot = dist < 0.001
+      ? 1 : (dx * dir.x + dz * dir.z) / (dist * dirLen);
+    if (dot <= minDot && dist >= 0.9) return;
+    const score = dist - dot * 1.2;
+    if (score < bestScore) { bestScore = score; best = i; }
+  });
+  return best;
+}
 /** Alcance do cone de visão do morador. */
 export const NPC_SIGHT_RANGE = 18;
 /** Meio-ângulo do cone (rad): ~124° de campo total. */
@@ -232,6 +312,8 @@ export interface NpcState {
   alert: number;
   /** Espera antes de cumprimentar outro morador de novo. */
   socialCooldown: number;
+  /** Conversando com o jogador (v12): parado, olhando para ele. */
+  talkT: number;
 }
 
 export interface NpcObstacle { x: number; z: number; radius: number }
@@ -265,7 +347,32 @@ export function createNpcState(defIndex: number): NpcState {
     plan: routinePlan(),
     alert: 0,
     socialCooldown: 0,
+    talkT: 0,
   };
+}
+
+/**
+ * Jogador perguntou o nome (v12): o morador para e olha para
+ * ele enquanto responde — acena na apresentação, só olha nas
+ * conversas seguintes. Emergência (fuga) não é interrompida
+ * por conversa: devolve false e ninguém aprende nome fugindo.
+ */
+export function talkToNpc(
+  state: NpcState,
+  player: { x: number; z: number },
+  firstTime: boolean,
+): boolean {
+  if (state.plan.kind === 'fugir' && state.plan.priority >= 85) {
+    return false;
+  }
+  state.talkT = firstTime ? 2.4 : 1.6;
+  state.mode = firstTime ? 'acenando' : 'olhando';
+  state.timer = state.talkT;
+  state.noticedT = 0;
+  state.greetCooldown = Math.max(state.greetCooldown, state.talkT + 6);
+  state.suspicion = Math.max(state.suspicion, 0.55);
+  state.yaw = Math.atan2(player.x - state.x, player.z - state.z);
+  return true;
 }
 
 /** Save enxuto do morador (posição/rotina ficam na ilha da vila). */
@@ -368,6 +475,24 @@ export function advanceNpc(
   const events: NpcEvents = { greeted: false, reaction: null, steps: 0 };
   state.speedNow = 0;
   state.greetCooldown = Math.max(0, state.greetCooldown - dt);
+
+  // Conversa (v12): parado olhando para o jogador enquanto
+  // responde o nome; emergência percebida depois ainda manda
+  // (o plano de fuga é proposto abaixo quando a conversa acaba
+  // ou, se já fugia, a conversa nem começou).
+  const emergencyNear = (world.animals ?? []).some((animal) =>
+    (animal.hostile || animal.attacking)
+    && Math.hypot(animal.x - state.x, animal.z - state.z) < 14);
+  if (state.talkT > 0 && state.plan.priority < 85 && !emergencyNear) {
+    state.talkT = Math.max(0, state.talkT - dt);
+    turnToward(state, Math.atan2(player.x - state.x, player.z - state.z), dt);
+    if (state.talkT <= 0) {
+      state.mode = 'parado';
+      state.timer = 0.8 + roll() * 1.6;
+    }
+    return events;
+  }
+  if (state.talkT > 0) state.talkT = 0;
 
   // Percepção primeiro: reagir interrompe a rotina um instante.
   advanceSuspicion(state, dt, player);

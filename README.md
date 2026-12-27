@@ -2400,3 +2400,26 @@ fuga de outro morador (88) > presença hostil (85) > clima
 (tempestade 70, chuva 55) > olhar bicho manso (30) > presença de
 outro morador/cumprimento (20) > rotina. Emergência interrompe
 abrigo, aceno e observação em curso.
+
+## Camada 7 · v12 — nome só depois de conhecer
+
+Desenho do Thiago: cada morador tem nome, mas ele não aparece
+na tela. De perto e mirando no morador, o prompt oferece
+"Perguntar o nome" (E no desktop, botão CONVERSAR no celular)
+sem revelar quem é. Ao perguntar, ele para, olha para o
+jogador, acena na apresentação e responde ("— Meu nome é
+Marta."); só então o rótulo do nome passa a aparecer sobre a
+cabeça dele, lendo de perto e desvanecendo até sumir a ~20 m.
+Conhecido, o prompt vira "Conversar com Marta" e ele responde
+lembrando. Quem está fugindo de emergência não para para se
+apresentar — prioridade da v11 acima da conversa — e o
+jogador não aprende o nome assim. Conhecidos (`knownNpcs`,
+ids estáveis) gravam no save do jogador e viajam entre ilhas
+(o conhecimento é do jogador, não da ilha); save antigo nasce
+sem conhecer ninguém. Som novo no evento real da resposta
+(`npc-nome`, duas sílabas de voz gerada pelo tom do morador).
+Escolhas declaradas, não validadas: distância de conversa
+(3,4 m), alcance do rótulo (~20 m) e tempos da conversa.
+Selo Camada 7 · v12. 250 verificações, build limpo.
+Inconclusivo até o olho do Thiago: leitura do rótulo sobre a
+cabeça e sensação da apresentação no aparelho dele.

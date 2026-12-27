@@ -335,6 +335,8 @@ export const SHARED_SAVE_FIELDS = [
   'skewerMeat', 'gameHours', 'day', 'season', 'dayInSeason',
   'graphics', 'notebook', 'projects', 'completedSelections',
   'craftMode', 'craftTarget', 'voyage', 'survival', 'player',
+  // Camada 7 · v12: quem o jogador conhece pelo nome viaja com ele.
+  'knownNpcs',
 ] as const;
 
 /** Campos do save que são alteração da ilha e ficam nela. */

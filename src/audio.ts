@@ -1928,6 +1928,33 @@ class SoundEngine {
     });
   }
 
+  /**
+   * Resposta do nome (v12): o morador diz quem é quando o
+   * jogador pergunta — duas sílabas de voz gerada, tom por
+   * morador, mais aberta na apresentação. Só no evento real
+   * da pergunta (nunca em temporizador).
+   */
+  npcName(pos: SoundPos, female: boolean, firstTime: boolean): void {
+    const base = female ? 392 : 262;
+    const v = this.variant('npc-nome', 3);
+    const root = base * (0.94 + v * 0.06);
+    this.tone('npc-nome', {
+      freq: root, slideTo: root * 1.08,
+      dur: 0.16, gain: 0.05, type: 'triangle', pos, range: 18,
+    });
+    this.tone('npc-nome', {
+      freq: root * (firstTime ? 1.26 : 1.12),
+      slideTo: root * (firstTime ? 1.34 : 1.16),
+      dur: 0.24, gain: 0.055, type: 'triangle',
+      delay: 0.17, pos, range: 18,
+    });
+    this.tone('npc-nome', {
+      freq: root * 2.02, slideTo: root * 2.2,
+      dur: 0.18, gain: 0.014, type: 'sine',
+      delay: 0.18, pos, range: 18,
+    });
+  }
+
   /** Porta de casa da vila: madeira rangendo ao interagir. */
   villageDoor(pos?: SoundPos): void {
     this.noise('vila-porta', {

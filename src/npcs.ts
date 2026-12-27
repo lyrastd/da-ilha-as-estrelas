@@ -5,8 +5,9 @@ import homemUrl from './assets/npc-homem.glb?url';
 import mulherUrl from './assets/npc-mulher.glb?url';
 import { sounds } from './audio';
 import {
-  NPC_DEFINITIONS, NPC_RADIUS, advanceNpc, createNpcState,
-  loadNpc, saveNpc,
+  NPC_DEFINITIONS, NPC_LABEL_RANGE, NPC_RADIUS, NPC_TALK_RANGE,
+  advanceNpc, createNpcState, findAimedNpc, loadNpc,
+  normalizeKnownNpcIds, saveNpc, talkToNpc,
   type NpcObstacle, type NpcState, type NpcWorld, type SavedNpc,
 } from './npc-logic';
 import type { CircleCollider } from './island';
@@ -60,6 +61,37 @@ interface NpcVisual {
   displayY: number | null;
   /** timeScale do andar suavizado, sincronia preservada na média. */
   walkScale: number;
+  /** Rótulo do nome (v12): só visível depois de conhecer. */
+  label: THREE.Sprite;
+  labelMaterial: THREE.SpriteMaterial;
+}
+
+/** Placa do nome conhecido: texto desenhado, sem emoji. */
+function nameLabelSprite(name: string): {
+  sprite: THREE.Sprite; material: THREE.SpriteMaterial;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(18, 24, 20, 0.62)';
+  ctx.beginPath();
+  ctx.roundRect(28, 8, 200, 48, 24);
+  ctx.fill();
+  ctx.font = '600 32px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f4ecd8';
+  ctx.fillText(name, 128, 34);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: texture, transparent: true, depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(1.15, 0.29, 1);
+  sprite.visible = false;
+  return { sprite, material };
 }
 
 const CLIP_BY_MODE: Record<NpcState['mode'], string> = {
@@ -80,6 +112,8 @@ export class VillageNpcs {
   /** dt do mixer suavizado (v11): quadro irregular não trava o gesto. */
   private mixerDt = 1 / 60;
   private disposed = false;
+  /** Quem o jogador já conhece pelo nome (v12): rótulo só deles. */
+  private knownIds = new Set<string>();
   /** Custo medido do update (ms, média móvel) para a bancada. */
   updateMs = 0;
 
@@ -139,6 +173,12 @@ export class VillageNpcs {
     const root = new THREE.Group();
     root.name = `morador-${def.id}`;
     root.add(model);
+    // Rótulo do nome (v12): nasce invisível; só aparece depois
+    // que o jogador pergunta e passa a conhecer o morador.
+    const { sprite: label, material: labelMaterial } = nameLabelSprite(def.name);
+    label.position.y = def.height + 0.34;
+    label.visible = this.knownIds.has(def.id);
+    root.add(label);
     const mixer = new THREE.AnimationMixer(model);
     const actions = new Map<string, THREE.AnimationAction>();
     for (const clip of template.clips) {
@@ -150,7 +190,10 @@ export class VillageNpcs {
       actions.set(clip.name, action);
     }
     actions.get('Idle')?.play();
-    return { root, mixer, actions, current: 'Idle', meshes, displayY: null, walkScale: 1 };
+    return {
+      root, mixer, actions, current: 'Idle', meshes,
+      displayY: null, walkScale: 1, label, labelMaterial,
+    };
   }
 
   private playClip(visual: NpcVisual, name: string): void {
@@ -205,9 +248,19 @@ export class VillageNpcs {
       // Sombra só de perto (v11): esqueleto longe não redesenha
       // no mapa de sombra a cada quadro.
       if (player) {
-        const near = Math.hypot(state.x - player.x, state.z - player.z) < 38;
+        const dist = Math.hypot(state.x - player.x, state.z - player.z);
+        const near = dist < 38;
         for (const mesh of visual.meshes) {
           if (mesh.castShadow !== near) mesh.castShadow = near;
+        }
+        // Nome conhecido lê de perto e some longe (v12); quem
+        // o jogador não conhece nunca ganha rótulo.
+        const known = this.knownIds.has(NPC_DEFINITIONS[i].id);
+        visual.label.visible = known && dist < NPC_LABEL_RANGE;
+        if (visual.label.visible) {
+          visual.labelMaterial.opacity = Math.max(
+            0, Math.min(1, (NPC_LABEL_RANGE - dist) / 4),
+          );
         }
       }
       if (dt > 0) visual.mixer.update(this.mixerDt);
@@ -286,6 +339,53 @@ export class VillageNpcs {
     }));
   }
 
+  /** Conhecidos vindos do save do jogador (v12). */
+  setKnown(ids: readonly string[]): void {
+    this.knownIds = new Set(normalizeKnownNpcIds([...ids]));
+    this.visuals.forEach((visual, i) => {
+      if (visual) {
+        visual.label.visible = this.knownIds.has(NPC_DEFINITIONS[i].id);
+      }
+    });
+  }
+
+  isKnown(index: number): boolean {
+    return this.knownIds.has(NPC_DEFINITIONS[index].id);
+  }
+
+  /** Morador mirado para conversar, se houver (v12). */
+  aimedIndex(
+    player: { x: number; z: number },
+    dir: { x: number; z: number },
+    minDot = 0.82,
+  ): number | null {
+    return findAimedNpc(this.states, player, dir, NPC_TALK_RANGE, minDot);
+  }
+
+  /**
+   * Perguntar o nome (v12): ele para, olha e responde — aí o
+   * rótulo passa a aparecer. Fugindo de emergência não responde
+   * (answered=false) e o jogador não aprende o nome assim.
+   */
+  askName(
+    index: number,
+    player: { x: number; z: number },
+  ): { answered: boolean; firstTime: boolean; name: string } {
+    const def = NPC_DEFINITIONS[index];
+    const firstTime = !this.knownIds.has(def.id);
+    const answered = talkToNpc(this.states[index], player, firstTime);
+    if (!answered) return { answered, firstTime, name: def.name };
+    this.knownIds.add(def.id);
+    const visual = this.visuals[index];
+    if (visual) visual.label.visible = true;
+    sounds.npcName(
+      { x: this.states[index].x, z: this.states[index].z },
+      def.model === 'mulher', firstTime,
+    );
+    this.syncVisuals(0, player);
+    return { answered, firstTime, name: def.name };
+  }
+
   saveData(): SavedNpc[] {
     return this.states.map(saveNpc);
   }
@@ -305,8 +405,11 @@ export class VillageNpcs {
       loadError: this.loadError,
       count: this.states.length,
       updateMs: Number(this.updateMs.toFixed(3)),
+      known: [...this.knownIds],
       npcs: this.states.map((state, i) => ({
         name: NPC_DEFINITIONS[i].name,
+        known: this.knownIds.has(NPC_DEFINITIONS[i].id),
+        labelVisible: this.visuals[i]?.label.visible ?? false,
         model: NPC_DEFINITIONS[i].model,
         x: Number(state.x.toFixed(1)),
         y: Number(this.groundY(i).toFixed(2)),
@@ -329,6 +432,8 @@ export class VillageNpcs {
     for (const visual of this.visuals) {
       if (!visual) continue;
       visual.mixer.stopAllAction();
+      visual.labelMaterial.map?.dispose();
+      visual.labelMaterial.dispose();
       visual.root.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh) return;

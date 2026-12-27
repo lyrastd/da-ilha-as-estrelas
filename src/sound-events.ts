@@ -113,6 +113,8 @@ export const SOUND_EVENTS = [
   // Camada 7 · v10: moradores da vila — passo no ciclo de andar
   // e presença ao perceber o jogador (aceno/olhar)
   'npc-passo', 'npc-presenca',
+  // Camada 7 · v12: morador respondendo o nome ao ser perguntado
+  'npc-nome',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

@@ -118,7 +118,10 @@ import {
 import { creativeStockValue } from './creative';
 import { VILLAGE_SHIPS, villageSurfaceHeightAt } from './village';
 import { VillageNpcs } from './npcs';
-import type { SavedNpc } from './npc-logic';
+import {
+  NPC_DEFINITIONS, askNpcName, normalizeKnownNpcIds,
+  type SavedNpc,
+} from './npc-logic';
 import {
   BOAT_TANK_CAPACITY, CONTAINER_FUEL_UNITS, DISTILLER_HEAT_CAP,
   DISTILLER_READY_CAP, DISTILLER_RESIN_CAP, RESIN_PER_BATCH,
@@ -696,6 +699,9 @@ interface SaveData {
   layer7?: ShipTanksState;
   /** Camada 7 · v10: moradores da vila (posição/rotina). */
   npcs?: SavedNpc[];
+  /** Camada 7 · v12: moradores que o jogador conhece pelo nome
+   * (ids; viaja com o jogador — conhecimento é dele, não da ilha). */
+  knownNpcs?: string[];
   /** Posição/status do jogador (v9): onde e como ele estava. */
   player?: SavedPlayerState | null;
 }
@@ -1284,6 +1290,10 @@ export class ResourceSystem {
   private marine!: MarineLife;
   /** Moradores da vila (v10); null na ilha de origem. */
   private npcs: VillageNpcs | null = null;
+  /** Moradores conhecidos pelo nome (v12): ids, save do jogador. */
+  private knownNpcs = new Set<string>();
+  /** Morador mirado para conversar/perguntar o nome (v12). */
+  private aimedNpc: number | null = null;
   private npcObstacles: CircleCollider[] = [];
   private npcObstacleT = 0;
   private underwaterCueT = 0;
@@ -4630,6 +4640,10 @@ export class ResourceSystem {
       this.refreshShipVisuals();
       // Moradores (v10): save antigo nasce na rotina inicial.
       this.npcs?.loadData(data.npcs);
+      // Conhecidos pelo nome (v12): save antigo não conhece
+      // ninguém — nenhum rótulo aparece até perguntar.
+      this.knownNpcs = new Set(normalizeKnownNpcIds(data.knownNpcs));
+      this.npcs?.setKnown([...this.knownNpcs]);
       if (!data.survival) {
         // Conchas com água de save antigo contam como água doce.
         this.survival.freshShellWater = this.inventory.concha_agua;
@@ -4920,6 +4934,7 @@ export class ResourceSystem {
         // Camada 7: tanque dos navios fica na ilha do casco (partição).
         layer7: advanceShipTanks(this.shipTanks, Date.now()),
         npcs: this.npcs?.saveData(),
+        knownNpcs: [...this.knownNpcs],
         layer5: {
           seeded: this.logsSeeded,
           logs: this.logs.map((l) => ({ ...l })),
@@ -7998,6 +8013,14 @@ export class ResourceSystem {
     else if (this.aimedShip !== null) {
       label = `Subir no navio e ir ao leme; ${this.shipPrompt(this.aimedShip).label}`;
     }
+    else if (this.aimedNpc !== null) {
+      // Nome não aparece antes de conhecer (v12): o prompt só
+      // oferece perguntar; conhecido, conversa pelo nome.
+      const def = NPC_DEFINITIONS[this.aimedNpc];
+      label = this.knownNpcs.has(def.id)
+        ? `Conversar com ${def.name}`
+        : 'Perguntar o nome';
+    }
     else if (this.aimedLamp) {
       label = this.aimedLamp.lamp?.hung
         ? 'Recolher o lampião pendurado' : 'Recolher o lampião';
@@ -8140,6 +8163,8 @@ export class ResourceSystem {
           : this.aimedBoat
             ? (this.aimedBoat.boat?.sinking?.wrecked
               ? 'DESMONTAR' : 'EMBARCAR')
+            : this.aimedNpc !== null && this.aimedShip === null
+              ? 'CONVERSAR'
             : this.aimedLamp
               ? 'RECOLHER'
               : this.aimedPress
@@ -8382,6 +8407,7 @@ export class ResourceSystem {
       const ship = this.shipPlaced(this.aimedShip);
       if (ship) this.boardBoat(ship);
     }
+    else if (this.aimedNpc !== null) this.askNpcName(this.aimedNpc);
     else if (this.yardPlacementMode) this.confirmYardPlacement();
     else if (this.heldLog()) this.dropHeldLog();
     else if (this.aimedLog) this.pickUpLog(this.aimedLog);
@@ -8437,6 +8463,33 @@ export class ResourceSystem {
     }
     else if (this.waterAction === 'encher' || this.waterAction === 'encher-chuva') this.fillShellWater();
     else if (this.waterAction === 'beber') this.drinkShellWater();
+  }
+
+  /**
+   * Perguntar o nome (Camada 7 · v12): ele responde, o jogador
+   * passa a conhecer e o rótulo aparece sobre o morador daí em
+   * diante. Conhecido grava no save do jogador na hora. Quem
+   * está fugindo de emergência não para para se apresentar.
+   */
+  private askNpcName(index: number): void {
+    if (!this.npcs) return;
+    const def = NPC_DEFINITIONS[index];
+    const result = this.npcs.askName(index, this.lastPlayerPos);
+    if (!result.answered) {
+      this.showTextPopup('Agora não — fugindo do perigo, sem conversa');
+      return;
+    }
+    const learned = askNpcName([...this.knownNpcs], def.id);
+    this.knownNpcs = new Set(learned.known);
+    this.showTextPopup(
+      result.firstTime
+        ? `— Meu nome é ${result.name}.`
+        : `— ${result.name}, lembra?`,
+      undefined,
+      { durationMs: 2600, replaceKey: 'npc-nome' },
+    );
+    this.refreshPrompt();
+    this.save();
   }
 
   /**
@@ -18017,6 +18070,13 @@ export class ResourceSystem {
         }
       }
     }
+    // Morador para conversar (v12): de perto e mirando nele.
+    // No leme/convés o E é do barco, então não mira conversa.
+    this.aimedNpc = this.npcs && !this.boatAboard && !this.deckBoat
+      ? this.npcs.aimedIndex(
+        playerPos, tmpDir, touch ? 0.45 : 0.82,
+      )
+      : null;
     this.refreshPrompt();
 
     if (this.aimed) {
