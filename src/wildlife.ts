@@ -4307,7 +4307,14 @@ export class Wildlife {
       this.separateAnimal(animal);
     }
     const fleeBlend = smoothstep(spec.walkSpeed, spec.fleeSpeed, animal.speed);
-    const stride = animal.species === 'porco' ? lerp(0.68, 1.08, fleeBlend)
+    // v22: cachorro/gato/onça correndo têm passada longa de
+    // galope — a fase acompanha a distância sem vibrar a
+    // perna a 10 Hz nem deslizar com passada de andar.
+    const stride = animal.species === 'cachorro'
+      ? lerp(0.75, 2.6, fleeBlend)
+      : animal.species === 'gato' ? lerp(0.45, 2.2, fleeBlend)
+      : animal.species === 'onca' ? lerp(0.85, 3.1, fleeBlend)
+      : animal.species === 'porco' ? lerp(0.68, 1.08, fleeBlend)
       : animal.species === 'cabra' ? lerp(0.62, 1.05, fleeBlend)
       : animal.species === 'tartaruga' ? 0.42
       : animal.species === 'caranguejo' ? 0.3
