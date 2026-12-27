@@ -5023,7 +5023,11 @@ export class Wildlife {
 
       // Detalhe de perna/pinça/barbatana só de perto: longe fica
       // a silhueta do corpo/asa/cauda, sem pesar em draw calls.
-      const detailVisible = distPlayer < this.animalDetailDistance;
+      // Com visual importado, NUNCA: era isto que religava as
+      // pernas/rabo procedurais por cima do modelo (v20, defeito
+      // do Thiago — "tocos" em volta de todos os bichos).
+      const detailVisible = !animal.imported
+        && distPlayer < this.animalDetailDistance;
       if (animal.detailVisible !== detailVisible) {
         animal.detailVisible = detailVisible;
         for (const part of animal.detailParts) part.visible = detailVisible;
@@ -6200,12 +6204,12 @@ export class Wildlife {
     animal.material.color.setHex(stage === 'sem_couro' ? 0xd9a08e : 0xffffff);
     if (animal.imported) {
       animal.imported.setCarcassStage(stage);
-      if (stage === 'inteira') {
-        // Inteira é o importado deitado; procedural só volta
-        // na carne/esqueleto.
-        for (const [name, part] of Object.entries(animal.parts)) {
-          part.visible = false;
-        }
+      // Com importado, parte viva procedural nunca aparece —
+      // nem na inteira (importado deitado), nem sobrando olho/
+      // orelha sobre a carne/esqueleto (v20).
+      for (const [name, part] of Object.entries(animal.parts)) {
+        part.visible = (name === 'carcassMeat' && stage === 'sem_couro')
+          || (name === 'carcassSkeleton' && stage === 'esqueleto');
       }
     }
     if (stage === 'esqueleto') {
