@@ -17,7 +17,52 @@ import { clamp, fbm, lerp, makeRng, smoothstep, valueNoise } from './noise';
 export type Species =
   | 'caranguejo' | 'gaivota' | 'tartaruga' | 'porco' | 'peixe'
   | 'lagarto' | 'cabra' | 'garca' | 'borboleta'
-  | 'onca' | 'javali';
+  | 'onca' | 'javali'
+  // Camada 7 · v14 (desenho do Thiago): domésticos da vila e
+  // selvagens novos. Boi/vaca é uma espécie só ('boi') com dois
+  // modelos conforme o sexo; o restante muda só detalhe e nome.
+  | 'cachorro' | 'gato' | 'papagaio'
+  | 'cobra' | 'macaco' | 'boi';
+
+/** Sexo do indivíduo: muda nome e detalhe; só boi/vaca troca o modelo. */
+export type AnimalSex = 'macho' | 'femea';
+
+const SEX_LABELS: Record<Species, Record<AnimalSex, string>> = {
+  caranguejo: { macho: 'Caranguejo', femea: 'Carangueja' },
+  gaivota: { macho: 'Gaivota macho', femea: 'Gaivota fêmea' },
+  tartaruga: { macho: 'Tartaruga macho', femea: 'Tartaruga fêmea' },
+  porco: { macho: 'Porco do mato', femea: 'Porca do mato' },
+  peixe: { macho: 'Peixe', femea: 'Peixe fêmea' },
+  lagarto: { macho: 'Lagarto', femea: 'Lagarta' },
+  cabra: { macho: 'Bode', femea: 'Cabra' },
+  garca: { macho: 'Garça macho', femea: 'Garça fêmea' },
+  borboleta: { macho: 'Borboleta macho', femea: 'Borboleta fêmea' },
+  onca: { macho: 'Onça-pintada macho', femea: 'Onça-pintada fêmea' },
+  javali: { macho: 'Javali', femea: 'Javalina' },
+  cachorro: { macho: 'Cachorro', femea: 'Cadela' },
+  gato: { macho: 'Gato', femea: 'Gata' },
+  papagaio: { macho: 'Papagaio', femea: 'Papagaia' },
+  cobra: { macho: 'Cobra macho', femea: 'Cobra fêmea' },
+  macaco: { macho: 'Macaco', femea: 'Macaca' },
+  boi: { macho: 'Boi', femea: 'Vaca' },
+};
+
+/** Nome do bicho conforme o sexo (cachorro/cadela, boi/vaca…). */
+export function animalSexLabel(species: Species, sex: AnimalSex): string {
+  return SEX_LABELS[species][sex];
+}
+
+/** Domésticos moram na vila, perto das casas e dos moradores. */
+export function isDomestic(species: Species): boolean {
+  return species === 'cachorro' || species === 'gato'
+    || species === 'papagaio';
+}
+
+/** Aves que voam de verdade (levantam voo fugindo). */
+export function isFlyingBird(species: Species): boolean {
+  return species === 'gaivota' || species === 'garca'
+    || species === 'papagaio';
+}
 
 /** Como a espécie se vira na água: só nada quem sabe nadar. */
 export type SwimKind = 'aquatico' | 'bom' | 'flutua' | 'ruim' | 'nao_nada' | 'voa';
@@ -162,6 +207,67 @@ export const SPECIES: Record<Species, SpeciesSpec> = {
     yields: ['couro', 'couro', 'carne_crua', 'carne_crua', 'carne_crua', 'carne_crua', 'osso', 'osso'],
     swim: 'ruim', wadeDepth: 0.32, huntable: true,
   },
+  // Domésticos (v14): mansos, acostumados com gente — percebem
+  // de perto e fogem pouco; cachorro acompanha quem passa,
+  // gato é arisco do seu jeito, papagaio voa entre os telhados.
+  cachorro: {
+    label: 'Cachorro', plural: 'Cachorros', count: 0, hp: 7,
+    walkSpeed: 1.5, fleeSpeed: 6.8, visionRange: 24,
+    visionHalfAngle: 1.25, hearingRange: 20, distractionChance: 0.3,
+    bodyRadius: 0.42, bodyHeight: 0.5, trappable: false,
+    groupSizes: [2, 1], groupRadius: 6, alarmRadius: 14,
+    yields: ['couro', 'carne_crua', 'carne_crua', 'osso'],
+    swim: 'bom', wadeDepth: 0.35, huntable: true,
+  },
+  gato: {
+    label: 'Gato', plural: 'Gatos', count: 0, hp: 4,
+    walkSpeed: 1.05, fleeSpeed: 6.2, visionRange: 22,
+    visionHalfAngle: 1.35, hearingRange: 16, distractionChance: 0.36,
+    bodyRadius: 0.32, bodyHeight: 0.38, trappable: false,
+    groupSizes: [1, 1], groupRadius: 4, alarmRadius: 10,
+    yields: ['couro', 'carne_crua', 'osso'],
+    swim: 'ruim', wadeDepth: 0.18, huntable: true,
+  },
+  papagaio: {
+    label: 'Papagaio', plural: 'Papagaios', count: 0, hp: 2.5,
+    walkSpeed: 0.55, fleeSpeed: 8.8, visionRange: 34,
+    visionHalfAngle: 1.6, hearingRange: 15, distractionChance: 0.2,
+    bodyRadius: 0.3, bodyHeight: 0.42, trappable: false,
+    groupSizes: [2], groupRadius: 5, alarmRadius: 18,
+    yields: ['pena', 'pena', 'carne_crua', 'osso'],
+    swim: 'voa', wadeDepth: 0.2, huntable: true,
+  },
+  // Selvagens novos (v14): cobra defensiva no chão da mata,
+  // macaco em bando que foge gritando, boi/vaca de pasto que
+  // só investe provocado.
+  cobra: {
+    label: 'Cobra', plural: 'Cobras', count: 2, hp: 4,
+    walkSpeed: 0.7, fleeSpeed: 3.4, visionRange: 13,
+    visionHalfAngle: 1.5, hearingRange: 9, distractionChance: 0.34,
+    bodyRadius: 0.34, bodyHeight: 0.2, trappable: true,
+    groupSizes: [1, 1], groupRadius: 0, alarmRadius: 0,
+    yields: ['couro', 'carne_crua', 'osso'],
+    swim: 'bom', wadeDepth: 0.3, huntable: true,
+  },
+  macaco: {
+    label: 'Macaco', plural: 'Macacos', count: 3, hp: 5,
+    walkSpeed: 1.35, fleeSpeed: 6.4, visionRange: 30,
+    visionHalfAngle: 1.3, hearingRange: 19, distractionChance: 0.28,
+    bodyRadius: 0.4, bodyHeight: 0.55, trappable: false,
+    groupSizes: [3], groupRadius: 6.5, alarmRadius: 22,
+    yields: ['couro', 'carne_crua', 'carne_crua', 'osso'],
+    swim: 'ruim', wadeDepth: 0.3, huntable: true,
+  },
+  boi: {
+    label: 'Boi', plural: 'Bois e vacas', count: 2, hp: 18,
+    walkSpeed: 0.95, fleeSpeed: 5.6, visionRange: 26,
+    visionHalfAngle: 1.15, hearingRange: 15, distractionChance: 0.4,
+    bodyRadius: 0.78, bodyHeight: 0.95, trappable: false,
+    groupSizes: [2], groupRadius: 7, alarmRadius: 18,
+    yields: ['couro', 'couro', 'carne_crua', 'carne_crua',
+      'carne_crua', 'carne_crua', 'osso', 'osso'],
+    swim: 'ruim', wadeDepth: 0.45, huntable: true,
+  },
 };
 
 export const SPECIES_LIST = Object.keys(SPECIES) as Species[];
@@ -204,7 +310,7 @@ export function rollTemperament(
     // com o temperamento ainda espalhando os indivíduos.
     responseDelay: species === 'caranguejo'
       ? 0
-      : species === 'gaivota' || species === 'garca'
+      : isFlyingBird(species)
         ? lerp(0.22, 0.03, reaction) * (0.7 + rng() * 0.6)
         : lerp(1.18, 0.2, reaction) * (0.68 + rng() * 0.85),
     distractionBias,
@@ -280,7 +386,7 @@ export function stepPerception(
     // do alcance dela, sem sair da periferia do olhar nem
     // apagar o temperamento (arisco antes do calmo). Atrás do
     // cone continua sem perceber: inView já barrou.
-    if (species === 'gaivota' || species === 'garca') {
+    if (isFlyingBird(species)) {
       visualRate *= 4.4;
     }
     // Perto demais na frente não tem como não ver, mesmo distraído.
@@ -420,6 +526,12 @@ const ANIMAL_BODY_TOP: Record<Species, number> = {
   borboleta: 0.16,
   onca: 1.08,
   javali: 1.18,
+  cachorro: 0.82,
+  gato: 0.62,
+  papagaio: 0.72,
+  cobra: 0.34,
+  macaco: 0.86,
+  boi: 1.72,
 };
 
 export function animalBodyTopOffset(species: Species): number {
@@ -664,6 +776,12 @@ export function fleeCommitment(
     borboleta: [4, 9],
     onca: [24, 42],
     javali: [15, 28],
+    cachorro: [8, 16],
+    gato: [10, 20],
+    papagaio: [24, 42],
+    cobra: [4, 9],
+    macaco: [16, 30],
+    boi: [12, 24],
   };
   const [min, max] = base[species];
   const distance = lerp(min, max, clamp(
@@ -750,6 +868,8 @@ const TOUCH_SENSITIVITY: Record<Species, number> = {
   caranguejo: 1.25, gaivota: 1.3, tartaruga: 0.42, porco: 0.92,
   peixe: 1.05, lagarto: 1.15, cabra: 0.98, garca: 1.28,
   borboleta: 1.2, onca: 1.05, javali: 1.0,
+  cachorro: 0.55, gato: 1.1, papagaio: 1.25,
+  cobra: 1.2, macaco: 1.0, boi: 0.7,
 };
 
 export function touchReaction(
@@ -775,7 +895,7 @@ export function touchReaction(
     ? 'foge'
     : intensity >= 0.36 ? 'afasta' : 'calmo';
   const baseDelay = species === 'caranguejo' ? 0.02
-    : species === 'gaivota' || species === 'garca' ? 0.05
+    : isFlyingBird(species) ? 0.05
     : species === 'tartaruga' ? 0.5
     : species === 'borboleta' ? 0.04 : 0.16;
   return {
@@ -807,6 +927,8 @@ const SINGED_COAT: Record<Species, SingedCoat> = {
   porco: 'pelo', peixe: 'escama', lagarto: 'escama',
   cabra: 'pelo', garca: 'pena', borboleta: 'pena',
   onca: 'pelo', javali: 'pelo',
+  cachorro: 'pelo', gato: 'pelo', papagaio: 'pena',
+  cobra: 'escama', macaco: 'pelo', boi: 'pelo',
 };
 
 export function singedCoat(species: Species): SingedCoat {
@@ -817,6 +939,8 @@ const TORCH_BURN_DAMAGE: Record<Species, number> = {
   caranguejo: 0.55, gaivota: 0.85, tartaruga: 0.4, porco: 1.05,
   peixe: 0.45, lagarto: 0.7, cabra: 0.95, garca: 0.85,
   borboleta: 0.5, onca: 0.9, javali: 1.0,
+  cachorro: 0.95, gato: 0.85, papagaio: 0.85,
+  cobra: 0.7, macaco: 0.9, boi: 0.95,
 };
 
 export function torchBurnDamage(species: Species, integrity = 1): number {
@@ -879,6 +1003,28 @@ const HOSTILE_PROFILES: Partial<Record<Species, HostileProfile>> = {
     kind: 'defesa-fraca', damage: 6, chaseSpeed: 6.4,
     strikeRange: 1.65, windupSeconds: 0.75, cooldownSeconds: 2,
     giveUpDistance: 13, fleeBelowHpShare: 0.45,
+  },
+  // Cobra morde quem encurrala/encosta; boi investe provocado
+  // (vaca, defesa mais fraca — o perfil é o da espécie).
+  cobra: {
+    kind: 'defensivo', damage: 9, chaseSpeed: 3.6,
+    strikeRange: 1.35, windupSeconds: 0.6, cooldownSeconds: 1.8,
+    giveUpDistance: 10, fleeBelowHpShare: 0.4,
+  },
+  boi: {
+    kind: 'defensivo', damage: 15, chaseSpeed: 6.1,
+    strikeRange: 1.95, windupSeconds: 0.85, cooldownSeconds: 2.1,
+    giveUpDistance: 18, fleeBelowHpShare: 0.32,
+  },
+  cachorro: {
+    kind: 'defesa-fraca', damage: 6, chaseSpeed: 6.6,
+    strikeRange: 1.45, windupSeconds: 0.5, cooldownSeconds: 1.6,
+    giveUpDistance: 12, fleeBelowHpShare: 0.5,
+  },
+  macaco: {
+    kind: 'defesa-fraca', damage: 5, chaseSpeed: 6.2,
+    strikeRange: 1.4, windupSeconds: 0.55, cooldownSeconds: 1.7,
+    giveUpDistance: 12, fleeBelowHpShare: 0.45,
   },
 };
 
@@ -1026,6 +1172,14 @@ export function habitatOk(
     case 'borboleta': return height > 0.8 && height < 16.5 && slope < 0.62;
     case 'onca': return height > 1.9 && height < 16.5 && slope < 0.62;
     case 'javali': return height > 1.7 && height < 16.5 && slope < 0.58;
+    // Domésticos: chão da vila e arredores (a distribuição
+    // inicial deles é ancorada na vila, em wildlife.ts).
+    case 'cachorro': return height > 0.4 && height < 16.5 && slope < 0.6;
+    case 'gato': return height > 0.4 && height < 16.5 && slope < 0.72;
+    case 'papagaio': return height > 0.4 && height < 16.5 && slope < 0.7;
+    case 'cobra': return height > 0.5 && height < 16.5 && slope < 0.62;
+    case 'macaco': return height > 1.8 && height < 16.5 && slope < 0.66;
+    case 'boi': return height > 0.8 && height < 15.5 && slope < 0.5;
   }
 }
 
@@ -1051,7 +1205,7 @@ export function animalGroupId(species: Species, index: number): number {
  * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 11;
+export const ANIMAL_POPULATION_VERSION = 12;
 
 /**
  * Saúde da população: viva o bastante e com algum bicho na
@@ -1082,6 +1236,8 @@ const SPAWN_MIN_DIST: Record<Species, number> = {
   caranguejo: 30, gaivota: 34, tartaruga: 32, porco: 30, peixe: 19,
   lagarto: 28, cabra: 34, garca: 32, borboleta: 22,
   onca: 46, javali: 40,
+  cachorro: 0, gato: 0, papagaio: 0,
+  cobra: 36, macaco: 38, boi: 34,
 };
 
 /** Afastamento mínimo entre centros de grupo da mesma espécie. */
@@ -1089,6 +1245,8 @@ const GROUP_SEPARATION: Record<Species, number> = {
   caranguejo: 40, gaivota: 51, tartaruga: 48, porco: 48, peixe: 40,
   lagarto: 45, cabra: 53, garca: 51, borboleta: 45,
   onca: 70, javali: 56,
+  cachorro: 18, gato: 16, papagaio: 18,
+  cobra: 46, macaco: 52, boi: 54,
 };
 
 /**
@@ -1143,6 +1301,12 @@ export function initialAnimalSpots(
     borboleta: [23, 91],
     onca: [24, 72],
     javali: [20, 74],
+    cachorro: [10, 60],
+    gato: [10, 60],
+    papagaio: [10, 60],
+    cobra: [26, 96],
+    macaco: [22, 80],
+    boi: [18, 72],
   };
   const memberSpread: Record<Species, [number, number]> = {
     porco: [2.2, 4.8],
@@ -1156,6 +1320,12 @@ export function initialAnimalSpots(
     borboleta: [0.8, 2.2],
     onca: [0, 0],
     javali: [2.2, 4.6],
+    cachorro: [1.8, 4],
+    gato: [0, 0],
+    papagaio: [1.6, 3.6],
+    cobra: [0, 0],
+    macaco: [2, 4.6],
+    boi: [2.6, 5.2],
   };
 
   groups.forEach((groupSize, groupIndex) => {

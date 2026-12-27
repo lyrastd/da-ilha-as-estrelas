@@ -218,6 +218,217 @@ function mergeSkinnedBody(
   return { geometry: merged, triangles: indices.length / 3 };
 }
 
+/**
+ * Rostos variados (Camada 7 · v14, pedido do Thiago): traços
+ * procedurais presos ao osso Head — olhos com íris de cor
+ * própria, sobrancelha, nariz e boca de cada morador, mais o
+ * traço que o distingue (barba, bigode, óculos, sardas,
+ * brincos, blush). Uma malha só com cor por vértice por
+ * morador; segue a cabeça na animação sem custo de osso novo.
+ */
+interface FaceStyle {
+  iris: number;
+  eyeScale: number;
+  browAngle: number;
+  browThick: number;
+  noseScale: number;
+  mouthWidth: number;
+  beard?: 'cheia' | 'cavanhaque' | 'branca';
+  mustache?: boolean;
+  glasses?: 'retangular' | 'redondo';
+  freckles?: boolean;
+  earrings?: boolean;
+  blush?: boolean;
+}
+
+const FACE_STYLES: Record<string, FaceStyle> = {
+  marta: {
+    iris: 0x4a2c14, eyeScale: 1, browAngle: 0.08, browThick: 1,
+    noseScale: 0.95, mouthWidth: 1, glasses: 'retangular',
+    earrings: true,
+  },
+  rui: {
+    iris: 0x2e1c0e, eyeScale: 0.92, browAngle: -0.14, browThick: 1.35,
+    noseScale: 1.12, mouthWidth: 0.9, beard: 'cheia',
+  },
+  lina: {
+    iris: 0x3a5a2e, eyeScale: 1.12, browAngle: 0.16, browThick: 0.8,
+    noseScale: 0.88, mouthWidth: 1.08, freckles: true, blush: true,
+  },
+  tomas: {
+    iris: 0x241408, eyeScale: 0.95, browAngle: -0.06, browThick: 1.5,
+    noseScale: 1.18, mouthWidth: 0.95, mustache: true,
+  },
+  bia: {
+    iris: 0x1c1008, eyeScale: 1.15, browAngle: 0.2, browThick: 0.9,
+    noseScale: 0.9, mouthWidth: 1.12, earrings: true, blush: true,
+  },
+  caio: {
+    iris: 0x3a2410, eyeScale: 1, browAngle: -0.1, browThick: 1.15,
+    noseScale: 1, mouthWidth: 1, beard: 'cavanhaque',
+  },
+  nara: {
+    iris: 0x2e4a5a, eyeScale: 1.05, browAngle: 0.12, browThick: 0.85,
+    noseScale: 0.92, mouthWidth: 1.02, glasses: 'redondo',
+  },
+  otto: {
+    iris: 0x4a3a26, eyeScale: 0.9, browAngle: 0.04, browThick: 1.25,
+    noseScale: 1.08, mouthWidth: 0.92, beard: 'branca',
+    glasses: 'redondo',
+  },
+};
+
+function buildFace(
+  def: (typeof NPC_DEFINITIONS)[number],
+): THREE.Mesh {
+  const style = FACE_STYLES[def.id] ?? FACE_STYLES.marta;
+  const hair = def.palette[2];
+  const skin = def.palette[3];
+  const geos: THREE.BufferGeometry[] = [];
+  const add = (
+    geo: THREE.BufferGeometry, color: number,
+    x: number, y: number, z: number,
+    rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1,
+  ) => {
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(x, y, z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+      new THREE.Vector3(sx, sy, sz),
+    );
+    geo.applyMatrix4(m);
+    const c = new THREE.Color(color);
+    const count = geo.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geos.push(geo);
+  };
+  const sph = (r: number) => new THREE.SphereGeometry(r, 8, 6);
+  const box = (x: number, y: number, z: number) =>
+    new THREE.BoxGeometry(x, y, z);
+  const cone = (r: number, h: number) => new THREE.ConeGeometry(r, h, 7);
+
+  for (const side of [-1, 1]) {
+    const ex = side * 0.052;
+    // Olho: branco, íris da cor dele e brilho.
+    add(sph(0.021 * style.eyeScale), 0xf6f1e6, ex, 0.028, 0.004,
+      0, 0, 0, 1, 0.92, 0.55);
+    add(sph(0.0115 * style.eyeScale), style.iris, ex, 0.028, 0.016,
+      0, 0, 0, 1, 1, 0.5);
+    add(sph(0.004), 0xffffff, ex + 0.004, 0.034, 0.022);
+    // Pálpebra/cílio superior fino.
+    add(box(0.042 * style.eyeScale, 0.006, 0.008), hair,
+      ex, 0.047, 0.01, 0, 0, side * -0.08);
+    // Sobrancelha com ângulo e espessura próprios.
+    add(box(0.05, 0.009 * style.browThick, 0.01), hair,
+      ex, 0.072, 0.008, 0, 0, side * style.browAngle);
+    if (style.blush) {
+      add(sph(0.026), 0xd88a72, side * 0.082, -0.028, -0.002,
+        0, side * 0.5, 0, 1, 0.62, 0.35);
+    }
+    if (style.freckles) {
+      for (let i = 0; i < 5; i++) {
+        add(sph(0.0045), 0x9a6238,
+          side * (0.04 + (i % 3) * 0.022),
+          -0.018 - Math.floor(i / 3) * 0.016, 0.012 - (i % 3) * 0.003);
+      }
+    }
+    if (style.earrings) {
+      add(new THREE.TorusGeometry(0.02, 0.0045, 6, 14), 0xd8b84e,
+        side * 0.128, -0.045, -0.01, 0, Math.PI / 2, 0);
+    }
+    if (style.glasses) {
+      const frame = 0x2e2620;
+      if (style.glasses === 'redondo') {
+        add(new THREE.TorusGeometry(0.036, 0.0045, 6, 18), frame,
+          ex, 0.03, 0.026);
+      } else {
+        add(box(0.078, 0.006, 0.006), frame, ex, 0.062, 0.026);
+        add(box(0.078, 0.006, 0.006), frame, ex, -0.002, 0.026);
+        add(box(0.006, 0.064, 0.006), frame, ex - 0.039, 0.03, 0.026);
+        add(box(0.006, 0.064, 0.006), frame, ex + 0.039, 0.03, 0.026);
+      }
+      // Haste até a orelha.
+      add(box(0.006, 0.006, 0.13), frame,
+        side * 0.118, 0.045, -0.04);
+    }
+  }
+  if (style.glasses) {
+    add(box(0.036, 0.006, 0.006), 0x2e2620, 0, 0.048, 0.026);
+  }
+  // Nariz com tamanho próprio e sombra sob ele.
+  add(cone(0.02 * style.noseScale, 0.055 * style.noseScale),
+    skin, 0, -0.012, 0.02, Math.PI / 2 + 0.35, 0, 0, 0.85, 1, 1);
+  add(sph(0.016 * style.noseScale), skin, 0, -0.034, 0.026,
+    0, 0, 0, 1.15, 0.62, 0.8);
+  // Boca: lábio com largura própria.
+  const mw = 0.038 * style.mouthWidth;
+  add(box(mw * 2, 0.009, 0.01), 0xa85a4c, 0, -0.072, 0.012,
+    0.1, 0, 0);
+  add(box(mw * 1.5, 0.007, 0.01), 0xc47a68, 0, -0.082, 0.014,
+    0.1, 0, 0);
+  if (style.mustache || style.beard) {
+    const beardColor = style.beard === 'branca' ? 0xd8d2c8 : hair;
+    // Bigode sobre a boca.
+    for (const side of [-1, 1]) {
+      add(box(0.042, 0.014, 0.014), beardColor,
+        side * 0.024, -0.058, 0.02, 0.15, 0, side * -0.28);
+    }
+    if (style.beard === 'cheia' || style.beard === 'branca') {
+      // Barba cobrindo mandíbula e queixo.
+      add(sph(0.105), beardColor, 0, -0.115, -0.018,
+        0.25, 0, 0, 1.02, 0.95, 0.92);
+      add(cone(0.07, 0.16), beardColor, 0, -0.2, 0.005,
+        Math.PI + 0.15, 0, 0, 1, 1, 0.8);
+      for (const side of [-1, 1]) {
+        add(box(0.03, 0.13, 0.05), beardColor,
+          side * 0.105, -0.055, -0.015, 0, 0, side * 0.12);
+      }
+    } else if (style.beard === 'cavanhaque') {
+      add(sph(0.045), beardColor, 0, -0.125, 0.012,
+        0.2, 0, 0, 0.95, 1.1, 0.7);
+    }
+  }
+  // Mescla manual (posição/normal/cor/índice) numa malha só.
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  for (const geo of geos) {
+    const pos = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    const col = geo.attributes.color;
+    const base = positions.length / 3;
+    for (let i = 0; i < pos.count; i++) {
+      positions.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+      normals.push(nor.getX(i), nor.getY(i), nor.getZ(i));
+      colors.push(col.getX(i), col.getY(i), col.getZ(i));
+    }
+    const idx = geo.index;
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) indices.push(base + idx.getX(i));
+    } else {
+      for (let i = 0; i < pos.count; i++) indices.push(base + i);
+    }
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position',
+    new THREE.Float32BufferAttribute(positions, 3));
+  merged.setAttribute('normal',
+    new THREE.Float32BufferAttribute(normals, 3));
+  merged.setAttribute('color',
+    new THREE.Float32BufferAttribute(colors, 3));
+  merged.setIndex(indices);
+  const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.9, metalness: 0,
+  }));
+  mesh.name = `rosto-${def.id}`;
+  mesh.castShadow = false;
+  return mesh;
+}
+
 export class VillageNpcs {
   readonly group = new THREE.Group();
   private states: NpcState[] = NPC_DEFINITIONS.map((_, i) => createNpcState(i));
@@ -325,6 +536,19 @@ export class VillageNpcs {
     const root = new THREE.Group();
     root.name = `morador-${def.id}`;
     root.add(model);
+    // Rosto variado (v14): nasce na frente da cabeça e o osso
+    // Head adota — acompanha gesto, aceno e conversa.
+    const face = buildFace(def);
+    face.position.set(0, def.height * 0.905, 0.108);
+    root.add(face);
+    let headBone: THREE.Object3D | null = null;
+    model.traverse((object) => {
+      if (object.name === 'Head') headBone = object;
+    });
+    if (headBone) {
+      root.updateMatrixWorld(true);
+      (headBone as THREE.Object3D).attach(face);
+    }
     // Rótulo do nome (v12/v13): nasce invisível; só aparece para
     // conhecido, mirado e dentro do alcance ajustado.
     const { sprite: label, material: labelMaterial } = nameLabelSprite(def.name);

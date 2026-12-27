@@ -179,6 +179,9 @@ export const ISLAND_PROFILES: Record<IslandId, IslandProfile> = {
       caranguejo: 5, gaivota: 4, tartaruga: 2, porco: 5, peixe: 6,
       lagarto: 2, cabra: 3, garca: 2, borboleta: 2,
       onca: 1, javali: 2,
+      // Selvagens novos (v14); doméstico só mora na vila.
+      cobra: 2, macaco: 3, boi: 2,
+      cachorro: 0, gato: 0, papagaio: 0,
     },
     coast: ORIGIN_COAST,
   },
@@ -208,6 +211,9 @@ export const ISLAND_PROFILES: Record<IslandId, IslandProfile> = {
       lagarto: 1, cabra: 2, garca: 1, borboleta: 2,
       // Vila habitada: onça não mora aqui; javali só na borda.
       onca: 0, javali: 1,
+      // Domésticos da vila + selvagens nas bordas (v14).
+      cachorro: 3, gato: 2, papagaio: 2,
+      cobra: 1, macaco: 2, boi: 2,
     },
     coast: VILLAGE_COAST,
   },

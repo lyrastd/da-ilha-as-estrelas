@@ -77,6 +77,10 @@ const ROOFS: MatKey[] = ['roofA', 'roofB', 'roofC', 'roofA'];
 export const VILLAGE_SHIPS = [
   { x: -8.2, z: 90, tankX: -5.4, tankZ: 90 },
   { x: 8.2, z: 84, tankX: 5.4, tankZ: 84 },
+  // v14: outro modelo de navio (importado livre), atracado ao
+  // lado do primeiro para o Thiago comparar e decidir qual
+  // deixar — opcional de usar, mesmos recursos dos anteriores.
+  { x: -17.6, z: 90, tankX: -14.8, tankZ: 90 },
 ] as const;
 
 export interface VillageSupportHit {

@@ -2483,3 +2483,100 @@ apareceu mirando, sumiu desviando a mira e voltou mirando de
 novo. Inconclusivo até o olho do Thiago no aparelho real:
 sensação de fluidez, valores dos ajustes e pé em cada relevo
 andando a rotina inteira.
+
+## Camada 7 · v14 — editor de altura dos moradores
+
+O Thiago apontou o tornozelo dos moradores ainda coberto e pediu
+regular ele mesmo antes de qualquer ajuste no projeto, como no
+editor de encaixe da mão. Editor novo em `editor-moradores/`
+(fonte) gerando HTML único em `publish/editor-moradores/`
+(`scripts/build-editor-moradores.mjs`), publicado junto como
+`editor-moradores/` ao lado do `editor/` de encaixe. Selo
+Camada 7 · v14 no editor e no jogo (lote completo abaixo).
+
+O morador nasce posicionado exatamente como em `src/npcs.ts`
+(escala para a altura dele, pé do modelo cru em y=0, raiz sobre
+a superfície) sobre piso, calçada ou ponte com topo exato em
+y=0, parado ou andando, vista do jogo, close dos pés ou de
+lado, plano da superfície e régua em cm. O único ajuste é a
+altura extra do corpo em relação à superfície, por modelo
+(homem/mulher), com slider, passos de 1 mm/1 cm, medida do
+ponto mais baixo do corpo na animação e exportação em JSON
+(`moradores.alturaExtra.homem/mulher`, em metros, 0 = como
+está no jogo) para colar no chat. **Nenhum ajuste de altura
+foi aplicado no jogo** — ele regula primeiro e o número dele
+entra exato depois, como os JSONs do editor de encaixe.
+
+Bancada `preview-mao/v87-editor-moradores.mjs`: editor abriu
+com selo v14, Marta no piso na vista do jogo, close dos pés na
+ponte andando, slider em +12 cm refletindo no JSON exportado
+e zerando de volta. Inconclusivo até o olho do Thiago: o valor
+que descobre o tornozelo sem flutuar, nos dois modelos.
+
+## Camada 7 · v14 — rostos, bichos importados, sexo, ajustes e outro navio
+
+Mesmo lote do editor de altura, pedidos do Thiago:
+
+- **Rostos variados nos moradores**: traços procedurais presos
+  ao osso `Head` (acompanham gesto, aceno e conversa), uma
+  malha mesclada com cor por vértice por morador — olhos com
+  branco/íris/brilho, pálpebra, sobrancelha, nariz e boca
+  próprios; Marta e Nara de óculos, Rui de barba cheia, Otto
+  de barba branca e óculos, Tomás de bigode, Caio de
+  cavanhaque, Lina de sardas, Bia de argolas. Paleta, altura,
+  temperamento, rotina, percepção e sincronia andar/velocidade
+  preservados.
+- **Todos os bichos terrestres com modelo importado livre**,
+  mesmo tratamento dos moradores: licença CC0 conferida nas
+  páginas dos autores (Quaternius via Poly Pizza; Kit Fauna
+  Ameaçada Low Poly, LICENSE CC0 1.0 no repositório),
+  enxugados por `scripts/enxugar-bichos.py`, animações
+  variadas por estado/velocidade (idle, andar, correr, comer,
+  atacar quando há clipe; balanço corporal onde o modelo não
+  tem clipe de andar). 18 GLBs somam 1.090.272 bytes.
+  Percepção como processo, comportamento, caça, carcaça
+  (inteira importada deitada; sem couro/esqueleto procedurais),
+  sons e LOD preservados; procedural continua reserva se o
+  GLB falhar. **Vida marinha não trocou**: segue o sistema
+  instanciado próprio (186 bichos/10 espécies).
+- **Domésticos novos** na vila: cachorros (acompanham o jogador
+  calmo a alguns metros), gatos e papagaios (circulam a vila/
+  telhados). **Selvagens novos**: cobras e bois/vacas
+  defensivos, macacos em bando com alarme social (não sobem em
+  árvore nesta entrega). 17 espécies; população redistribuída
+  uma vez no save antigo (`ANIMAL_POPULATION_VERSION` 12) sem
+  apagar inventário, construções, livro ou buracos. Sons novos
+  por evento: latido, miado, grito de papagaio, chiado,
+  tagarelice e mugido.
+- **Sexo oposto para todos**: nome por sexo nos avisos
+  (cachorro/cadela, gato/gata, boi/vaca, bode/cabra…); só
+  boi/vaca troca o modelo, o restante muda detalhe (fêmea um
+  pouco menor e mais clara, coleira azul/vermelha em cachorro
+  e gato, papagaia apagada, cobra fêmea mais grossa, chifres/
+  barba do bode).
+- **Ajustes legíveis**: cada indicador rotula as pontas
+  (◀ Desempenho × Qualidade ▶ quando aplicável; descritivas
+  onde não é desempenho × qualidade) e o potencial de impacto
+  computacional (●○○ baixo, ●●○ médio, ●●● alto).
+- **Outro modelo de navio livre, sem excluir o anterior**:
+  "ship-large" do Pirate Kit 2.1 de Kenney
+  (kenney.nl/assets/pirate-kit), CC0 conferida na página do
+  autor e no LICENSE do pacote, enxugado para 112.788 bytes /
+  1.849 triângulos. Terceiro casco atracado ao lado do
+  primeiro no porto, opcional de usar, para o Thiago decidir
+  qual deixar. Mesmo tipo `navio`, mesmos recursos: convés
+  andável, leme/alavanca/freio/timão, tanque roubável em
+  F/ENCHER (E só leme), sino/luzes e reposição, âncora em G,
+  vela em T combinável com motor, colisão, ondas, fogo e
+  save (save antigo com 2 tanques ganha o terceiro cheio).
+  Animado por código amarrado ao estado real: velas do modelo
+  desenrolam com o mesmo `amount` da vela anterior, bandeiras
+  ondulam com o vento do clima, casco balança nas ondas pelo
+  referencial comum. Se o GLB falhar, entra o casco anterior
+  de reserva — nunca um navio sem recursos.
+
+Inconclusivo até o olho do Thiago no aparelho: leitura dos
+rostos, orientação/escala dos bichos novos no jogo, cabra
+(ovelha com chifres/barba), gato (gato-maracajá com coleira),
+gaivota (albatroz) e garça (soco-boi), e a comparação dos
+navios lado a lado.

@@ -100,6 +100,19 @@ const PATHS: Record<string, string> = {
   javali:
     '<ellipse cx="29" cy="35" rx="20" ry="13" fill="#4c3826"/><circle cx="49" cy="31" r="10" fill="#5d4630"/><ellipse cx="57" cy="35" rx="4" ry="5" fill="#a87a68"/><path d="M50 38 C54 34 54 28 51 24 M45 39 C48 35 48 30 46 26" stroke="#f7ecd2" stroke-width="3.6" fill="none"/><path d="M22 23 l4 -9 l4 8 l5 -10 l4 9" fill="#2e2014"/><path d="M18 47 L17 58 M39 47 L40 58" stroke="#463222" stroke-width="6"/><circle cx="51" cy="29" r="1.9" fill="#1e140c"/>',
 
+  cachorro:
+    '<ellipse cx="29" cy="36" rx="18" ry="12" fill="#c98a4e"/><circle cx="48" cy="29" r="10" fill="#d89a5a"/><path d="M41 21 l-2 -10 l9 5 M53 20 l3 -9 l5 8" fill="#b87a3e"/><ellipse cx="56" cy="34" rx="5" ry="4" fill="#e8c9a0"/><path d="M12 30 C5 24 4 16 9 11" stroke="#c98a4e" stroke-width="6" fill="none"/><path d="M18 47 L17 58 M39 47 L40 58" stroke="#b87a3e" stroke-width="6"/><circle cx="50" cy="27" r="1.9" fill="#2e1c10"/><circle cx="59" cy="32" r="2.2" fill="#2e1c10"/>',
+  gato:
+    '<ellipse cx="29" cy="37" rx="17" ry="11" fill="#8a8f96"/><circle cx="48" cy="30" r="9" fill="#9aa0a6"/><path d="M41 24 l-2 -10 l9 6 M52 23 l2 -10 l7 8" fill="#7a7f86"/><path d="M13 34 C4 32 2 22 7 15" stroke="#8a8f96" stroke-width="5" fill="none"/><path d="M20 28 q4 6 0 12 M30 27 q4 7 0 13" stroke="#5d6268" stroke-width="3" fill="none"/><path d="M18 47 L17 58 M38 47 L39 58" stroke="#7a7f86" stroke-width="6"/><circle cx="50" cy="28" r="1.9" fill="#1e2a1a"/>',
+  papagaio:
+    '<ellipse cx="30" cy="34" rx="15" ry="17" fill="#3f9e4d"/><path d="M18 26 C10 36 12 48 20 54 C24 44 24 34 18 26" fill="#2e7d3a"/><circle cx="42" cy="18" r="9" fill="#57b864"/><path d="M49 15 C57 14 59 21 53 26 C50 22 48 19 49 15" fill="#e8d8c8"/><path d="M22 48 L14 62 L26 56 L30 63 L32 50" fill="#2e6db0"/><circle cx="44" cy="16" r="2" fill="#14240f"/>',
+  cobra:
+    '<path d="M8 50 C20 38 34 52 44 40 C50 33 46 24 54 20" stroke="#5d7a3a" stroke-width="9" fill="none"/><path d="M14 46 q6 -6 12 0 M30 47 q6 -6 12 0" stroke="#3e5526" stroke-width="3.4" fill="none"/><ellipse cx="56" cy="19" rx="7" ry="5" fill="#6e8a44"/><path d="M62 19 l7 -3 M62 19 l7 3" stroke="#c93a3a" stroke-width="2.4"/><circle cx="58" cy="17" r="1.8" fill="#1e2a10"/>',
+  macaco:
+    '<ellipse cx="30" cy="38" rx="16" ry="14" fill="#7a5a3e"/><circle cx="47" cy="26" r="11" fill="#8a6a4a"/><ellipse cx="49" cy="29" rx="7" ry="6" fill="#d8b896"/><circle cx="37" cy="24" r="5" fill="#8a6a4a"/><path d="M15 32 C5 28 3 16 10 10" stroke="#7a5a3e" stroke-width="5" fill="none"/><path d="M20 50 L16 60 M38 50 L42 60" stroke="#6e4c30" stroke-width="6"/><circle cx="46" cy="24" r="1.8" fill="#2e1c10"/><circle cx="53" cy="24" r="1.8" fill="#2e1c10"/>',
+  boi:
+    '<ellipse cx="28" cy="36" rx="19" ry="13" fill="#8a6a52"/><circle cx="49" cy="30" r="10" fill="#9a7a5e"/><path d="M41 22 C36 13 28 11 24 16 M55 21 C57 12 52 7 46 9" stroke="#e8dcc0" stroke-width="4" fill="none"/><ellipse cx="56" cy="36" rx="5" ry="6" fill="#c9a88a"/><path d="M18 48 L17 59 M38 48 L39 59" stroke="#7a5c44" stroke-width="6"/><circle cx="51" cy="27" r="1.9" fill="#2e1c10"/>',
+
   // --- Ferramentas -----------------------------------------------------
   machado:
     '<path d="M22 58 L39 15" stroke="#7a5230" stroke-width="7"/><path d="M33 6 L57 12 L52 30 L35 25 Z" fill="#8d8578"/><path d="M33 6 L45 17 L35 25 Z" fill="#a79c8c"/><path d="M34 24 l7 3" stroke="#c2a878" stroke-width="4"/>',

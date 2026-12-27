@@ -964,6 +964,64 @@ class SoundEngine {
           gain: 0.18, pos, range: 50,
         });
         break;
+      case 'cachorro':
+        // Latido curto gerado: dois pulsos ásperos.
+        this.tone('bicho-cachorro', {
+          freq: urgent ? 520 : 440, dur: 0.11, gain: 0.16,
+          type: 'square', slideTo: 300, pos, range: 55,
+        });
+        this.tone('bicho-cachorro', {
+          freq: urgent ? 560 : 470, dur: 0.1, gain: 0.13,
+          type: 'square', slideTo: 320, pos, range: 55, delay: 0.16,
+        });
+        break;
+      case 'gato':
+        // Miado: senóide que sobe e desce.
+        this.tone('bicho-gato', {
+          freq: urgent ? 760 : 640, dur: urgent ? 0.42 : 0.34,
+          gain: 0.11, type: 'sine', slideTo: urgent ? 480 : 520,
+          pos, range: 40,
+        });
+        break;
+      case 'papagaio':
+        // Grito de papagaio: áspero e descendente.
+        this.tone('bicho-papagaio', {
+          freq: urgent ? 1900 : 1600, dur: 0.22, gain: 0.1,
+          type: 'sawtooth', slideTo: 900, pos, range: 55,
+        });
+        this.noise('bicho-papagaio', {
+          dur: 0.18, freq: 3400, sweepTo: 1800, gain: 0.06,
+          pos, range: 45,
+        });
+        break;
+      case 'cobra':
+        // Chiado de aviso, sem voz.
+        this.noise('bicho-cobra', {
+          dur: urgent ? 0.55 : 0.4, freq: 5200, sweepTo: 3800,
+          type: 'highpass', gain: urgent ? 0.11 : 0.07, pos, range: 30,
+        });
+        break;
+      case 'macaco':
+        // Tagarelice: pulsos rápidos alternando altura.
+        for (let i = 0; i < (urgent ? 5 : 3); i++) {
+          this.tone('bicho-macaco', {
+            freq: i % 2 ? 980 : 1240, dur: 0.07, gain: 0.09,
+            type: 'triangle', slideTo: 700, pos, range: 50,
+            delay: i * 0.09,
+          });
+        }
+        break;
+      case 'boi':
+        // Mugido grave e longo.
+        this.tone('bicho-boi', {
+          freq: urgent ? 150 : 132, dur: urgent ? 0.8 : 0.65,
+          gain: 0.2, type: 'sawtooth', slideTo: 96, pos, range: 65,
+        });
+        this.noise('bicho-boi', {
+          dur: 0.5, freq: 380, sweepTo: 170, type: 'lowpass',
+          gain: 0.1, pos, range: 60,
+        });
+        break;
       default:
         break; // borboleta: sem som, como no mapa
     }

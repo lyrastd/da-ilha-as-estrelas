@@ -250,8 +250,9 @@ export function consumeMotorFuel(
 }
 
 // --- Navios do porto: tanque roubável -------------------------------
-/** Navios atracados no porto da vila. */
-export const SHIP_COUNT = 2;
+/** Navios atracados no porto da vila: os dois anteriores e,
+ * desde a v14, o modelo importado ao lado para comparar. */
+export const SHIP_COUNT = 3;
 /** Capacidade do tanque de cada navio (unidades). */
 export const SHIP_TANK_CAPACITY = 60;
 /** Reposição do tanque do navio: unidades por segundo real. */

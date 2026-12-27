@@ -40,6 +40,8 @@ export const SOUND_EVENTS = [
   'bicho-caranguejo', 'bicho-tartaruga', 'bicho-lagarto',
   'bicho-peixe', 'bicho-atingido', 'bicho-morto', 'bicho-fosso',
   'bicho-fuga',
+  'bicho-cachorro', 'bicho-gato', 'bicho-papagaio',
+  'bicho-cobra', 'bicho-macaco', 'bicho-boi',
   // Subir em bicho maior (v11): peso, susto e queda do dorso
   'bicho-subir', 'bicho-peso', 'bicho-cair',
   // Camada 6 · v11: tato ao encostar e queimadura de tocha

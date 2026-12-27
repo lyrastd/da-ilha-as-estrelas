@@ -20,6 +20,17 @@ interface ControlDef {
   group: string;
   label: string;
   note: string;
+  /**
+   * Pontas do controle (pedido do Thiago): qual lado é
+   * desempenho e qual é qualidade, quando aplicável — nos de
+   * gosto, o que cada ponta faz. Renderizadas sob o slider.
+   */
+  ends: [string, string];
+  /**
+   * Potencial de impacto computacional do ajuste (pedido do
+   * Thiago): quanto ele pesa no quadro quando sobe.
+   */
+  impact: 'baixo' | 'médio' | 'alto';
   min: number;
   max: number;
   step: number;
@@ -36,6 +47,7 @@ const CONTROLS: ControlDef[] = [
     key: 'resolutionScale', group: 'Qualidade da imagem',
     label: 'Resolução interna',
     note: 'Nitidez do mundo 3D. Com o dinâmico ligado fica travado e quem manda é a adaptação; desligado, é exato.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'alto',
     min: 50, max: 100, step: 1,
     toSlider: (s) => s.resolutionScale * 100,
     fromSlider: (s, v) => { s.resolutionScale = v / 100; },
@@ -45,6 +57,7 @@ const CONTROLS: ControlDef[] = [
     key: 'pixelDensityCap', group: 'Qualidade da imagem',
     label: 'Densidade de pixels',
     note: 'Quantos pixels reais a tela usa. Maior é mais nítido e mais pesado.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'alto',
     min: 0.75, max: 3, step: 0.05,
     toSlider: (s) => s.pixelDensityCap,
     fromSlider: (s, v) => { s.pixelDensityCap = v; },
@@ -54,6 +67,7 @@ const CONTROLS: ControlDef[] = [
     key: 'sharpnessIntensity', group: 'Qualidade da imagem',
     label: 'Intensidade da nitidez',
     note: 'Realce de borda na ampliação. Com o dinâmico ligado fica travado e acompanha o degrau sozinho; desligado, vale exatamente este valor.',
+    ends: ['◀ Sem realce', 'Realce forte ▶'], impact: 'baixo',
     min: 0, max: 100, step: 1,
     toSlider: (s) => s.sharpnessIntensity * 100,
     fromSlider: (s, v) => { s.sharpnessIntensity = v / 100; },
@@ -65,6 +79,7 @@ const CONTROLS: ControlDef[] = [
     key: 'soundVolume', group: 'Som',
     label: 'Volume dos efeitos',
     note: 'Mar, mata, fogo, bichos, impactos e interface. O som só começa depois do primeiro toque ou tecla.',
+    ends: ['◀ Mudo', 'Alto ▶'], impact: 'baixo',
     min: 0, max: 100, step: 1,
     toSlider: (s) => s.soundVolume * 100,
     fromSlider: (s, v) => { s.soundVolume = v / 100; },
@@ -74,6 +89,7 @@ const CONTROLS: ControlDef[] = [
     key: 'brightness', group: 'Qualidade da imagem',
     label: 'Brilho',
     note: 'Exposição geral da cena, de dia e de noite.',
+    ends: ['◀ Escuro', 'Claro ▶'], impact: 'baixo',
     min: 65, max: 145, step: 1,
     toSlider: (s) => s.brightness * 100,
     fromSlider: (s, v) => { s.brightness = v / 100; },
@@ -83,6 +99,7 @@ const CONTROLS: ControlDef[] = [
     key: 'fieldOfView', group: 'Qualidade da imagem',
     label: 'Campo de visão',
     note: 'Quanto da ilha cabe na tela. Maior enxerga mais para os lados.',
+    ends: ['◀ Estreito', 'Amplo ▶'], impact: 'médio',
     min: 52, max: 102, step: 1,
     toSlider: (s) => s.fieldOfView,
     fromSlider: (s, v) => { s.fieldOfView = v; },
@@ -92,6 +109,7 @@ const CONTROLS: ControlDef[] = [
     key: 'shadowMapSize', group: 'Sombra',
     label: 'Qualidade da sombra',
     note: 'Tamanho do mapa de sombra. Desligada some com a sombra do sol.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'alto',
     min: 0, max: SHADOW_MAP_SIZES.length - 1, step: 1,
     toSlider: (s) => Math.max(0, SHADOW_MAP_SIZES.indexOf(
       s.shadowMapSize as typeof SHADOW_MAP_SIZES[number],
@@ -103,6 +121,7 @@ const CONTROLS: ControlDef[] = [
     key: 'shadowBlur', group: 'Sombra',
     label: 'Borda da sombra',
     note: '0 é nítida, 1 é a suave atual; acima disso borra mais.',
+    ends: ['◀ Nítida', 'Suave ▶'], impact: 'baixo',
     min: 0, max: 10, step: 0.25,
     toSlider: (s) => s.shadowBlur,
     fromSlider: (s, v) => { s.shadowBlur = v; },
@@ -116,6 +135,7 @@ const CONTROLS: ControlDef[] = [
     key: 'shadowDistance', group: 'Sombra',
     label: 'Alcance da sombra',
     note: 'Até onde a sombra acompanha você. Alcance menor concentra a qualidade perto.',
+    ends: ['◀ Desempenho', 'Alcance ▶'], impact: 'alto',
     min: 30, max: 140, step: 2,
     toSlider: (s) => s.shadowDistance,
     fromSlider: (s, v) => { s.shadowDistance = v; },
@@ -125,6 +145,7 @@ const CONTROLS: ControlDef[] = [
     key: 'vegetationDistance', group: 'Distâncias de desenho',
     label: 'Vegetação e fontes',
     note: 'Gramas, mato, flores, raízes e recursos coletáveis longe.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'alto',
     min: 30, max: 200, step: 5,
     toSlider: (s) => s.vegetationDistance * 100,
     fromSlider: (s, v) => { s.vegetationDistance = v / 100; },
@@ -134,6 +155,7 @@ const CONTROLS: ControlDef[] = [
     key: 'animalDetailDistance', group: 'Distâncias de desenho',
     label: 'Detalhe dos bichos',
     note: 'Pernas, pinças, olhos, orelhas e cauda aparecem até aqui.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 10, max: 180, step: 5,
     toSlider: (s) => s.animalDetailDistance,
     fromSlider: (s, v) => { s.animalDetailDistance = v; },
@@ -143,6 +165,7 @@ const CONTROLS: ControlDef[] = [
     key: 'animalDrawDistance', group: 'Distâncias de desenho',
     label: 'Bichos terrestres longe',
     note: 'Além daqui o bicho terrestre sai do desenho; a simulação continua.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 35, max: 420, step: 5,
     toSlider: (s) => s.animalDrawDistance,
     fromSlider: (s, v) => { s.animalDrawDistance = v; },
@@ -152,6 +175,7 @@ const CONTROLS: ControlDef[] = [
     key: 'billboardDistance', group: 'Distâncias de desenho',
     label: 'Billboard distante',
     note: 'A partir daqui árvore, pedra grande e estrutura viram a imagem deles mesmos; perto, modelo de verdade. Menor troca mais cedo e alivia.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'alto',
     min: 30, max: 160, step: 2,
     toSlider: (s) => s.billboardDistance,
     fromSlider: (s, v) => { s.billboardDistance = v; },
@@ -161,6 +185,7 @@ const CONTROLS: ControlDef[] = [
     key: 'billboardQuality', group: 'Distâncias de desenho',
     label: 'Qualidade do billboard',
     note: 'Densidade do vapor das nuvens e firmeza da silhueta distante. Maior é mais bonito e um pouco mais pesado.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 50, max: 150, step: 5,
     toSlider: (s) => s.billboardQuality * 100,
     fromSlider: (s, v) => { s.billboardQuality = v / 100; },
@@ -170,6 +195,7 @@ const CONTROLS: ControlDef[] = [
     key: 'fogNear', group: 'Névoa e vista',
     label: 'Névoa começa',
     note: 'Distância em que a névoa começa a lavar a paisagem.',
+    ends: ['◀ Desempenho', 'Vista aberta ▶'], impact: 'médio',
     min: 15, max: 300, step: 5,
     toSlider: (s) => s.fogNear,
     fromSlider: (s, v) => {
@@ -182,6 +208,7 @@ const CONTROLS: ControlDef[] = [
     key: 'fogFar', group: 'Névoa e vista',
     label: 'Vista fecha na névoa',
     note: 'Distância em que a névoa fecha a vista por completo.',
+    ends: ['◀ Desempenho', 'Vista aberta ▶'], impact: 'médio',
     min: 80, max: 1000, step: 10,
     toSlider: (s) => s.fogFar,
     fromSlider: (s, v) => {
@@ -194,6 +221,7 @@ const CONTROLS: ControlDef[] = [
     key: 'cloudAmount', group: 'Ambiente',
     label: 'Nuvens',
     note: 'Presença das nuvens no céu. Em 0%, o céu fica limpo.',
+    ends: ['◀ Céu limpo', 'Muitas nuvens ▶'], impact: 'médio',
     min: 0, max: 100, step: 5,
     toSlider: (s) => s.cloudAmount * 100,
     fromSlider: (s, v) => { s.cloudAmount = v / 100; },
@@ -203,6 +231,7 @@ const CONTROLS: ControlDef[] = [
     key: 'oceanShine', group: 'Ambiente',
     label: 'Brilho do oceano',
     note: 'Reflexo das ondas e espuma na superfície.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 0, max: 200, step: 5,
     toSlider: (s) => s.oceanShine * 100,
     fromSlider: (s, v) => { s.oceanShine = v / 100; },
@@ -212,6 +241,7 @@ const CONTROLS: ControlDef[] = [
     key: 'starBrightness', group: 'Ambiente',
     label: 'Estrelas à noite',
     note: 'Brilho das estrelas quando escurece.',
+    ends: ['◀ Apagadas', 'Brilhantes ▶'], impact: 'baixo',
     min: 0, max: 200, step: 5,
     toSlider: (s) => s.starBrightness * 100,
     fromSlider: (s, v) => { s.starBrightness = v / 100; },
@@ -221,6 +251,7 @@ const CONTROLS: ControlDef[] = [
     key: 'npcPopulation', group: 'Moradores da vila',
     label: 'População de moradores',
     note: 'Quantos moradores vivem na vila. Reduzir é o alívio mais direto: menos animação, desenho, sombra e percepção.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'alto',
     min: 0, max: 8, step: 1,
     toSlider: (s) => s.npcPopulation,
     fromSlider: (s, v) => { s.npcPopulation = Math.round(v); },
@@ -230,6 +261,7 @@ const CONTROLS: ControlDef[] = [
     key: 'npcDrawDistance', group: 'Moradores da vila',
     label: 'Moradores desenhados até',
     note: 'Além daqui o corpo sai do desenho e da animação; a rotina continua espaçada e ele volta ao aproximar.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 25, max: 200, step: 5,
     toSlider: (s) => s.npcDrawDistance,
     fromSlider: (s, v) => { s.npcDrawDistance = v; },
@@ -239,6 +271,7 @@ const CONTROLS: ControlDef[] = [
     key: 'npcAnimationDistance', group: 'Moradores da vila',
     label: 'Animação cheia até',
     note: 'Perto disso o gesto anima a cada quadro; mais longe a taxa cai em faixas com o tempo acumulado, sem mudar a velocidade.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 8, max: 90, step: 2,
     toSlider: (s) => s.npcAnimationDistance,
     fromSlider: (s, v) => { s.npcAnimationDistance = v; },
@@ -248,6 +281,7 @@ const CONTROLS: ControlDef[] = [
     key: 'npcShadowDistance', group: 'Moradores da vila',
     label: 'Sombra dos moradores até',
     note: 'Morador longe não entra no mapa de sombra. Em 0 m, nenhum morador projeta sombra.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 0, max: 90, step: 2,
     toSlider: (s) => s.npcShadowDistance,
     fromSlider: (s, v) => { s.npcShadowDistance = v; },
@@ -257,6 +291,7 @@ const CONTROLS: ControlDef[] = [
     key: 'npcLogicDistance', group: 'Moradores da vila',
     label: 'Pensamento em tempo real até',
     note: 'Percepção e rotina a cada quadro até aqui; além, o pensamento espaça em faixas desencontradas entre moradores.',
+    ends: ['◀ Desempenho', 'Qualidade ▶'], impact: 'médio',
     min: 12, max: 120, step: 3,
     toSlider: (s) => s.npcLogicDistance,
     fromSlider: (s, v) => { s.npcLogicDistance = v; },
@@ -266,6 +301,7 @@ const CONTROLS: ControlDef[] = [
     key: 'npcLabelDistance', group: 'Moradores da vila',
     label: 'Nome conhecido até',
     note: 'O nome de quem você já conhece só aparece mirando nele e dentro desta distância. Em 0 m, o nome não aparece.',
+    ends: ['◀ Escondido', 'De longe ▶'], impact: 'baixo',
     min: 0, max: 45, step: 1,
     toSlider: (s) => s.npcLabelDistance,
     fromSlider: (s, v) => { s.npcLabelDistance = v; },
@@ -362,7 +398,13 @@ export class GraphicsMenu {
       label.textContent = def.label;
       const value = document.createElement('span');
       value.className = 'graphics-value';
-      head.append(label, value);
+      const impact = document.createElement('span');
+      impact.className = `graphics-impact impact-${def.impact}`;
+      const dots = def.impact === 'alto' ? '●●●'
+        : def.impact === 'médio' ? '●●○' : '●○○';
+      impact.textContent = `${dots} impacto ${def.impact}`;
+      impact.title = 'Potencial de impacto computacional deste ajuste';
+      head.append(label, impact, value);
       const note = document.createElement('p');
       note.textContent = def.note;
       const input = document.createElement('input');
@@ -382,7 +424,19 @@ export class GraphicsMenu {
       input.addEventListener('change', () => {
         this.onChange({ ...this.settings }, true);
       });
-      row.append(head, note, input);
+      const ends = document.createElement('div');
+      ends.className = 'graphics-ends';
+      const left = document.createElement('span');
+      left.textContent = def.ends[0];
+      const right = document.createElement('span');
+      right.textContent = def.ends[1];
+      ends.append(left, right);
+      input.setAttribute(
+        'aria-label',
+        `${def.label} — esquerda: ${def.ends[0]}, `
+        + `direita: ${def.ends[1]}; impacto ${def.impact}`,
+      );
+      row.append(head, note, input, ends);
       host.appendChild(row);
       this.rows.set(def.key, { def, input, value, row });
     }

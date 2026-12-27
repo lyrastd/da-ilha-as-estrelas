@@ -1484,6 +1484,13 @@ function animate(): void {
   __ilhaMoradoresSuperficies?: () => unknown;
 }).__ilhaMoradores = (seconds) => resources.benchNpcs(seconds);
 (window as unknown as {
+  __ilhaBichos?: () => unknown;
+  __ilhaNavios?: () => unknown;
+}).__ilhaBichos = () => resources.benchAnimals();
+(window as unknown as {
+  __ilhaNavios?: () => unknown;
+}).__ilhaNavios = () => resources.benchShips();
+(window as unknown as {
   __ilhaMoradoresSuperficies?: () => unknown;
 }).__ilhaMoradoresSuperficies = () => resources.benchNpcSurfaces();
 (window as unknown as {
