@@ -2314,3 +2314,49 @@ inicial. Selo Camada 7 · v9. 243 verificações, build limpo.
 Inconclusivo até o olho do Thiago no aparelho: leitura do
 convés moldado por cima, do mar da praia e do retorno do
 salvamento.
+
+## Camada 7 · v10 — moradores da vila (modelo humano importado)
+
+Decisão do Thiago (2026-12-27): NPC pela primeira opção — modelo
+humano importado livre, casando com a mão realista do jogador; a
+terceira (NPC low poly procedural) fica como reserva. Modelo:
+**Quaternius, "Ultimate Animated Character Pack", licença CC0**
+conferida na página do autor
+(https://quaternius.com/packs/ultimatedanimatedcharacter.html).
+Dois corpos do pacote (Casual_Male/Casual_Female, ~6,5 mil
+triângulos cada) convertidos de FBX com FBX2glTF e enxugados por
+`scripts/enxugar-npcs.py` como o braço PSX: saem as animações que
+a vila não usa (ficam Idle/Walk/Walk_Carry/PickUp/Victory),
+posição/normal/peso e trilhas viram inteiros normalizados e as
+chaves descem para ~15 fps — 666.828 → 244.656 bytes (homem) e
+680.532 → 247.884 bytes (mulher), embutidos em base64 no HTML
+único (`src/assets/npc-homem.glb`, `src/assets/npc-mulher.glb`).
+
+Oito moradores povoam a vila (Marta, Rui, Lina, Tomás, Bia, Caio,
+Nara, Otto), clonados dos dois corpos com paleta de roupa/cabelo/
+pele, altura (1,62–1,84 m) e temperamento próprios. Rotina simples
+(`src/npc-logic.ts`, lógica pura): rota de pontos coerentes —
+praça, bancas, poço, rua, caminho do porto, caixas, píer — andando,
+parando, gesticulando ao pegar algo na banca/caixa e às vezes
+carregando na perna seguinte; à noite recolhem para a porta de
+casa. Percepção como processo, igual à dos bichos: cone de visão
+(~124°, 18 m), suspeita acumulando por proximidade e velocidade do
+jogador, reação depois do atraso do temperamento — de longe acena
+(Victory), de perto para e olha; atrás do cone não percebe, só
+encostar chama atenção devagar. Corpo sólido para o jogador,
+desvio de casas/bancas/poço/construções e separação entre
+moradores; posição/rotina persistem no save da ilha da vila
+(save antigo nasce na rotina inicial). Tick por distância: longe
+a rotina espaça e o mixer dorme. Sons novos no evento real
+(`npc-passo` no pé que toca o chão, por superfície e posição;
+`npc-presenca` ao perceber o jogador). Escolhas declaradas, não
+validadas: oito moradores, rotas/tempos da rotina, alcance do
+cone e tempos de suspeita. Selo Camada 7 · v10.
+246 verificações, build limpo; HTML único de 3.311.117 bytes.
+Bancada (Chromium/SwiftShader): moradores carregados, andando/
+carregando/acenando com os clipes certos, passos soando no ciclo;
+update dos oito ~0,2 ms/quadro na CPU da bancada. Closes em
+`preview-mao/v84-*.png` (praça, Marta lado a lado com a mão/tocha
+do jogador, morador andando). Inconclusivo até o olho do Thiago:
+leitura/proporção do modelo importado ao lado da mão realista,
+sensação da rotina/percepção e sons no aparelho dele.

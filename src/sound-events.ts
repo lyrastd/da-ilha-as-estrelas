@@ -110,6 +110,9 @@ export const SOUND_EVENTS = [
   'navio-vela-pano-batendo', 'navio-vela-vento',
   // Camada 7 · v9: salvamento imediato pelo menu
   'salvar-agora',
+  // Camada 7 · v10: moradores da vila — passo no ciclo de andar
+  // e presença ao perceber o jogador (aceno/olhar)
+  'npc-passo', 'npc-presenca',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

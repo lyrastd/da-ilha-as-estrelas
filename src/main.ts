@@ -1414,6 +1414,7 @@ function animate(): void {
     crossings: crossingCount,
     lastCrossing,
   },
+  npcs: resources.npcState(),
   villageWindows: resources.villageLightingState()
     ?? incoming?.resources?.villageLightingState() ?? null,
 });
@@ -1478,6 +1479,9 @@ function animate(): void {
 (window as unknown as {
   __ilhaCamada7?: () => unknown;
 }).__ilhaCamada7 = () => resources.benchLayer7();
+(window as unknown as {
+  __ilhaMoradores?: (seconds: number) => unknown;
+}).__ilhaMoradores = (seconds) => resources.benchNpcs(seconds);
 (window as unknown as {
   __ilhaNavio?: (mode: 'porto' | 'leme' | 'conves' | 'vela') => unknown;
 }).__ilhaNavio = (mode) => resources.benchShip(mode);

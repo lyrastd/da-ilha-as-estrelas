@@ -1894,6 +1894,40 @@ class SoundEngine {
     }
   }
 
+  /**
+   * Passo do morador (v10): soa no pé que toca o chão durante o
+   * andar da rotina, pela posição dele — praça de pedra, caminho
+   * de terra e píer de madeira leem diferente.
+   */
+  npcStep(pos: SoundPos, surface: 'pedra' | 'terra' | 'madeira'): void {
+    const v = this.variant(`npc-passo-${surface}`, 4);
+    const base = { pedra: 2100, terra: 680, madeira: 590 }[surface];
+    this.noise('npc-passo', {
+      dur: 0.11, freq: base * (0.86 + v * 0.11),
+      q: surface === 'pedra' ? 2.0 : 0.9,
+      type: surface === 'terra' ? 'lowpass' : 'bandpass',
+      gain: 0.055, pos, range: 26,
+    });
+  }
+
+  /**
+   * Presença do morador (v10): ele percebeu o jogador e acena/
+   * olha — chamada curta de voz gerada, tom por morador, só no
+   * evento real da percepção (nunca em temporizador).
+   */
+  npcGreet(pos: SoundPos, female: boolean): void {
+    const base = female ? 392 : 262;
+    const v = this.variant('npc-presenca', 3);
+    this.tone('npc-presenca', {
+      freq: base * (0.94 + v * 0.06), slideTo: base * 1.22,
+      dur: 0.22, gain: 0.05, type: 'triangle', pos, range: 30,
+    });
+    this.tone('npc-presenca', {
+      freq: base * 2.02, slideTo: base * 2.4, dur: 0.16,
+      gain: 0.016, type: 'sine', delay: 0.03, pos, range: 30,
+    });
+  }
+
   /** Porta de casa da vila: madeira rangendo ao interagir. */
   villageDoor(pos?: SoundPos): void {
     this.noise('vila-porta', {

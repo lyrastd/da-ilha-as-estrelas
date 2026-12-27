@@ -117,6 +117,8 @@ import {
 } from './campfire';
 import { creativeStockValue } from './creative';
 import { VILLAGE_SHIPS } from './village';
+import { VillageNpcs } from './npcs';
+import type { SavedNpc } from './npc-logic';
 import {
   BOAT_TANK_CAPACITY, CONTAINER_FUEL_UNITS, DISTILLER_HEAT_CAP,
   DISTILLER_READY_CAP, DISTILLER_RESIN_CAP, RESIN_PER_BATCH,
@@ -692,6 +694,8 @@ interface SaveData {
   fire?: Record<string, SavedFireNode>;
   /** Camada 7: tanque dos navios (na ilha onde o casco está). */
   layer7?: ShipTanksState;
+  /** Camada 7 · v10: moradores da vila (posição/rotina). */
+  npcs?: SavedNpc[];
   /** Posição/status do jogador (v9): onde e como ele estava. */
   player?: SavedPlayerState | null;
 }
@@ -1278,6 +1282,10 @@ export class ResourceSystem {
   private wildlife!: Wildlife;
   /** Vida marinha (Camada 7 · v6): cardumes, predadores e recife. */
   private marine!: MarineLife;
+  /** Moradores da vila (v10); null na ilha de origem. */
+  private npcs: VillageNpcs | null = null;
+  private npcObstacles: CircleCollider[] = [];
+  private npcObstacleT = 0;
   private underwaterCueT = 0;
   private ring!: THREE.Mesh;
   private ringPhase = 0;
@@ -1698,6 +1706,20 @@ export class ResourceSystem {
       (x, z) => terrainHeight(x, z),
     );
     this.group.add(this.marine.group);
+    // Moradores da vila (v10): só na ilha da vila, modelo humano
+    // importado CC0; o pé lê o mesmo chão do jogador (praça,
+    // caminho e convés do píer pela plataforma da vila).
+    if (this.islandId === 'vila') {
+      this.constructLabel = 'moradores';
+      this.npcs = new VillageNpcs((x, z) => {
+        const ground = this.groundHeightAt(x, z);
+        const platform = this.exploration.villagePlatformHeightAt(
+          x, z, z > 60 ? 999 : ground + 0.2,
+        );
+        return platform !== null ? Math.max(ground, platform) : ground;
+      });
+      this.group.add(this.npcs.group);
+    }
     yield;
     this.logGroup.name = 'troncos-fisicos';
     this.yardGroup.name = 'patio-aparato';
@@ -1814,6 +1836,8 @@ export class ResourceSystem {
   /** Descarta a ilha antiga atrás da névoa (v16). */
   dispose(): void {
     this.deactivate();
+    // Moradores: geometria compartilhada do template não libera.
+    this.npcs?.dispose();
     this.group.traverse((object) => {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh && !(object as THREE.Points).isPoints) return;
@@ -2801,6 +2825,8 @@ export class ResourceSystem {
     return [
       ...this.dynamicColliders('player'),
       ...this.wildlife.animalCollidersForPlayer(),
+      // Morador é corpo sólido: não atravessa (v10).
+      ...(this.npcs?.colliders() ?? []),
     ];
   }
 
@@ -4597,6 +4623,8 @@ export class ResourceSystem {
         normalizeShipTanks(data.layer7, Date.now()), Date.now(),
       );
       this.refreshShipVisuals();
+      // Moradores (v10): save antigo nasce na rotina inicial.
+      this.npcs?.loadData(data.npcs);
       if (!data.survival) {
         // Conchas com água de save antigo contam como água doce.
         this.survival.freshShellWater = this.inventory.concha_agua;
@@ -4886,6 +4914,7 @@ export class ResourceSystem {
         },
         // Camada 7: tanque dos navios fica na ilha do casco (partição).
         layer7: advanceShipTanks(this.shipTanks, Date.now()),
+        npcs: this.npcs?.saveData(),
         layer5: {
           seeded: this.logsSeeded,
           logs: this.logs.map((l) => ({ ...l })),
@@ -11775,6 +11804,31 @@ export class ResourceSystem {
     return this.handState();
   }
 
+  /** Moradores da vila para bancada (v10). */
+  npcState(): Record<string, unknown> | null {
+    return this.npcs?.stats() ?? null;
+  }
+
+  /** Bancada v10: avança a rotina N segundos de jogo de uma vez. */
+  benchNpcs(seconds: number): Record<string, unknown> | null {
+    if (!this.npcs) return null;
+    const obstacles = [
+      ...(this.exploration.village?.colliders ?? [])
+        .filter((c) => c.radius > 0 && !c.animalOnly),
+    ];
+    const steps = Math.max(1, Math.round(seconds * 20));
+    for (let i = 0; i < steps; i++) {
+      this.npcs.update(
+        seconds / steps,
+        {
+          x: this.lastPlayerPos.x, z: this.lastPlayerPos.z, speed: 0,
+        },
+        this.hour, obstacles,
+      );
+    }
+    return this.npcs.stats();
+  }
+
   /** Estado dos hostis/tato para bancada. */
   hostileState(): Array<Record<string, unknown>> {
     return this.wildlife.hostileState();
@@ -17500,6 +17554,31 @@ export class ResourceSystem {
       this.excavationCenter,
     );
     this.exploration.update(dt);
+    // Moradores da vila (v10): rotina/percepção com a velocidade
+    // real do jogador; obstáculos são os colisores da vila e das
+    // construções/embarcações (sem os fechamentos só-pra-bicho).
+    if (this.npcs) {
+      const playerSpeed = this.hasPrevPos && dt > 0
+        ? Math.hypot(
+          playerPos.x - this.prevPlayerPos.x,
+          playerPos.z - this.prevPlayerPos.z,
+        ) / dt : 0;
+      this.npcObstacleT -= dt;
+      if (this.npcObstacleT <= 0) {
+        this.npcObstacleT = 0.5;
+        this.npcObstacles = [
+          ...(this.exploration.village?.colliders ?? [])
+            .filter((c) => c.radius > 0 && !c.animalOnly),
+          ...this.dynamicColliders('animal')
+            .filter((c) => c.radius > 0 && c.radius < 3.2),
+        ];
+      }
+      this.npcs.update(
+        dt,
+        { x: playerPos.x, z: playerPos.z, speed: playerSpeed },
+        this.hour, this.npcObstacles,
+      );
+    }
     this.updatePlacedPoses(dt);
     this.updateStructureBillboards(camera.position);
     this.lastCamDir.copy(tmpDir);

@@ -345,6 +345,8 @@ export const ISLAND_SAVE_FIELDS = [
   // Camada 7: tanque dos navios fica na ilha onde o casco está
   // (v3: pilotado para a outra ilha, o tanque viaja com ele).
   'layer7',
+  // Camada 7 · v10: moradores da vila ficam na ilha deles.
+  'npcs',
 ] as const;
 
 /**
