@@ -62,6 +62,17 @@ import vacaUrl from './assets/bicho-vaca.glb?url';
  * coleira (azul no macho, vermelha na fêmea), cabra macho
  * (bode) ganha chifres maiores e barba, papagaia é mais
  * apagada, cobra fêmea é mais grossa.
+ *
+ * Animação por código (v21, defeitos apontados pelo Thiago):
+ * garça e papagaio só têm clipe de cabeça (voavam de asas
+ * fechadas, em pé), macaco/cobra/caranguejo só têm morph de
+ * respiração de ~2% (deslizavam travados) e a passada do gato
+ * era curta demais para ler. Esses seis ganham animação
+ * procedural sobre a geometria/nós do próprio modelo — asa
+ * batendo e corpo horizontal no voo, perna alternando no
+ * chão, cobra esticando em S, patinha do caranguejo em
+ * sequência — presa à fase real da passada. O galho do
+ * modelo do papagaio (material madeira_escura) some.
  */
 
 type ClipRole = 'idle' | 'walk' | 'run' | 'eat' | 'attack';
@@ -241,7 +252,11 @@ export function loadAnimalModels(): Promise<void> {
     loadPromise = Promise.all(
       Object.entries(MODELS).map(async ([key, def]) => {
         const gltf = await loader.loadAsync(def.url);
-        const box = new THREE.Box3().setFromObject(gltf.scene);
+        // Preciso, pelos vértices: a caixa pré-computada do
+        // loader vem errada nos modelos morph quantizados
+        // (min/max real × escala de normalização) e a escala
+        // do bicho saía fora do tamanho regulado (v21).
+        const box = new THREE.Box3().setFromObject(gltf.scene, true);
         let triangles = 0;
         gltf.scene.traverse((obj) => {
           const mesh = obj as THREE.Mesh;
@@ -320,6 +335,192 @@ export const COLLAR_ADJUST_APPLIED: Record<string, AnimalCollarAdjust> = {
   gato: { altura: 0.37, frente: 1.14, tamanho: 1.04, inclinacao: -1.71 },
 };
 
+/**
+ * Espécies com animação procedural sobre a geometria (v21):
+ * o modelo importado não traz clipe de andar/voar legível —
+ * garça/papagaio só giram a cabeça, macaco/cobra/caranguejo
+ * só respiram por morph. A deformação é por vértice, em
+ * coordenadas locais do modelo (cabeça para −Z), com máscara
+ * por material/posição, e mistura suave ao começar/parar.
+ */
+const DEFORM_SPECIES = new Set([
+  'garca', 'papagaio', 'macaco', 'cobra', 'caranguejo',
+]);
+
+interface DeformPart {
+  attr: THREE.BufferAttribute;
+  base: Float32Array;
+  offset: THREE.Vector3;
+  mats: string[];
+}
+
+interface DeformCtx {
+  phase: number;
+  elapsed: number;
+  /** 0 parado … 1 andando/correndo/nadando. */
+  move: number;
+  /** 0 no chão … 1 voando. */
+  fly: number;
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+const smooth = (a: number, b: number, v: number) => {
+  const t = clamp01((v - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+
+/** Bate a asa: gira os vértices laterais em torno do ombro. */
+function flapWing(
+  p: number[], shoulderY: number, angle: number, weight: number,
+): void {
+  if (weight <= 0 || angle === 0) return;
+  const side = p[0] >= 0 ? 1 : -1;
+  const sx = side * 0.055;
+  const dx = p[0] - sx;
+  const dy = p[1] - shoulderY;
+  const a = side * angle;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const nx = sx + dx * cos - dy * sin;
+  const ny = shoulderY + dx * sin + dy * cos;
+  p[0] += (nx - p[0]) * weight;
+  p[1] += (ny - p[1]) * weight;
+}
+
+/**
+ * Deita o corpo para o voo: gira o que está acima do quadril
+ * para a frente (cabeça desce para −Z, cauda sobe), em vez
+ * de voar em pé como estava no chão.
+ */
+function bendToFlight(
+  p: number[], pivotY: number, pivotZ: number,
+  angle: number, weight: number,
+): void {
+  if (weight <= 0 || angle === 0) return;
+  const a = angle * weight;
+  const dy = p[1] - pivotY;
+  const dz = p[2] - pivotZ;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  p[1] = pivotY + dy * cos + dz * sin;
+  p[2] = pivotZ - dy * sin + dz * cos;
+}
+
+/** Deforma um vértice (p = [x, y, z] local) da espécie. */
+function deformVertex(
+  species: Species, mat: string, p: number[], ctx: DeformCtx,
+): void {
+  const { phase, move, fly } = ctx;
+  const ground = move * (1 - fly);
+  if (species === 'garca') {
+    // Asa (lateral do tronco): abre e bate no voo, recolhe no chão.
+    if (mat !== 'verde_oliva' && Math.abs(p[0]) > 0.055
+      && p[1] > 0.24 && p[1] < 0.7 && p[2] > -0.06) {
+      const angle = fly * (1.3 + Math.sin(phase) * 0.55)
+        + ground * Math.sin(phase * 2) * 0.08;
+      flapWing(p, 0.6, angle, smooth(0.055, 0.11, Math.abs(p[0])));
+      p[0] *= 1 + fly * 0.4 * smooth(0.055, 0.11, Math.abs(p[0]));
+    }
+    // Perna (verde_oliva): alterna no chão, estica para trás no voo.
+    if (mat === 'verde_oliva') {
+      const legW = clamp01((0.37 - p[1]) / 0.37);
+      const sidePhase = phase + (p[0] >= 0 ? 0 : Math.PI);
+      p[2] += Math.sin(sidePhase) * 0.16 * legW * ground;
+      p[1] += Math.max(0, Math.cos(sidePhase)) * 0.05 * legW * ground;
+      if (fly > 0) {
+        const a = fly * 1.45 * legW;
+        const dy = p[1] - 0.36;
+        const dz = p[2] - 0.08;
+        p[1] = 0.36 + dy * Math.cos(a) + dz * Math.sin(a);
+        p[2] = 0.08 - dy * Math.sin(a) + dz * Math.cos(a);
+      }
+    }
+    bendToFlight(p, 0.34, 0.14, 0.85 * fly, smooth(0.32, 0.58, p[1]));
+    return;
+  }
+  if (species === 'papagaio') {
+    if (mat === 'madeira_escura') return; // galho: material oculto
+    // Asa lateral colorida: abre e bate no voo.
+    if (mat !== 'cinza' && mat !== 'verde_limao'
+      && Math.abs(p[0]) > 0.07 && p[1] > 0.28 && p[1] < 0.78) {
+      const angle = fly * (1.35 + Math.sin(phase) * 0.6)
+        + ground * Math.sin(phase * 2) * 0.12;
+      flapWing(p, 0.64, angle, smooth(0.07, 0.14, Math.abs(p[0])));
+      p[0] *= 1 + fly * 0.4 * smooth(0.07, 0.14, Math.abs(p[0]));
+    }
+    // Pé (cinza): alterna no chão, recolhe para trás no voo.
+    if (mat === 'cinza') {
+      const sidePhase = phase + (p[0] >= 0 ? 0 : Math.PI);
+      p[2] += Math.sin(sidePhase) * 0.035 * ground + fly * 0.12;
+      p[1] += Math.max(0, Math.cos(sidePhase)) * 0.02 * ground
+        - fly * 0.03;
+    }
+    // Cauda (verde_limao): abre em leque no voo, balança no chão.
+    if (mat === 'verde_limao') {
+      p[0] *= 1 + fly * 0.5;
+      p[2] += fly * 0.05;
+      p[0] += Math.sin(phase) * 0.012 * ground;
+    }
+    bendToFlight(p, 0.4, 0.05, 0.95 * fly, smooth(0.36, 0.62, p[1]));
+    return;
+  }
+  if (species === 'macaco') {
+    // Membro (baixo e lateral): passada diagonal, como quadrúpede.
+    const limbW = smooth(0.025, 0.06, Math.abs(p[0]))
+      * clamp01((0.17 - p[1]) / 0.17);
+    if (limbW > 0 && p[2] < 0.16 && move > 0) {
+      const front = p[2] < -0.12;
+      const diag = (front === (p[0] < 0)) ? 0 : Math.PI;
+      p[2] += Math.sin(phase + diag) * 0.085 * limbW * move;
+      p[1] += Math.max(0, Math.cos(phase + diag)) * 0.04 * limbW * move;
+    }
+    // Cauda (castanho, atrás e alta): balança com a passada.
+    if (mat === 'castanho' && p[2] > 0.1) {
+      const tailW = clamp01((p[2] - 0.1) / 0.34);
+      p[0] += Math.sin(phase * 0.5 + ctx.elapsed * 1.4)
+        * 0.035 * tailW * (0.3 + 0.7 * move);
+    }
+    // Cabeça acompanha a passada.
+    if (p[2] < -0.3) p[1] += Math.sin(phase * 2) * 0.01 * move;
+    return;
+  }
+  if (species === 'cobra') {
+    if (move <= 0) return;
+    // Enrolada em repouso; andando, estica e ondula em S com
+    // onda viajando da cabeça para a cauda.
+    const headW = smooth(0.2, 0.35, p[1]);
+    const stretchedZ = p[2] * (1 + 1.1 * move);
+    const envelope = clamp01(1 - (stretchedZ / 1.15) ** 2);
+    const wave = Math.sin(stretchedZ * 4.6 - phase * 2.2)
+      * 0.17 * move * envelope;
+    p[0] = p[0] * (1 - 0.68 * move) + wave;
+    p[2] = stretchedZ - headW * 0.3 * move;
+    p[1] *= 1 - 0.55 * move * (1 - headW);
+    return;
+  }
+  if (species === 'caranguejo') {
+    if (move <= 0) return;
+    // Patinha lateral: sequência por lado e posição, levantando.
+    if (mat === 'laranja' && Math.abs(p[0]) > 0.13
+      && p[1] < 0.21 && p[2] > -0.24) {
+      const latW = smooth(0.13, 0.3, Math.abs(p[0]));
+      const step = phase * 2 + (p[0] >= 0 ? 0 : Math.PI) + p[2] * 13;
+      p[1] += Math.max(0, Math.sin(step)) * 0.04 * latW * move;
+      p[0] += Math.cos(step) * 0.022 * latW * move
+        * (p[0] >= 0 ? 1 : -1);
+    }
+    // Pinça da frente: balança com a corrida de lado.
+    if ((mat === 'laranja' || mat === 'bege')
+      && p[2] < -0.22 && Math.abs(p[0]) > 0.1) {
+      p[1] += Math.sin(phase * 2) * 0.018 * move;
+      p[2] += Math.cos(phase * 2) * 0.012 * move;
+    }
+    // Corpo sobe e desce na passada (pé plantado não flutua).
+    p[1] += Math.abs(Math.sin(phase * 2)) * 0.012 * move
+      * smooth(0.08, 0.16, p[1]);
+  }
+}
+
 /** Detalhe por sexo que não é modelo: coleira, chifre, tom, porte. */
 function sexDetail(
   species: Species,
@@ -396,6 +597,8 @@ export function createImportedAnimal(
 
   const inner = cloneSkeleton(template.scene) as THREE.Group;
   const materials: THREE.MeshStandardMaterial[] = [];
+  const deformParts: DeformPart[] = [];
+  const deform = DEFORM_SPECIES.has(species);
   inner.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -405,6 +608,11 @@ export function createImportedAnimal(
       ? mesh.material : [mesh.material];
     const cloned = list.map((m) => {
       const c = (m as THREE.MeshStandardMaterial).clone();
+      // Papagaio sem o pedaço de tronco preso na pata (v21):
+      // o galho é o material madeira_escura do próprio modelo.
+      if (species === 'papagaio' && c.name === 'madeira_escura') {
+        c.visible = false;
+      }
       // Gato doméstico (v16): o modelo é gato-maracajá e lia
       // onça pintada; pelagem cinza de gato de casa, manchas
       // viram listra suave da mesma família de cor.
@@ -429,7 +637,68 @@ export function createImportedAnimal(
       return c;
     });
     mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+    if (deform) {
+      // Geometria própria por indivíduo (o clone compartilha a
+      // do modelo) e material de cada vértice, para a máscara
+      // da animação procedural (v21).
+      mesh.geometry = mesh.geometry.clone();
+      const geo = mesh.geometry as THREE.BufferGeometry;
+      // Posição do Kit Fauna vem quantizada (int16 normalizado):
+      // desquantiza para float, senão a deformação escreve
+      // fração em inteiro e o bicho explode/colapsa.
+      const raw = geo.attributes.position as THREE.BufferAttribute;
+      const floats = new Float32Array(raw.count * 3);
+      for (let i = 0; i < raw.count; i++) {
+        floats[i * 3] = raw.getX(i);
+        floats[i * 3 + 1] = raw.getY(i);
+        floats[i * 3 + 2] = raw.getZ(i);
+      }
+      geo.setAttribute('position', new THREE.BufferAttribute(floats, 3));
+      const attr = geo.attributes.position as THREE.BufferAttribute;
+      // O loader separa cada primitiva em malha própria de um
+      // material só (sem grupos); com grupos, vale o material
+      // de cada faixa de índices.
+      const mats = new Array<string>(attr.count).fill(cloned[0]?.name ?? '');
+      const index = geo.index;
+      for (const g of geo.groups) {
+        const name = cloned[g.materialIndex ?? 0]?.name ?? '';
+        for (let i = g.start; i < g.start + g.count; i++) {
+          mats[index ? index.getX(i) : i] = name;
+        }
+      }
+      const offset = new THREE.Vector3();
+      for (let node: THREE.Object3D | null = mesh;
+        node && node !== inner; node = node.parent) {
+        offset.add(node.position);
+      }
+      deformParts.push({
+        attr,
+        base: new Float32Array(attr.array as Float32Array),
+        offset,
+        mats,
+      });
+    }
   });
+
+  // Pernas do gato (v21): nós próprios do modelo, passada
+  // ampliada por código sobre o clipe Caminhar, que era curto
+  // demais e lia patas travadas deslizando.
+  const catLegs: Array<{
+    node: THREE.Object3D; baseY: number; diag: number;
+  }> = [];
+  let catBody: THREE.Object3D | null = null;
+  if (species === 'gato') {
+    inner.traverse((obj) => {
+      if (obj.name === 'rig_corpo') catBody = obj;
+      const diag = obj.name === 'rig_frente1' || obj.name === 'rig_tras-1'
+        ? 0
+        : obj.name === 'rig_frente-1' || obj.name === 'rig_tras1'
+          ? Math.PI : null;
+      if (diag !== null) {
+        catLegs.push({ node: obj, baseY: obj.position.y, diag });
+      }
+    });
+  }
 
   const fit = def.height
     ? def.height / Math.max(0.01, template.size.y)
@@ -513,6 +782,29 @@ export function createImportedAnimal(
   }
   let current: ClipRole | null = null;
   let dead = false;
+  // Misturas da animação procedural (v21): entram e saem
+  // suaves ao começar a andar/voar e ao parar/pousar.
+  let moveBlend = 0;
+  let flyBlend = 0;
+  let deformDirty = false;
+  const baseInnerY = -template.min.y * fit * sexScale;
+
+  const applyDeform = (ctx: DeformCtx) => {
+    const p = [0, 0, 0];
+    for (const part of deformParts) {
+      const arr = part.attr.array as Float32Array;
+      for (let i = 0; i < part.attr.count; i++) {
+        p[0] = part.base[i * 3] + part.offset.x;
+        p[1] = part.base[i * 3 + 1] + part.offset.y;
+        p[2] = part.base[i * 3 + 2] + part.offset.z;
+        deformVertex(species, part.mats[i], p, ctx);
+        arr[i * 3] = p[0] - part.offset.x;
+        arr[i * 3 + 1] = p[1] - part.offset.y;
+        arr[i * 3 + 2] = p[2] - part.offset.z;
+      }
+      part.attr.needsUpdate = true;
+    }
+  };
 
   const play = (role: ClipRole, rate: number) => {
     const action = actions.get(role) ?? actions.get('idle');
@@ -554,20 +846,60 @@ export function createImportedAnimal(
       }
       play(role, rate);
       mixer.update(dt);
+      // Animação procedural (v21) sobre o clipe do modelo:
+      // asa/perna da garça e do papagaio, membros do macaco,
+      // S da cobra, patinhas do caranguejo, passada do gato.
+      const ease = Math.min(1, dt * 4.5);
+      moveBlend += ((moving || state.flying || state.swimming ? 1 : 0)
+        - moveBlend) * ease;
+      flyBlend += ((state.flying ? 1 : 0) - flyBlend) * ease;
+      if (deformParts.length > 0) {
+        if (moveBlend > 0.002 || flyBlend > 0.002 || deformDirty) {
+          applyDeform({
+            phase: state.phase,
+            elapsed: state.elapsed,
+            move: moveBlend,
+            fly: flyBlend,
+          });
+          deformDirty = moveBlend > 0.002 || flyBlend > 0.002;
+        }
+      }
+      if (catLegs.length > 0 && moveBlend > 0.002) {
+        for (const leg of catLegs) {
+          const swing = Math.sin(state.phase + leg.diag) * 0.58;
+          leg.node.rotation.x = leg.node.rotation.x * (1 - moveBlend)
+            + swing * moveBlend;
+          const lift = Math.max(0, Math.cos(state.phase + leg.diag))
+            * 0.035;
+          leg.node.position.y = leg.node.position.y * (1 - moveBlend)
+            + (leg.baseY + lift) * moveBlend;
+        }
+        if (catBody) {
+          catBody.position.y = Math.sin(state.phase * 2) * 0.01
+            * moveBlend;
+          catBody.rotation.x = Math.sin(state.phase) * 0.035
+            * moveBlend;
+        }
+      }
       // Balanço por código para quem não tem clipe de andar
       // (macaco, lagarto, garça, papagaio): o corpo acompanha
-      // a passada sem deslizar parado.
+      // a passada sem deslizar parado. Amplitude na escala do
+      // bicho — o macaco de centímetros não pula o próprio corpo.
       const bob = def.bodyBob ?? 0;
+      const sizeM = def.height ?? def.length ?? 1;
       if (bob > 0 && moving && !state.flying) {
         const k = Math.min(1, state.speed / Math.max(0.1, state.fleeSpeed));
-        inner.position.y = -template.min.y * fit * sexScale
-          + Math.abs(Math.sin(state.phase)) * 0.045 * bob * (0.5 + k);
+        inner.position.y = baseInnerY
+          + Math.abs(Math.sin(state.phase)) * 0.06 * sizeM * bob
+          * (0.5 + k);
         inner.rotation.z = Math.sin(state.phase) * 0.09 * bob;
         inner.rotation.x = Math.sin(state.phase * 2) * 0.04 * bob * k;
       } else {
-        inner.rotation.z = 0;
-        inner.rotation.x = state.flying && species === 'papagaio'
-          ? Math.sin(state.phase) * 0.12 : 0;
+        inner.position.y = baseInnerY;
+        // Ave voando inclina de leve com a batida da asa.
+        inner.rotation.z = state.flying
+          ? Math.sin(state.phase) * 0.06 : 0;
+        inner.rotation.x = 0;
       }
       // Alerta legível: corpo tenso sobe um fio.
       group.position.y = state.alert * 0.02;
@@ -581,6 +913,13 @@ export function createImportedAnimal(
       // Inteira: modelo importado deitado de lado. Sem couro:
       // some e a carne procedural aparece. Esqueleto: idem.
       dead = stage !== 'vivo';
+      if (dead && deformDirty) {
+        // Carcaça sem a pose de andar/voar deformada.
+        applyDeform({ phase: 0, elapsed: 0, move: 0, fly: 0 });
+        deformDirty = false;
+        moveBlend = 0;
+        flyBlend = 0;
+      }
       group.visible = stage === 'vivo' || stage === 'inteira';
       group.rotation.z = stage === 'inteira' ? Math.PI / 2.15 : 0;
       group.position.y = stage === 'inteira' ? 0.06 : 0;
@@ -595,11 +934,12 @@ export function createImportedAnimal(
 
 /** Custo medido dos modelos (para o relatório e o teste). */
 export function animalModelStats(): Array<{
-  key: string; triangles: number; clips: string[];
+  key: string; triangles: number; clips: string[]; procedural: boolean;
 }> {
   return [...templates.entries()].map(([key, t]) => ({
     key,
     triangles: t.triangles,
     clips: t.clips.map((c) => c.name),
+    procedural: DEFORM_SPECIES.has(key) || key === 'gato',
   }));
 }

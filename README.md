@@ -2768,3 +2768,31 @@ dele: animações básicas de geral agora (repouso/andar/correr/
 voar/nadar dos próprios modelos), refinamento de cada um
 depois. Bancada conferiu as 18 espécies animando o clipe de
 andar. Selo Camada 7 · v20.
+
+## Camada 7 · v21 — animação coerente de seis bichos
+
+Defeitos apontados pelo Thiago: garça sem animação, voando de
+asas fechadas como se estivesse em pé no chão; macaco de
+patas travadas; cobra sem esticar para andar em S; gato
+deslizando de patas travadas; papagaio voando de asas
+fechadas com um pedaço de tronco preso na pata do próprio
+modelo; caranguejo deslizando sem mover as patinhas. Causa:
+garça e papagaio só têm clipe de cabeça no modelo,
+macaco/cobra/caranguejo só morph de respiração de ~2% e a
+passada do gato era curta demais para ler. Correção:
+animação procedural por código sobre a geometria/nós do
+próprio modelo, presa à fase real da passada — asa abrindo e
+batendo com corpo horizontal e pernas esticadas para trás no
+voo (garça/papagaio), perna alternando no chão, membros do
+macaco em passada diagonal com cauda balançando, cobra
+esticando e ondulando em S com onda viajando, patinhas do
+caranguejo em sequência levantando, passada do gato ampliada
+com elevação da pata. O galho do papagaio (material
+madeira_escura do modelo) some. Mistura suave ao começar/
+parar e ao decolar/pousar; carcaça volta à geometria
+original. A bancada achou outra causa: a caixa pré-computada
+do loader vem errada nos modelos morph quantizados e a
+escala de macaco/cobra/caranguejo (e gaivota/tartaruga/
+lagarto) saía fora do tamanho que o Thiago regulou; a
+medição do modelo passou a ser pelos vértices reais, então
+o tamanho no jogo é o regulado. Selo Camada 7 · v21.
