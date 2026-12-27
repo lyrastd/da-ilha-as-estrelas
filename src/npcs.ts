@@ -134,8 +134,15 @@ function nameLabelSprite(name: string): {
   texture.colorSpace = THREE.SRGBColorSpace;
   const material = new THREE.SpriteMaterial({
     map: texture, transparent: true, depthWrite: false,
+    // Profundidade de verdade (v22): parede/terreno na frente
+    // escondem o nome; ele não flutua sobre o mundo.
+    depthTest: true,
   });
   const sprite = new THREE.Sprite(material);
+  // Abaixo das nuvens (renderOrder 2, sem escrever
+  // profundidade): a nuvem na frente cobre o rótulo em vez
+  // de o nome aparecer atrás dela (v22, apontado pelo Thiago).
+  sprite.renderOrder = 1;
   sprite.scale.set(1.15, 0.29, 1);
   sprite.visible = false;
   return { sprite, material };
@@ -981,7 +988,8 @@ export class VillageNpcs {
     const answered = talkToNpc(this.states[index], player, firstTime);
     if (!answered) return { answered, firstTime, name: def.name };
     this.knownIds.add(def.id);
-    this.aimedLabelIndex = index;
+    // Sem forçar a mira (v22): o rótulo só aparece pela mira
+    // real e dentro do alcance, como qualquer outro momento.
     sounds.npcName(
       { x: this.states[index].x, z: this.states[index].z },
       def.model === 'mulher', firstTime,

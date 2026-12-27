@@ -151,7 +151,9 @@ const MODELS: Record<string, ModelDef> = {
   onca: {
     url: oncaUrl, height: 0.6553, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
-    walkClipSpeed: 1.5, runClipSpeed: 7.4,
+    // v22: sem clipe de correr, o Caminhar acelera de verdade
+    // na fuga (antes rate ~1 a 7,4 m/s: deslizava).
+    walkClipSpeed: 1.5, runClipSpeed: 2.6,
   },
   javali: {
     url: javaliUrl, height: 0.6535, yaw: FAUNA,
@@ -164,12 +166,14 @@ const MODELS: Record<string, ModelDef> = {
       idle: 'Idle', walk: 'Walk', run: 'Gallop',
       eat: 'Eating', attack: 'Attack',
     },
-    walkClipSpeed: 1.5, runClipSpeed: 6.8,
+    // v22: Gallop (0,54 s) no ritmo da passada longa da fuga.
+    walkClipSpeed: 1.5, runClipSpeed: 4.85,
   },
   gato: {
     url: gatoUrl, height: 0.2931, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
-    walkClipSpeed: 1.05, runClipSpeed: 6.2,
+    // v22: idem onça — Caminhar acelerado + galope por código.
+    walkClipSpeed: 1.05, runClipSpeed: 2.2,
   },
   papagaio: {
     url: papagaioUrl, height: 0.3116, yaw: FAUNA,
@@ -680,22 +684,31 @@ export function createImportedAnimal(
     }
   });
 
-  // Pernas do gato (v21): nós próprios do modelo, passada
-  // ampliada por código sobre o clipe Caminhar, que era curto
-  // demais e lia patas travadas deslizando.
-  const catLegs: Array<{
-    node: THREE.Object3D; baseY: number; diag: number;
+  // Pernas do gato (v21) e da onça (v22): nós próprios do
+  // modelo, passada ampliada por código sobre o clipe
+  // Caminhar, que era curto demais e lia patas travadas
+  // deslizando. Correndo, a passada diagonal vira galope:
+  // par da frente junto, par de trás junto, em oposição.
+  const rigLegs: Array<{
+    node: THREE.Object3D; baseY: number; diag: number; front: boolean;
   }> = [];
-  let catBody: THREE.Object3D | null = null;
-  if (species === 'gato') {
+  let rigBody: THREE.Object3D | null = null;
+  let rigTail: THREE.Object3D | null = null;
+  let rigHead: THREE.Object3D | null = null;
+  if (species === 'gato' || species === 'onca') {
     inner.traverse((obj) => {
-      if (obj.name === 'rig_corpo') catBody = obj;
+      if (obj.name === 'rig_corpo') rigBody = obj;
+      if (obj.name === 'rig_cauda') rigTail = obj;
+      if (obj.name === 'rig_cabeca') rigHead = obj;
       const diag = obj.name === 'rig_frente1' || obj.name === 'rig_tras-1'
         ? 0
         : obj.name === 'rig_frente-1' || obj.name === 'rig_tras1'
           ? Math.PI : null;
       if (diag !== null) {
-        catLegs.push({ node: obj, baseY: obj.position.y, diag });
+        rigLegs.push({
+          node: obj, baseY: obj.position.y, diag,
+          front: obj.name.startsWith('rig_frente'),
+        });
       }
     });
   }
@@ -786,6 +799,9 @@ export function createImportedAnimal(
   // suaves ao começar a andar/voar e ao parar/pousar.
   let moveBlend = 0;
   let flyBlend = 0;
+  // Mistura andar→correr (v22): galope do cachorro/gato/onça
+  // entra suave conforme a velocidade real.
+  let runBlend = 0;
   let deformDirty = false;
   const baseInnerY = -template.min.y * fit * sexScale;
 
@@ -852,6 +868,12 @@ export function createImportedAnimal(
       const ease = Math.min(1, dt * 4.5);
       moveBlend += ((moving || state.flying || state.swimming ? 1 : 0)
         - moveBlend) * ease;
+      const runTarget = moving && !state.flying && !state.swimming
+        ? Math.max(0, Math.min(1,
+          (state.speed - state.walkSpeed * 1.55)
+          / Math.max(0.5, state.fleeSpeed - state.walkSpeed * 1.55)))
+        : 0;
+      runBlend += (runTarget - runBlend) * Math.min(1, dt * 5);
       flyBlend += ((state.flying ? 1 : 0) - flyBlend) * ease;
       if (deformParts.length > 0) {
         if (moveBlend > 0.002 || flyBlend > 0.002 || deformDirty) {
@@ -864,21 +886,37 @@ export function createImportedAnimal(
           deformDirty = moveBlend > 0.002 || flyBlend > 0.002;
         }
       }
-      if (catLegs.length > 0 && moveBlend > 0.002) {
-        for (const leg of catLegs) {
-          const swing = Math.sin(state.phase + leg.diag) * 0.58;
+      if (rigLegs.length > 0 && moveBlend > 0.002) {
+        // Andando: passada diagonal. Correndo (v22): galope —
+        // frente junto, trás junto, amplitude e elevação
+        // maiores, corpo arqueando com a suspensão.
+        const amplitude = 0.58 + runBlend * 0.42;
+        for (const leg of rigLegs) {
+          const gallopOffset = leg.front ? 0 : Math.PI;
+          const offset = leg.diag
+            + (gallopOffset - leg.diag) * runBlend;
+          const swing = Math.sin(state.phase + offset) * amplitude;
           leg.node.rotation.x = leg.node.rotation.x * (1 - moveBlend)
             + swing * moveBlend;
-          const lift = Math.max(0, Math.cos(state.phase + leg.diag))
-            * 0.035;
+          const lift = Math.max(0, Math.cos(state.phase + offset))
+            * (0.035 + runBlend * 0.055);
           leg.node.position.y = leg.node.position.y * (1 - moveBlend)
             + (leg.baseY + lift) * moveBlend;
         }
-        if (catBody) {
-          catBody.position.y = Math.sin(state.phase * 2) * 0.01
+        if (rigBody) {
+          rigBody.position.y = (Math.sin(state.phase * 2) * 0.01
+            + Math.abs(Math.sin(state.phase)) * 0.03 * runBlend)
             * moveBlend;
-          catBody.rotation.x = Math.sin(state.phase) * 0.035
-            * moveBlend;
+          rigBody.rotation.x = Math.sin(state.phase)
+            * (0.035 + runBlend * 0.09) * moveBlend;
+        }
+        if (rigTail) {
+          rigTail.rotation.x = Math.sin(state.phase - 0.7)
+            * 0.16 * runBlend * moveBlend;
+        }
+        if (rigHead) {
+          rigHead.rotation.x = Math.sin(state.phase + 0.5)
+            * 0.07 * runBlend * moveBlend;
         }
       }
       // Balanço por código para quem não tem clipe de andar
@@ -887,7 +925,16 @@ export function createImportedAnimal(
       // bicho — o macaco de centímetros não pula o próprio corpo.
       const bob = def.bodyBob ?? 0;
       const sizeM = def.height ?? def.length ?? 1;
-      if (bob > 0 && moving && !state.flying) {
+      const gallopTrio = species === 'cachorro' || species === 'gato'
+        || species === 'onca';
+      if (gallopTrio && moving && !state.flying && runBlend > 0.002) {
+        // Suspensão do galope (v22): corpo sobe e arqueia no
+        // ritmo da passada longa, sem deslizar rente ao chão.
+        inner.position.y = baseInnerY
+          + Math.abs(Math.sin(state.phase)) * 0.055 * sizeM * runBlend;
+        inner.rotation.x = Math.sin(state.phase) * 0.07 * runBlend;
+        inner.rotation.z = 0;
+      } else if (bob > 0 && moving && !state.flying) {
         const k = Math.min(1, state.speed / Math.max(0.1, state.fleeSpeed));
         inner.position.y = baseInnerY
           + Math.abs(Math.sin(state.phase)) * 0.06 * sizeM * bob
@@ -940,6 +987,6 @@ export function animalModelStats(): Array<{
     key,
     triangles: t.triangles,
     clips: t.clips.map((c) => c.name),
-    procedural: DEFORM_SPECIES.has(key) || key === 'gato',
+    procedural: DEFORM_SPECIES.has(key) || key === 'gato' || key === 'onca',
   }));
 }

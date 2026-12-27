@@ -2796,3 +2796,29 @@ escala de macaco/cobra/caranguejo (e gaivota/tartaruga/
 lagarto) saía fora do tamanho que o Thiago regulou; a
 medição do modelo passou a ser pelos vértices reais, então
 o tamanho no jogo é o regulado. Selo Camada 7 · v21.
+
+## Camada 7 · v22 — terceira pessoa, galope e rótulo
+
+Defeitos apontados pelo Thiago: na terceira pessoa o avatar
+aparecia deitado flutuando no ar, sem animação nenhuma e com
+a ferramenta gigantesca; melhorar a animação de cachorro,
+gato e onça correndo; rótulo de nome do NPC aparecendo atrás
+das nuvens. Causas da terceira pessoa: a inclinação de
+nado/voo tinha o sinal trocado e girava pela sola (corpo de
+costas no ar), o Idle do modelo não anima os braços e a pose
+por código somava rotação a cada quadro sem restaurar a base
+(braços girando sem parar), e o item era filho do osso do
+punho, cuja escala mundial é ~55x pela armadura do modelo.
+Correção: corpo em pé assentado nos pés em terra, nado/voo
+inclinando para a frente com pivô na cabeça/olho e braçada/
+pernada animadas, base dos braços restaurada antes da pose,
+item seguindo a posição do punho em escala real de metros.
+Correndo: cachorro com o Gallop no ritmo da passada longa,
+gato e onça com galope por código (par da frente junto, par
+de trás junto, corpo arqueando na suspensão) sobre o
+Caminhar acelerado, e passada da fuga longa no wildlife para
+a fase acompanhar a distância sem vibrar nem deslizar.
+Rótulo do nome: profundidade de verdade e renderOrder abaixo
+das nuvens (a nuvem na frente cobre o nome), aparecendo só
+com a mira no morador conhecido e dentro do alcance — sem
+forçar a mira ao perguntar o nome. Selo Camada 7 · v22.

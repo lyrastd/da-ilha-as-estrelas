@@ -15,9 +15,22 @@ import {
  * do Thiago): o MESMO modelo importado dos moradores (Quaternius
  * CC0, paleta própria verde-azulada da manga da primeira
  * pessoa), com pés, rosto e o item que a mão segura em primeira
- * pessoa preso ao punho direito. Andar/correr usam o Walk do
+ * pessoa seguindo o punho direito. Andar/correr usam o Walk do
  * modelo no ritmo do passo; pular/nadar/voar/leme/montado são
  * poses do corpo inteiro sobre o Idle, sem clipe inventado.
+ *
+ * v22 (defeitos apontados pelo Thiago): avatar deitado
+ * flutuando, sem animação e ferramenta gigantesca. Causas:
+ * (1) a inclinação de nado/voo tinha o sinal trocado e girava
+ * pela sola — corpo de costas no ar; agora inclina para a
+ * frente com pivô na cabeça/olho e membros animados.
+ * (2) o Idle do modelo não anima braço: a pose por código
+ * somava rotação a cada quadro sem restaurar a base, girando
+ * os braços sem parar; agora a base é restaurada antes do
+ * deslocamento. (3) o item era filho do osso FistR, cuja
+ * escala mundial é ~55x (armadura 100x do modelo) — a
+ * ferramenta nascia gigante; agora o item segue a posição do
+ * punho em espaço do grupo, em escala real de metros.
  */
 
 export interface PlayerBodyState extends PlayerBodyInput {
@@ -57,6 +70,12 @@ export class PlayerBody {
   private body: HumanBody | null = null;
   private held: HandViewModels;
   private holder = new THREE.Group();
+  /** Punho direito: o item segue a posição dele, sem herdar a
+   * escala ~55x da armadura (v22). */
+  private fist: THREE.Object3D | null = null;
+  /** Rotação de repouso dos braços (o Idle não os anima). */
+  private armBase = new Map<string, THREE.Euler>();
+  private rootY = 0;
   private currentClip = 'Idle';
   private yaw = 0;
   private pitch = 0;
@@ -96,20 +115,24 @@ export class PlayerBody {
         (mat as THREE.MeshStandardMaterial).fog = true;
       }
     });
-    // Empunhadura no punho: cabo ao longo do antebraço, ponta
-    // para a frente do corpo. Ajustado no close da bancada.
-    this.holder.position.set(0, -0.02, 0.03);
-    this.holder.rotation.set(1.15, 0, 0.12);
-    this.holder.scale.setScalar(1.05);
+    // Item em escala real (metros), filho do grupo — nunca do
+    // osso, cuja escala mundial multiplicaria o tamanho (v22).
+    // A posição/orientação são sincronizadas ao punho a cada
+    // quadro em syncHeldToFist.
+    this.holder.name = 'item-na-mao-terceira-pessoa';
+    this.holder.scale.setScalar(1);
+    this.group.add(this.holder);
     this.refreshHeld();
     void loadHumanTemplates().then((templates) => {
       if (this.disposed) return;
       this.body = buildHumanBody(templates.homem, PLAYER_DEF);
       this.group.add(this.body.root);
-      const fist = this.body.bones.get('FistR')
-        ?? this.body.bones.get('Fist.R');
-      if (fist) fist.add(this.holder);
-      else this.body.root.add(this.holder);
+      this.fist = this.body.bones.get('FistR')
+        ?? this.body.bones.get('Fist.R') ?? null;
+      for (const name of ['UpperArmR', 'LowerArmR', 'UpperArmL', 'LowerArmL']) {
+        const bone = this.body.bones.get(name);
+        if (bone) this.armBase.set(name, bone.rotation.clone());
+      }
       this.ready = true;
       this.refreshHeld();
     }).catch((error: unknown) => {
@@ -146,16 +169,27 @@ export class PlayerBody {
     if (!action) return;
     if (this.currentClip !== name) {
       const prev = this.body.actions.get(this.currentClip);
-      action.reset().setEffectiveWeight(1).play();
+      action.reset().setEffectiveWeight(1);
       if (prev && prev !== action) prev.crossFadeTo(action, 0.18, false);
+      action.play();
       this.currentClip = name;
+    } else if (!action.isRunning()) {
+      action.reset().setEffectiveWeight(1).play();
     }
     action.timeScale = rate;
   }
 
   /** Pose de braço por código sobre o clipe (golpe, leme, nado). */
-  private poseArms(state: PlayerBodyState): void {
+  private poseArms(state: PlayerBodyState, clip: string): void {
     if (!this.body) return;
+    // O Idle não anima os braços: sem restaurar a base, o
+    // deslocamento abaixo somaria a cada quadro e os braços
+    // girariam sem parar (v22). No Walk o mixer já assentou.
+    if (!clip.startsWith('Walk')) {
+      for (const [name, base] of this.armBase) {
+        this.body.bones.get(name)?.rotation.copy(base);
+      }
+    }
     const bone = (name: string) => this.body!.bones.get(name)
       ?? this.body!.bones.get(name.replace(/([LR])$/, '.$1'));
     const upperR = bone('UpperArmR');
@@ -182,13 +216,20 @@ export class PlayerBody {
       if (lowerR) lowerR.rotation.x -= 0.35;
       if (lowerL) lowerL.rotation.x -= 0.35;
     }
-    if (this.motion === 'nadando') {
-      // Braçada alternada no ritmo do nado.
+    if (this.motion === 'nadando' || this.motion === 'voando') {
+      // Braçada alternada no ritmo do nado/voo e pernas
+      // batendo atrás: corpo inclinado para a frente, nunca
+      // deitado de costas parado no ar (v22).
       const stroke = Math.sin(this.phase * 2.2);
       if (upperR) upperR.rotation.x -= 1.4 + stroke * 0.9;
       if (upperL) upperL.rotation.x -= 1.4 - stroke * 0.9;
       if (lowerR) lowerR.rotation.x -= 0.4 + Math.max(0, stroke) * 0.5;
       if (lowerL) lowerL.rotation.x -= 0.4 + Math.max(0, -stroke) * 0.5;
+      const legR = bone('UpperLegR');
+      const legL = bone('UpperLegL');
+      const kick = Math.sin(this.phase * 3.1) * 0.38;
+      if (legR) legR.rotation.x += 0.25 + kick;
+      if (legL) legL.rotation.x += 0.25 - kick;
     }
     if (this.motion === 'pulando') {
       // Braços abertos para equilibrar, pernas recolhidas.
@@ -219,10 +260,13 @@ export class PlayerBody {
       : state.moveYaw;
     this.yaw += bodyAngleDelta(this.yaw, targetYaw)
       * (1 - Math.exp(-state.dt * 10));
-    // Inclinação do corpo inteiro por meio: nado/voo deitado,
-    // corrida inclinada, leme firme.
-    const targetPitch = this.motion === 'nadando' ? -1.25
-      : this.motion === 'voando' ? -1.05
+    // Inclinação do corpo inteiro por meio: sinal positivo
+    // inclina a cabeça para a frente do corpo (o sinal antigo
+    // deitava o avatar de costas, flutuando — v22). Em terra o
+    // corpo fica em pé assentado nos pés; nado/voo inclinam
+    // para a frente com a cabeça no olho.
+    const targetPitch = this.motion === 'nadando' ? 0.62
+      : this.motion === 'voando' ? 0.72
         : this.motion === 'correndo' ? 0.16
           : this.motion === 'andando' || this.motion === 'conves' ? 0.05
             : 0;
@@ -230,11 +274,23 @@ export class PlayerBody {
       * (1 - Math.exp(-state.dt * 6));
     const root = this.body.root;
     if (this.motion === 'nadando' || this.motion === 'voando') {
-      // Corpo horizontal na superfície/no ar, cabeça no olho.
-      root.position.set(state.x, state.y - 0.32, state.z);
+      // Pivô na cabeça: a raiz recua para trás e para baixo do
+      // olho pelo comprimento inclinado do corpo, em vez de
+      // girar pela sola e jogar a cabeça longe do olho.
+      const headAlongBody = 1.62;
+      const fwdX = Math.sin(this.yaw);
+      const fwdZ = Math.cos(this.yaw);
+      const forward = headAlongBody * Math.sin(this.pitch);
+      root.position.set(
+        state.x - fwdX * forward,
+        state.y - headAlongBody * Math.cos(this.pitch)
+          + (this.motion === 'nadando' ? 0.16 : 0),
+        state.z - fwdZ * forward,
+      );
     } else {
       root.position.set(state.x, state.feetY, state.z);
     }
+    this.rootY = root.position.y;
     root.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
     const clip = state.carryingLog
       && (this.motion === 'andando' || this.motion === 'conves'
@@ -244,10 +300,40 @@ export class PlayerBody {
       ? playerBodyWalkRate(state.speed) : 1;
     this.playClip(clip, rate);
     this.body.mixer.update(state.dt);
-    this.poseArms(state);
+    this.poseArms(state, clip);
     if (!clip.startsWith('Walk')) {
       settleNpcFeetPose(this.body.feet, state.dt);
     }
+    this.syncHeldToFist(state);
+  }
+
+  /**
+   * Item na mão em escala real (v22): segue a posição mundial
+   * do punho direito, com orientação do corpo (cabo inclinado
+   * para a frente, acompanhando o golpe), sem herdar a escala
+   * ~55x da armadura que deixava a ferramenta gigantesca.
+   */
+  private syncHeldToFist(state: PlayerBodyState): void {
+    if (!this.body || !this.fist) {
+      this.holder.visible = false;
+      return;
+    }
+    this.holder.visible = true;
+    this.group.updateMatrixWorld(true);
+    const fistWorld = this.fist.getWorldPosition(new THREE.Vector3());
+    this.holder.position.copy(this.group.worldToLocal(fistWorld));
+    const groupQuat = this.group.getWorldQuaternion(
+      new THREE.Quaternion(),
+    ).invert();
+    const bodyQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'),
+    );
+    const gripQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0.42 - state.swing * 1.15, 0, 0.1),
+    );
+    this.holder.quaternion.copy(groupQuat).multiply(bodyQuat)
+      .multiply(gripQuat);
+    this.holder.scale.setScalar(1);
   }
 
   stats(): Record<string, unknown> {
@@ -258,6 +344,9 @@ export class PlayerBody {
       motion: this.motion,
       clip: this.currentClip,
       yaw: Number(this.yaw.toFixed(2)),
+      pitch: Number(this.pitch.toFixed(2)),
+      rootY: Number(this.rootY.toFixed(2)),
+      heldScale: this.holder.scale.x,
       heldTool: this.heldNow.tool,
       heldItem: this.heldNow.item,
       shell: this.heldNow.shell,
