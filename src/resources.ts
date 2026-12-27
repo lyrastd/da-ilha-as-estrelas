@@ -57,6 +57,7 @@ import {
 import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
+import { MarineLife } from './marineview';
 import { sounds } from './audio';
 import { SEASON_DAYS, seasonAt, type ClimateState } from './climate';
 import {
@@ -1010,6 +1011,9 @@ export class ResourceSystem {
     duration: number;
   } | null = null;
   private wildlife!: Wildlife;
+  /** Vida marinha (Camada 7 · v6): cardumes, predadores e recife. */
+  private marine!: MarineLife;
+  private underwaterCueT = 0;
   private ring!: THREE.Mesh;
   private ringPhase = 0;
 
@@ -1412,6 +1416,15 @@ export class ResourceSystem {
     );
     this.exploration.attachGroundProvider((x, z) => this.groundHeightAt(x, z));
     this.group.add(this.wildlife.group);
+    // Vida marinha (Camada 7 · v6): nasce do mesmo leito analítico
+    // do fundo por proximidade, seed da ilha — cada ilha tem seu mar.
+    this.constructLabel = 'vida-marinha';
+    this.marine = new MarineLife(
+      CONFIG.seed + (this.islandId === 'vila' ? 7919 : 0),
+      (x, z) => terrainHeight(x, z),
+    );
+    this.group.add(this.marine.group);
+    yield;
     this.logGroup.name = 'troncos-fisicos';
     this.yardGroup.name = 'patio-aparato';
     this.yardPreviewGroup.name = 'patio-previa';
@@ -1782,6 +1795,42 @@ export class ResourceSystem {
     }
     tmpVec.set(playerLocalX, CONFIG.player.swimEyeHeight, playerLocalZ);
     this.wildlife.update(dt, tmpVec, tmpDir, 0);
+    // Mar da ilha dormente também vive, no tick espaçado de longe.
+    this.marine.update(dt, {
+      x: playerLocalX, y: CONFIG.player.swimEyeHeight,
+      z: playerLocalZ, speed: 0, submerged: false,
+    }, () => {});
+  }
+
+  /**
+   * Vida marinha no quadro (Camada 7 · v6): simulação com tick
+   * por distância, eventos sonoros do fato real (cardume
+   * passando, tubarão perto, predação, fuga) e fundo submerso
+   * enquanto o olho está debaixo d'água.
+   */
+  private updateMarine(dt: number, playerPos: THREE.Vector3): void {
+    const submerged = playerPos.y < -0.25;
+    this.marine.update(dt, {
+      x: playerPos.x, y: playerPos.y, z: playerPos.z,
+      speed: this.lastSpeed, submerged,
+    }, (event) => {
+      const pos = { x: event.x, y: event.y, z: event.z };
+      if (event.type === 'cardume') sounds.marineSchool(pos);
+      else if (event.type === 'tubarao') sounds.marineShark(pos);
+      else if (event.type === 'predacao') sounds.marinePredation(pos);
+      else sounds.marineFlee(pos);
+    });
+    if (submerged) {
+      this.underwaterCueT -= dt;
+      if (this.underwaterCueT <= 0) {
+        this.underwaterCueT = 5.5;
+        sounds.underwater({
+          x: playerPos.x, y: playerPos.y, z: playerPos.z,
+        });
+      }
+    } else {
+      this.underwaterCueT = 0;
+    }
   }
 
   /** Streaming inicial da ilha pré-montada ao ficar pronta (v16). */
@@ -2208,6 +2257,9 @@ export class ResourceSystem {
       for (const set of this.meshes.values()) set.setDistanceScale(scale);
       for (const set of this.portionMeshes.values()) set.setDistanceScale(scale);
       this.wildlife.setWeatherStreamScale(climate.streamScale);
+      this.marine?.setDrawScale(
+        this.graphicsSettings.animalDrawDistance, climate.streamScale,
+      );
     }
   }
 
@@ -2248,6 +2300,9 @@ export class ResourceSystem {
     this.wildlife.setAnimalDrawDistances(
       applied.animalDetailDistance,
       applied.animalDrawDistance,
+    );
+    this.marine?.setDrawScale(
+      applied.animalDrawDistance, this.weatherStreamScale,
     );
     this.billboardDistance = applied.billboardDistance;
     this.billboardQuality = applied.billboardQuality;
@@ -11252,6 +11307,28 @@ export class ResourceSystem {
     return this.wildlife.hostileState();
   }
 
+  /** Bancada da vida marinha (v6): custo desenhado e onde olhar. */
+  marineBench(): Record<string, unknown> {
+    const sim = this.marine.sim;
+    const school = sim.groupCenter(5); // anthias, colorido p/ close
+    let shark: Record<string, number> | null = null;
+    for (let i = 0; i < sim.count; i++) {
+      if (sim.speciesOf[i] === 7) {
+        shark = { x: sim.x[i], y: sim.y[i], z: sim.z[i] };
+        break;
+      }
+    }
+    return {
+      ...this.marine.stats(),
+      creatures: sim.count,
+      alive: sim.aliveCount(),
+      eaten: sim.eatenTotal,
+      drawn: this.marine.drawnLastFrame,
+      matrices: this.marine.matricesWritten,
+      school, shark,
+    };
+  }
+
   benchFire(seconds = 0): Record<string, unknown> {
     const p = this.lastPlayerPos;
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
@@ -16874,6 +16951,7 @@ export class ResourceSystem {
     // Camada 4: animais se movem sempre; carcaça/soterrado/aterrar
     // entram na mira junto com o resto.
     this.wildlife.update(dt, playerPos, tmpDir, this.lastSpeed);
+    this.updateMarine(dt, playerPos);
     const layer4 = this.wildlife.aimed(
       playerPos, tmpDir, reach, this.equipped()?.kind === 'pa',
     );

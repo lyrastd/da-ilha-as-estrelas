@@ -97,6 +97,10 @@ export const SOUND_EVENTS = [
   'tanque-abastecer', 'navio-roubar', 'porto-alarme',
   // Camada 7 · v3: subir/pilotar o navio da vila
   'navio-leme', 'navio-motor',
+  // Camada 7 · v6: vida marinha — fundo submerso, cardume
+  // passando, tubarão próximo, predação e fuga do cardume
+  'ambiente-submerso', 'marinho-cardume', 'marinho-tubarao',
+  'marinho-predacao', 'marinho-fuga',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

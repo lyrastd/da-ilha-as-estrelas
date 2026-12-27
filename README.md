@@ -2164,3 +2164,37 @@ virando 80° com o casco e ângulo relativo preservado),
 build limpo. Inconclusivo até o olho do Thiago no aparelho:
 sensação de andar parado/andando no convés em movimento e
 de olhar virando junto no leme.
+
+## Camada 7 · v6 — vida marinha
+
+Pedido do Thiago (2026-12-27): vida marinha com as técnicas de
+otimização já usadas no jogo. São 186 bichos em 10 espécies —
+sardinha, castanhola e anthias em cardumes grandes,
+peixe-palhaço e peixe-cirurgião em grupos de recife, garoupa,
+barracuda, tubarão e arraia sozinhos e águas-vivas à deriva —
+com cores, tamanhos e profundidades próprios, nadando em rumo
+próprio, assustando pela percepção como processo (suspeita
+acumula com proximidade e velocidade; devagar não assusta,
+rápido dispersa o cardume, alarme espalha no grupo) e maior
+comendo menor com saciedade e reciclagem longe do olho. O
+tubarão circula curioso quem mergulha perto, sem atacar. O
+recife parado são 733 instâncias em manchas pelo ruído do
+fundo: coral-cérebro, coral-chifre, coral-leque, anêmona,
+algas balançando, pedras marinhas, estrelas e ouriços, só
+onde o leito submerso combina. Otimização: simulação pura em
+colunas SoA (`src/marine.ts`) com o tick por distância dos
+bichos de terra, cardume pensado pelo centro sem O(n²), um
+InstancedMesh por espécie com matriz só de quem está no raio
+de streaming da espécie, nado/asa/pulso no shader sem osso, e
+recife nos blocos espaciais existentes com desvanecimento —
+fundo por proximidade respeitado. Medido na bancada
+(`preview-mao/v78.mjs`): 0,12 ms/quadro de simulação com o
+jogador submerso perto do cardume e 0,05 ms longe (12 de 186
+ticks por quadro), coesão média de 3,0 m no cardume de
+sardinha, fuga só com jogador rápido e predação acontecendo
+sem colapsar a população. Sons novos no evento real: fundo
+submerso enquanto mergulhado, cardume passando, tubarão
+próximo, predação e fuga. Selo Camada 7 · v6. 238
+verificações, build limpo. Inconclusivo até o olho do Thiago
+no aparelho: leitura dos cardumes/recife submerso, sensação
+do tubarão circulando e sons.

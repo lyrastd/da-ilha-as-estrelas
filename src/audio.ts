@@ -2022,6 +2022,67 @@ class SoundEngine {
     }
   }
 
+  // --- Camada 7 · v6: vida marinha --------------------------------
+  /** Fundo submerso: pressão grave e bolhas, enquanto mergulhado. */
+  underwater(pos?: SoundPos): void {
+    const v = this.variant('ambiente-submerso', 5);
+    this.noise('ambiente-submerso', {
+      dur: 2.6, freq: 240 + v * 30, sweepTo: 150, type: 'lowpass',
+      gain: 0.17, pos, range: 30,
+    });
+    for (const [freq, delay] of [[420, 0.4], [560, 1.1], [380, 1.8]] as const) {
+      this.tone('ambiente-submerso', {
+        freq: freq + v * 24, slideTo: freq * 1.5, dur: 0.22,
+        gain: 0.035, type: 'sine', delay, pos, range: 24,
+      });
+    }
+  }
+
+  /** Cardume passando: farfalhar de muitas caudas na água. */
+  marineSchool(pos?: SoundPos): void {
+    const v = this.variant('marinho-cardume', 4);
+    this.noise('marinho-cardume', {
+      dur: 1.5, freq: 900 + v * 140, sweepTo: 1500, type: 'bandpass',
+      gain: 0.1, pos, range: 34,
+    });
+    this.noise('marinho-cardume', {
+      dur: 1.1, freq: 1500, sweepTo: 800, type: 'bandpass',
+      gain: 0.07, delay: 0.35, pos, range: 34,
+    });
+  }
+
+  /** Tubarão próximo: deslocamento grave e lento da água. */
+  marineShark(pos?: SoundPos): void {
+    this.noise('marinho-tubarao', {
+      dur: 1.9, freq: 190, sweepTo: 110, type: 'lowpass',
+      gain: 0.24, pos, range: 46,
+    });
+    this.tone('marinho-tubarao', {
+      freq: 58, slideTo: 44, dur: 1.7, type: 'sine',
+      gain: 0.13, pos, range: 46,
+    });
+  }
+
+  /** Predação: bote e estalo curto na água. */
+  marinePredation(pos?: SoundPos): void {
+    this.noise('marinho-predacao', {
+      dur: 0.4, freq: 1700, sweepTo: 500, type: 'bandpass',
+      gain: 0.17, pos, range: 42,
+    });
+    this.tone('marinho-predacao', {
+      freq: 300, slideTo: 130, dur: 0.28, type: 'triangle',
+      gain: 0.09, delay: 0.05, pos, range: 42,
+    });
+  }
+
+  /** Cardume fugindo: arrancada coletiva para longe. */
+  marineFlee(pos?: SoundPos): void {
+    this.noise('marinho-fuga', {
+      dur: 0.8, freq: 1200, sweepTo: 2600, type: 'bandpass',
+      gain: 0.12, pos, range: 36,
+    });
+  }
+
   ui(kind: 'confirmar' | 'voltar'): void {
     this.tone(kind === 'confirmar' ? 'interface-confirmar' : 'interface-voltar', {
       freq: kind === 'confirmar' ? 700 : 480,

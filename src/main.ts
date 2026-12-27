@@ -1482,6 +1482,25 @@ function animate(): void {
   __ilhaLampiao?: (lit: boolean) => unknown;
 }).__ilhaLampiao = (lit) => resources.benchLamp(lit);
 (window as unknown as {
+  __ilhaMarinho?: (mode?: 'cardume' | 'tubarao') => unknown;
+}).__ilhaMarinho = (mode = 'cardume') => {
+  const info = resources.marineBench() as {
+    school: { x: number; y: number; z: number };
+    shark: { x: number; y: number; z: number } | null;
+  };
+  const target = mode === 'tubarao' && info.shark
+    ? info.shark : info.school;
+  const back = mode === 'tubarao' ? 9 : 5.5;
+  const px = target.x + back * 0.7;
+  const pz = target.z + back * 0.7;
+  benchViewFrozen = true;
+  player.placeForBench(
+    px, Math.min(-0.8, target.y + 0.4), pz,
+    Math.atan2(-(target.x - px), -(target.z - pz)), -0.06,
+  );
+  return info;
+};
+(window as unknown as {
   __ilhaView?: (
     view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,
   ) => void;
