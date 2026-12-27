@@ -1233,6 +1233,16 @@ export class ResourceSystem {
   private rowSoundT = 0;
   private hullSoundT = 0;
   onBoatMode: ((aboard: boolean) => void) | null = null;
+  /**
+   * Câmera do veículo ativa no leme (v25): main sincroniza;
+   * manda no corpo visível, no pano do navio (só desvanece na
+   * primeira pessoa do leme) e no texto do prompt.
+   */
+  vehicleCameraActive = false;
+  /** Scroll de zoom da câmera (v25); true = consumido. */
+  cameraWheel: ((deltaY: number, deltaMode: number) => boolean) | null = null;
+  /** Remo/motor/vela empurrando a embarcação do leme agora. */
+  private vehiclePropelling = false;
   /** Leme do motor ativo: main libera o mouse p/ controles (v8). */
   onMotorControls: ((active: boolean) => void) | null = null;
   private motorBraking = false;
@@ -2302,6 +2312,42 @@ export class ResourceSystem {
    */
   get playerBoat(): PlacedStructure | null {
     return this.boatAboard ?? this.deckBoat;
+  }
+
+  /**
+   * Pose/propulsão para a câmera do veículo (v25): centro e
+   * rumo reais do casco pilotado, distância conforme o porte
+   * (navio pede câmera bem mais afastada que o barco a remo).
+   */
+  vehicleCameraState(): {
+    kind: string; x: number; y: number; z: number; rot: number;
+    speed: number; propelling: boolean; throttle: number | null;
+    baseDistance: number; minDistance: number;
+    maxDistance: number; targetHeight: number;
+  } | null {
+    const pl = this.boatAboard;
+    if (!pl || !isBoatKind(pl.kind) || !pl.boat) return null;
+    const framing = {
+      barco: { baseDistance: 8, minDistance: 4.5, maxDistance: 14, targetHeight: 1 },
+      jangada: { baseDistance: 9, minDistance: 5, maxDistance: 15, targetHeight: 1 },
+      barco_motor: { baseDistance: 11, minDistance: 6, maxDistance: 19, targetHeight: 1.25 },
+      navio: { baseDistance: 19, minDistance: 10, maxDistance: 32, targetHeight: 2.6 },
+    }[pl.kind];
+    return {
+      kind: pl.kind,
+      x: pl.x, y: pl.y, z: pl.z, rot: pl.rot,
+      speed: pl.boat.speed,
+      propelling: this.vehiclePropelling,
+      throttle: isMotorKind(pl.kind)
+        ? normalizeMotorThrottle(pl.boat.throttle) : null,
+      ...framing,
+    };
+  }
+
+  /** Troca de câmera no leme: prompt e pano acompanham (v25). */
+  noteCameraModeChanged(): void {
+    if (this.boatAboard) this.syncShipSailVisual(this.boatAboard);
+    this.refreshPrompt();
   }
 
   /** Estado da embarcação para bancada/teste (v4). */
@@ -7157,19 +7203,27 @@ export class ResourceSystem {
         && e.target.closest('#motor-controls')) return;
       if (!document.pointerLockElement
         && !(e.target instanceof HTMLCanvasElement)) return;
+      // Na câmera do veículo (v25) arrastar é orbitar a
+      // embarcação — a mão está no leme, não golpeia.
+      if (this.vehicleCameraActive) return;
       // Espeto assando: clique LONGO mantém sobre o fogo;
       // soltou, recua (mouseup). Comida pronta: clique come.
       this.useTool();
     }, { signal });
-    // Scroll do mouse troca a ferramenta da mão (v4): para
-    // baixo avança, para cima volta, mão vazia no ciclo. Com
-    // modal/menu/livro abertos, o scroll é deles — não troca.
+    // Scroll do mouse (v4/v25): na primeira pessoa troca a
+    // ferramenta da mão; em terceira pessoa e na câmera do
+    // veículo aproxima/afasta o zoom. Com modal/menu/livro
+    // abertos, o scroll é deles — não troca nem zooma.
     window.addEventListener('wheel', (e) => {
       if (!this.active || this.bookView.isOpen || this.modalOpen) return;
       if (document.body.classList.contains('menu-open')) return;
       if (document.body.classList.contains('touch')) return;
       if (e.target instanceof Element
         && e.target.closest('#motor-controls')) return;
+      if (this.cameraWheel?.(e.deltaY, e.deltaMode)) {
+        e.preventDefault();
+        return;
+      }
       const result = wheelSteps(
         this.wheelAccumulated, e.deltaY, e.deltaMode,
       );
@@ -13986,7 +14040,9 @@ export class ResourceSystem {
     if (imported) {
       updateImportedShip(
         imported, amount, this.weatherWind, performance.now() * 0.001,
-        this.boatAboard === pl,
+        // Pano translúcido só na primeira pessoa do leme (v15);
+        // na câmera do veículo (v25) a vela aparece inteira.
+        this.boatAboard === pl && !this.vehicleCameraActive,
       );
     }
     const visual = this.shipSailVisuals.get(pl);
@@ -14520,6 +14576,7 @@ export class ResourceSystem {
   private updateBoat(dt: number, playerPos: THREE.Vector3): void {
     this.deckCarry.x = 0;
     this.deckCarry.z = 0;
+    this.vehiclePropelling = false;
     const input = this.boatInput?.() ?? { x: 0, z: 0, run: false };
     const forward = -input.z; // W = -1
     let motorRunning = false;
@@ -14703,6 +14760,13 @@ export class ResourceSystem {
             }
           }
         }
+      }
+      if (atHelm) {
+        // Propulsão real para a câmera do veículo centralizar
+        // ao começar a acelerar (v25): freio não é aceleração.
+        this.vehiclePropelling = !wrecked && !this.motorBraking
+          && (motorDriving || sailDriving
+            || (!isMotor && Math.abs(forward) > 0.05));
       }
       // Inércia: o casco desliza e perde velocidade devagar.
       // Motor/vela empurrando ou freando já mandaram na
@@ -18687,7 +18751,11 @@ export class ResourceSystem {
         x: playerPos.x, y: playerPos.y, z: playerPos.z,
         feetY: atHelmNow ? deckTopNow
           : playerPos.y - CONFIG.player.eyeHeight,
-        viewYaw: Math.atan2(-tmpDir.x, -tmpDir.z),
+        // No leme o corpo encara a proa; orbitar a câmera do
+        // veículo (v25) não gira o avatar junto.
+        viewYaw: atHelmNow && this.boatAboard
+          ? this.boatAboard.rot - Math.PI
+          : Math.atan2(-tmpDir.x, -tmpDir.z),
         moveYaw: this.bodyMoveYaw,
         speed: this.bodySpeed,
         airborne: this.playerMotion.airborne,
