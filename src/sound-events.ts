@@ -101,6 +101,9 @@ export const SOUND_EVENTS = [
   // passando, tubarão próximo, predação e fuga do cardume
   'ambiente-submerso', 'marinho-cardume', 'marinho-tubarao',
   'marinho-predacao', 'marinho-fuga',
+  // Camada 7 · v7: âncora — lançar, corrente e recolher
+  'barco-ancora-lancar', 'barco-ancora-corrente',
+  'barco-ancora-recolher',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

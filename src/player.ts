@@ -60,6 +60,14 @@ export class Player {
   /** Embarcado (v12): o barco move o corpo; aqui só o olhar. */
   boatMode = false;
   /**
+   * Sobre o convés (Camada 7 · v7): anda livre em relação à
+   * embarcação, mas o corpo pertence ao casco — corrente do
+   * mar, vau e modo de nado leem o fundo sob o barco e não
+   * podem empurrar quem está parado no convés em movimento.
+   * O main sincroniza do resources a cada quadro.
+   */
+  deckMode = false;
+  /**
    * Fraqueza da Camada 6: resources calcula fome/sede/saúde e
    * entrega só os efeitos — velocidade menor e tremor de mira,
    * graduais, sem travar nem deformar a pose da mão (filha da câmera).
@@ -651,9 +659,16 @@ export class Player {
     // Transições de modo. Entrar no nado exige água funda e olho já baixo
     // (pulando de uma pedra, cai na água primeiro). Sair é pela rampa:
     // quando o fundo sobe, volta a vadear/andando sem salto de câmera.
-    if (!this.flying && this.mode === 'land' && depth > cfg.swimDepth && this.position.y <= cfg.swimEyeHeight + 0.3) {
+    if (this.deckMode && this.mode !== 'land') {
+      // Saiu do leme para o convés: é chão de madeira, não
+      // nado — mesmo tendo embarcado nadando.
+      this.setMode('land');
+      this.grounded = true;
+      this.velocityY = 0;
+      this.swimVelocityY = 0;
+    } else if (!this.flying && !this.deckMode && this.mode === 'land' && depth > cfg.swimDepth && this.position.y <= cfg.swimEyeHeight + 0.3) {
       this.setMode('swim');
-    } else if (!this.flying && this.mode === 'swim' && depth < cfg.swimDepth - 0.25) {
+    } else if (!this.flying && !this.deckMode && this.mode === 'swim' && depth < cfg.swimDepth - 0.25) {
       this.setMode('land');
       this.exitBlend = true;
       this.grounded = true;
@@ -686,8 +701,9 @@ export class Player {
       // corrente anular o nado (2,6 × 0,78 ≈ 2,0 > teto de 1,7).
       speed = (running || joyLen > 0.95 ? cfg.swimFastSpeed : cfg.swimSpeed)
         * (1 - 0.22 * this.swimFatigue);
-    } else if (depth > 0) {
+    } else if (depth > 0 && !this.deckMode) {
       // Vadear: a água segura o corpo, mais fundo = mais lento.
+      // No convés o fundo é o mar sob o casco: não segura.
       const wadeFactor = lerp(1, 0.45, clamp(depth / cfg.swimDepth, 0, 1));
       speed = (running ? cfg.runSpeed : cfg.walkSpeed) * wadeFactor;
     } else {
@@ -698,7 +714,7 @@ export class Player {
     // Arbusto/tufo: atravessar é um pouco difícil — resistência que
     // desacelera andando e correndo, sem bloquear nem prender; sair
     // restaura a velocidade (o fator volta a 1 fora da zona).
-    if (this.mode === 'land' && this.brushSlowFactorAt) {
+    if (this.mode === 'land' && !this.deckMode && this.brushSlowFactorAt) {
       speed *= this.brushSlowFactorAt(
         this.position.x,
         this.position.z,
@@ -718,7 +734,7 @@ export class Player {
       // que a do terreno natural vira escalada lenta na terra
       // solta (dá para sair do fosso, mas não andando normal).
       let factor = 1;
-      if (this.mode === 'land' && this.grounded) {
+      if (this.mode === 'land' && !this.deckMode && this.grounded) {
         const rise = this.groundAt(
           this.position.x + moveX, this.position.z + moveZ,
         ) - ground;
@@ -736,7 +752,10 @@ export class Player {
     // e prendia o jogador no ponto de equilíbrio, antes do meio
     // do caminho — esse ponto não existe mais.
     const distFromCenter = Math.hypot(this.position.x, this.position.z);
-    if (this.mode === 'swim' || depth > 0.3) {
+    if (!this.deckMode && (this.mode === 'swim' || depth > 0.3)) {
+      // Corrente só em quem está na água: parado no convés, ela
+      // empurrava o corpo sobre o barco em movimento e o
+      // jogador deslizava até cair sem se mover (v7).
       const current = seaCurrentAt(
         ACTIVE_ISLAND, this.position.x, this.position.z,
       );
@@ -822,7 +841,7 @@ export class Player {
       }
       // Caindo em água funda: a superfície segura o olho e o nado assume
       // na próxima transição (posição já está na altura de nadar).
-      if (!this.grounded && -newGround > cfg.swimDepth && this.position.y < cfg.swimEyeHeight) {
+      if (!this.deckMode && !this.grounded && -newGround > cfg.swimDepth && this.position.y < cfg.swimEyeHeight) {
         this.position.y = cfg.swimEyeHeight;
         this.velocityY = 0;
       }

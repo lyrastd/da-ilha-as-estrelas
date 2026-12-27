@@ -1540,11 +1540,63 @@ class SoundEngine {
   boat(
     action: 'remar' | 'casco' | 'encalhar' | 'desembarcar' | 'colisao'
       | 'vazamento' | 'agua-entrando' | 'rangendo' | 'afundando'
-      | 'naufragou' | 'onda',
+      | 'naufragou' | 'onda'
+      | 'ancora-lancar' | 'ancora-corrente' | 'ancora-recolher',
     pos?: SoundPos,
     strength = 1,
   ): void {
     const force = Math.min(1, Math.max(0.08, strength));
+    if (action === 'ancora-lancar') {
+      // Âncora caindo: corrente correndo, baque na água e o
+      // peso assentando no fundo.
+      this.noise('barco-ancora-lancar', {
+        dur: 0.9, freq: 2600, sweepTo: 700, type: 'bandpass',
+        gain: 0.12 + force * 0.12, pos, range: 44,
+      });
+      this.noise('barco-ancora-lancar', {
+        dur: 0.7, freq: 900, sweepTo: 240, type: 'lowpass',
+        gain: 0.16 + force * 0.14, delay: 0.35, pos, range: 44,
+      });
+      this.tone('barco-ancora-lancar', {
+        freq: 96, slideTo: 58, dur: 0.6, type: 'triangle',
+        gain: 0.08 + force * 0.06, delay: 0.4, pos, range: 44,
+      });
+      return;
+    }
+    if (action === 'ancora-corrente') {
+      // Elos de ferro correndo/esticando: tilintar metálico
+      // curto em rajada, força pelo gesto real.
+      const v = this.variant('barco-ancora-corrente', 6);
+      for (let i = 0; i < 4; i++) {
+        this.tone('barco-ancora-corrente', {
+          freq: 1900 + v * 220 + i * 260, dur: 0.09,
+          type: 'square', gain: 0.02 + force * 0.035,
+          delay: i * 0.09, pos, range: 40,
+        });
+        this.noise('barco-ancora-corrente', {
+          dur: 0.08, freq: 3400, sweepTo: 1800, type: 'highpass',
+          gain: 0.03 + force * 0.04, delay: i * 0.09, pos, range: 40,
+        });
+      }
+      return;
+    }
+    if (action === 'ancora-recolher') {
+      // Recolher: corrente subindo molhada e a âncora batendo
+      // no casco ao chegar.
+      this.noise('barco-ancora-recolher', {
+        dur: 0.85, freq: 1500, sweepTo: 2600, type: 'bandpass',
+        gain: 0.08 + force * 0.1, pos, range: 42,
+      });
+      this.noise('barco-ancora-recolher', {
+        dur: 0.4, freq: 520, sweepTo: 190, type: 'bandpass',
+        gain: 0.12 + force * 0.12, delay: 0.55, pos, range: 42,
+      });
+      this.tone('barco-ancora-recolher', {
+        freq: 118, slideTo: 76, dur: 0.45, type: 'triangle',
+        gain: 0.06 + force * 0.05, delay: 0.58, pos, range: 42,
+      });
+      return;
+    }
     if (action === 'onda') {
       // Crista/encosta da onda empurrando o casco (v13): água
       // lambendo a madeira + rangido curto, força pelo empurrão

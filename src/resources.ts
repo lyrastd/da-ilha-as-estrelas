@@ -130,14 +130,16 @@ import {
 import {
   BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
-  advanceDeckAnchor, boatDeckContains, boatDeckHeightAt, boatHelmEye,
-  deckAnchorWorld, isLandingOnBoatDeck,
+  advanceAnchoredBoat, advanceDeckAnchor, anchorDropPoint,
+  boatDeckContains, boatDeckHeightAt, boatHelmEye, clampDeckWalk,
+  deckAnchorWorld, isLandingOnBoatDeck, normalizeBoatAnchor,
   boatCollisionCircles, boatLocalPointToWorld, boatLocalToWorld, boatOverlapDepth,
   boatWavePose, type BoatWaveState,
   boatWorldToLocal, motorFuelRate, motorTargetSpeed, motorTurnRate,
   normalizeMotorRudder, normalizeMotorThrottle,
   resolveBoatCollision, resolveBoatPlayerCollision,
-  type BoatCollisionBody, type BoatKind, type DeckAnchor,
+  type BoatAnchorState, type BoatCollisionBody, type BoatKind,
+  type DeckAnchor,
   type MotorThrottleLevel,
 } from './boats';
 import {
@@ -351,6 +353,8 @@ export interface PlacedStructure {
     rudder?: number;
     /** Queimando sobre a água: vazamento, alagamento e naufrágio (v12). */
     sinking?: BoatSinkingState;
+    /** Âncora lançada (Camada 7 · v7): ponto no fundo; persiste. */
+    anchor?: BoatAnchorState;
   };
   /** Mesa de trabalho guardando itens/modo/alvo (v13). */
   workbench?: WorkbenchState;
@@ -1065,6 +1069,8 @@ export class ResourceSystem {
   private placed: PlacedStructure[] = [];
   /** Grupo visual e animação de pose de cada estrutura colocada. */
   private placedGroups = new Map<PlacedStructure, THREE.Group>();
+  /** Corrente + âncora no fundo por embarcação (v7). */
+  private anchorVisuals = new Map<PlacedStructure, THREE.Group>();
   /** Impostor distante de cada estrutura colocada (v7). */
   private placedBillboards = new Map<PlacedStructure, BillboardSprite>();
   private yardBillboard: BillboardSprite | null = null;
@@ -1718,6 +1724,9 @@ export class ResourceSystem {
       );
     }
     if (state.boat?.boat) {
+      // Âncora é ponto do fundo da ilha que ficou para trás:
+      // cruzando, ela não viaja grudada em coordenada errada.
+      state.boat.boat.anchor = undefined;
       if (cargoLog) state.boat.boat.cargoLogId = cargoLog.id;
       if (state.boat.kind === 'navio'
         && (state.boat.shipIndex === 0 || state.boat.shipIndex === 1)) {
@@ -1954,6 +1963,11 @@ export class ResourceSystem {
     return this.boatAboard !== null;
   }
 
+  /** Sobre o convés, livre do leme (Camada 7 · v7). */
+  get isOnDeck(): boolean {
+    return this.deckBoat !== null;
+  }
+
   /**
    * Embarcação do jogador agora — no leme ou sobre o convés
    * (Camada 7 · v5). O main lê identidade + rumo dela para
@@ -1989,6 +2003,9 @@ export class ResourceSystem {
       shipLevel: pl?.kind === 'navio' && pl.shipIndex !== undefined
         ? this.shipTanks.ships[pl.shipIndex]?.level ?? null : null,
       braking: this.motorBraking,
+      anchored: pl?.boat?.anchor?.down === true,
+      anchor: pl?.boat?.anchor
+        ? { x: pl.boat.anchor.x, z: pl.boat.anchor.z } : null,
       x: pl?.x ?? null,
       z: pl?.z ?? null,
       rot: pl?.rot ?? null,
@@ -4143,6 +4160,7 @@ export class ResourceSystem {
                 rudder: isMotorKind(pl.kind)
                   ? normalizeMotorRudder(pl.boat?.rudder) : undefined,
                 sinking: normalizeBoatSinking(pl.boat?.sinking, pl.kind),
+                anchor: normalizeBoatAnchor(pl.boat?.anchor),
               };
               // Naufrágio/alagamento volta onde pousou (v12); barco
               // são não nasce soterrado por save antigo.
@@ -6549,6 +6567,11 @@ export class ResourceSystem {
       } else if (e.code === 'KeyF' && this.aimedCampfire && !this.placement) {
         this.openCampfirePanel(this.aimedCampfire);
       }
+      // Âncora (Camada 7 · v7): G lança/recolhe no leme ou
+      // sobre o convés; no celular é o botão ÂNCORA.
+      if (e.code === 'KeyG' && (this.boatAboard || this.deckBoat)) {
+        this.toggleAnchor();
+      }
       if (e.code === 'KeyM' || e.code === 'Tab') {
         e.preventDefault();
         this.togglePanel();
@@ -6651,6 +6674,22 @@ export class ResourceSystem {
       this.collectBtn.addEventListener('pointerup', release, { signal });
       this.collectBtn.addEventListener('pointerleave', release, { signal });
       this.collectBtn.addEventListener('pointercancel', release, { signal });
+    }
+    const anchorBtn = document.getElementById('btn-anchor');
+    if (anchorBtn) {
+      let lastAnchorAt = 0;
+      const toggle = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.modalOpen
+          || document.body.classList.contains('menu-open')) return;
+        const nowMs = performance.now();
+        if (nowMs - lastAnchorAt < 350) return;
+        lastAnchorAt = nowMs;
+        this.toggleAnchor();
+      };
+      anchorBtn.addEventListener('touchstart', toggle, { passive: false, signal });
+      anchorBtn.addEventListener('pointerdown', toggle, { signal });
     }
     if (this.useBtn) {
       let lastUseAt = 0;
@@ -7446,6 +7485,7 @@ export class ResourceSystem {
   }
 
   private refreshPrompt(): void {
+    this.refreshAnchorButton();
     const touch = document.body.classList.contains('touch');
     let label: string | null = null;
     // Clique golpeia, E interage/coletas (Camada 6 · v2): o
@@ -7486,7 +7526,7 @@ export class ResourceSystem {
     else if (this.boatAboard) {
       action = 'nenhum';
       label = this.boatAboard.kind === 'navio'
-        ? `Navio (${this.shipTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme sobre o convés`
+        ? `Navio (${this.shipTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme sobre o convés, G ${this.boatAboard.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora`
         : this.boatAboard.kind === 'barco_motor'
         ? `Motor (${this.motorTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme`
         : this.boatAboard.kind === 'jangada'
@@ -7505,8 +7545,8 @@ export class ResourceSystem {
         label = `${this.shipPrompt(this.aimedShip).label}; E volta ao leme`;
       } else {
         label = Math.abs(this.deckBoat.boat?.speed ?? 0) > 0.35
-          ? 'Sobre o convés — a embarcação segue andando; E volta ao leme, pule ou saia pela borda'
-          : 'Sobre o convés — ande livre; E volta ao leme, pule ou saia pela borda';
+          ? `Sobre o convés — a embarcação segue andando; E volta ao leme, G ${this.deckBoat.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora, pule ou saia pela borda`
+          : `Sobre o convés — ande livre; E volta ao leme, G ${this.deckBoat.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora, pule ou saia pela borda`;
       }
     }
     else if (this.fishing?.state === 'beliscando') {
@@ -13074,6 +13114,74 @@ export class ResourceSystem {
     }
   }
 
+
+  /** Corrente da proa até a âncora no fundo (v7), com folga. */
+  private syncAnchorVisual(pl: PlacedStructure): void {
+    if (!isBoatKind(pl.kind) || !pl.boat) return;
+    let group = this.anchorVisuals.get(pl);
+    if (!pl.boat.anchor?.down) {
+      if (group) group.visible = false;
+      return;
+    }
+    if (!group) {
+      group = new THREE.Group();
+      group.name = 'ancora-corrente';
+      const chainGeo = new THREE.BufferGeometry();
+      chainGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(new Float32Array(14 * 3), 3),
+      );
+      const chain = new THREE.Line(
+        chainGeo,
+        new THREE.LineBasicMaterial({ color: 0x2e2a26 }),
+      );
+      chain.name = 'corrente';
+      chain.frustumCulled = false;
+      group.add(chain);
+      const iron = new THREE.MeshStandardMaterial({
+        color: 0x33302c, flatShading: true, roughness: 0.7,
+      });
+      const shank = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.05, 0.05, 0.9, 6), iron,
+      );
+      shank.name = 'ancora-haste';
+      const arms = new THREE.Mesh(
+        new THREE.TorusGeometry(0.34, 0.05, 6, 10, Math.PI), iron,
+      );
+      arms.name = 'ancora-bracos';
+      arms.rotation.z = Math.PI;
+      group.add(shank, arms);
+      this.anchorVisuals.set(pl, group);
+      this.placedGroup.add(group);
+    }
+    group.visible = true;
+    const spec = BOAT_DECK_SPECS[pl.kind];
+    const bow = boatLocalPointToWorld(
+      pl, 0, spec.deckY + 0.18, spec.halfLength * 0.82,
+    );
+    const anchor = pl.boat.anchor;
+    const bedY = this.groundHeightAt(anchor.x, anchor.z) + 0.12;
+    const chain = group.getObjectByName('corrente') as THREE.Line;
+    const attr = chain.geometry.getAttribute(
+      'position',
+    ) as THREE.BufferAttribute;
+    for (let i = 0; i < 14; i++) {
+      const t = i / 13;
+      const sag = Math.sin(t * Math.PI) * 0.35;
+      attr.setXYZ(
+        i,
+        bow.x + (anchor.x - bow.x) * t,
+        bow.y + (bedY - bow.y) * t - sag * Math.min(1, (bow.y - bedY) / 4),
+        bow.z + (anchor.z - bow.z) * t,
+      );
+    }
+    attr.needsUpdate = true;
+    const shank = group.getObjectByName('ancora-haste');
+    if (shank) shank.position.set(anchor.x, bedY + 0.3, anchor.z);
+    const arms = group.getObjectByName('ancora-bracos');
+    if (arms) arms.position.set(anchor.x, bedY + 0.12, anchor.z);
+  }
+
   private syncBoatVisual(pl: PlacedStructure): void {
     if (!isBoatKind(pl.kind) || !pl.boat) return;
     const group = this.placedGroups.get(pl);
@@ -13085,6 +13193,7 @@ export class ResourceSystem {
       group.rotation.z = pl.roll ?? pl.boat.sinking?.listRoll ?? 0;
       this.syncBoatSinkingVisual(pl, group);
     }
+    this.syncAnchorVisual(pl);
     const cargo = pl.boat.cargoLogId
       ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
     if (cargo) {
@@ -13194,6 +13303,61 @@ export class ResourceSystem {
     if (impact > 0.45 && impactAt && this.boatCollisionSoundT <= 0) {
       this.boatCollisionSoundT = 0.45;
       sounds.boat('colisao', impactAt, Math.min(1, impact / 4));
+    }
+  }
+
+
+  /**
+   * Âncora (Camada 7 · v7): G no desktop, botão ÂNCORA no
+   * celular, no leme ou sobre o convés. Lançada, a embarcação
+   * não deriva com onda/corrente — gira em torno do ponto
+   * conforme o mar; recolhida, volta a navegar livre.
+   */
+  private toggleAnchor(): void {
+    const pl = this.boatAboard ?? this.deckBoat;
+    if (!pl?.boat || !isBoatKind(pl.kind)) return;
+    if (pl.boat.sinking?.wrecked) return;
+    if (pl.boat.anchor?.down) {
+      pl.boat.anchor = undefined;
+      sounds.boat('ancora-corrente', pl, 0.8);
+      sounds.boat('ancora-recolher', pl, 0.9);
+      this.showTextPopup(
+        'Âncora recolhida — a embarcação está livre', pl.kind,
+      );
+    } else {
+      if (this.groundHeightAt(pl.x, pl.z) > -0.35) {
+        this.showTextPopup(
+          'Água rasa demais para ancorar aqui', pl.kind,
+        );
+        return;
+      }
+      const at = anchorDropPoint(pl.kind, pl);
+      pl.boat.anchor = { down: true, x: at.x, z: at.z };
+      sounds.boat('ancora-lancar', pl, 1);
+      sounds.boat('ancora-corrente', pl, 0.9);
+      this.showTextPopup(
+        'Âncora lançada — o casco gira em torno dela conforme o mar',
+        pl.kind,
+      );
+    }
+    this.syncBoatVisual(pl);
+    this.refreshPrompt();
+    this.refreshMotorControls(true);
+    this.save();
+  }
+
+  /** Botão ÂNCORA: só no leme/convés, nomeando o gesto. */
+  private refreshAnchorButton(): void {
+    const btn = document.getElementById('btn-anchor');
+    if (!btn) return;
+    const pl = this.boatAboard ?? this.deckBoat;
+    const show = !!pl && this.active
+      && !document.body.classList.contains('menu-open');
+    btn.classList.toggle('visible', show);
+    if (show) {
+      const text = pl!.boat?.anchor?.down ? 'RECOLHER ÂNCORA' : 'ÂNCORA';
+      if (btn.textContent !== text) btn.textContent = text;
+      btn.classList.toggle('active', pl!.boat?.anchor?.down === true);
     }
   }
 
@@ -13615,8 +13779,25 @@ export class ResourceSystem {
       } else if (boat.grounded && bowGround < (isShip ? -1.05 : -0.45)) {
         boat.grounded = false;
       }
-      pl.x += fx * boat.speed * dt;
-      pl.z += fz * boat.speed * dt;
+      if (boat.anchor?.down && !wrecked) {
+        // Ancorada (v7): onda/corrente empurram e o casco gira
+        // em torno do ponto da âncora, sem derivar para longe.
+        // Motor/remar contra a corrente só estica a corrente.
+        const current = seaCurrentAt(this.islandId, pl.x, pl.z);
+        const anchored = advanceAnchoredBoat(
+          pl.kind, { x: pl.x, y: pl.y, z: pl.z, rot: pl.rot, speed: boat.speed },
+          boat.anchor, dt,
+          { x: current.x * 0.55, z: current.z * 0.55 },
+          this.boatWaveClock,
+        );
+        pl.x = anchored.x;
+        pl.z = anchored.z;
+        pl.rot = anchored.rot;
+        boat.speed = anchored.speed;
+      } else {
+        pl.x += fx * boat.speed * dt;
+        pl.z += fz * boat.speed * dt;
+      }
 
       // Travessia contínua (v16): só cruza com o jogador junto —
       // no leme ou sobre o convés. Casco sozinho não troca a
@@ -13747,6 +13928,7 @@ export class ResourceSystem {
         group.rotation.set(pl.pitch ?? 0, pl.rot, pl.roll ?? 0);
         this.syncBoatSinkingVisual(pl, group);
       }
+      this.syncAnchorVisual(pl);
       const cargo = boat.cargoLogId
         ? this.logs.find((l) => l.id === boat.cargoLogId) : null;
       if (cargo) {
@@ -13790,26 +13972,32 @@ export class ResourceSystem {
         this.lastPlayerPos.copy(playerPos);
       } else if (onDeck && prevDeckLocal) {
         const feetY = playerPos.y - CONFIG.player.eyeHeight;
+        // Âncora autoritativa (v7): quem decide se continua no
+        // convés é a posição local guardada, não o corpo no
+        // mundo — empurrão externo (corrente, colisor, quadro
+        // perdido) não expulsa nem desliza quem está parado;
+        // o corpo é reassentado na âncora a cada quadro. Só
+        // sair andando pela borda ou cair/pular para fora
+        // solta o vínculo.
+        const anchorBefore = this.deckAnchor?.boat === pl
+          ? this.deckAnchor : prevDeckLocal;
+        const walk = clampDeckWalk(
+          prevDeckLocal.x - anchorBefore.x,
+          prevDeckLocal.z - anchorBefore.z,
+          dt, CONFIG.player.runSpeed,
+        );
+        const anchor = advanceDeckAnchor(anchorBefore, walk.x, walk.z);
         const deckTop = boatLocalPointToWorld(
-          pl, prevDeckLocal.x, spec.deckY, prevDeckLocal.z,
+          pl, anchor.x, spec.deckY, anchor.z,
         ).y;
         const stillOnDeck = boatDeckContains(
-          pl.kind, prevDeckLocal.x, prevDeckLocal.z, 0.32,
+          pl.kind, anchor.x, anchor.z, 0.32,
         ) && feetY > deckTop - 0.85 && feetY < deckTop + 1.55;
         if (stillOnDeck) {
-          // Referencial do casco (v5): a âncora guarda a posição
-          // local; o passo deste quadro entra só como
-          // deslocamento local sobre ela e, parado, ela não
-          // muda — o mundo da âncora acompanha o barco andando
-          // e virando, sem deslizar sobre o convés. Vale
-          // pulando reto também: a âncora segue sob os pés.
-          const anchorBefore = this.deckAnchor?.boat === pl
-            ? this.deckAnchor : prevDeckLocal;
-          const anchor = advanceDeckAnchor(
-            anchorBefore,
-            prevDeckLocal.x - anchorBefore.x,
-            prevDeckLocal.z - anchorBefore.z,
-          );
+          // Referencial do casco (v5/v7): parado, a âncora não
+          // muda e o mundo dela acompanha o barco andando e
+          // virando; andando, só o passo relativo entra nela.
+          // Vale pulando reto também: segue sob os pés.
           this.deckAnchor = { boat: pl, ...anchor };
           const carried = deckAnchorWorld(pl.kind, pl, anchor);
           this.deckCarry.x = carried.x - playerPos.x;
@@ -14454,6 +14642,7 @@ export class ResourceSystem {
     this.fireVisuals.clear();
     this.placedFlames.clear();
     this.placedGroups.clear();
+    this.anchorVisuals.clear();
     this.shipGaugeFills.clear();
     this.shipAlarmVisuals.clear();
     this.placedBillboards.clear();

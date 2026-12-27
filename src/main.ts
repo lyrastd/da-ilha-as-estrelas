@@ -1080,6 +1080,10 @@ function animate(): void {
     document.body.classList.toggle('modal-open', modalNow);
     player.clearInput();
   }
+  // Convés (Camada 7 · v7): o corpo pertence ao casco antes
+  // do passo do jogador — corrente/nado não empurram quem
+  // está parado sobre a embarcação em movimento.
+  player.deckMode = resources.isOnDeck;
   if (!mainMenuOpen && !modalNow
     && !benchViewFrozen && !resources.isDead) player.update(dt);
   // Travessia contínua (v16): saiu da costa no canal, a ilha de

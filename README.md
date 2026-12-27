@@ -2198,3 +2198,44 @@ próximo, predação e fuga. Selo Camada 7 · v6. 238
 verificações, build limpo. Inconclusivo até o olho do Thiago
 no aparelho: leitura dos cardumes/recife submerso, sensação
 do tubarão circulando e sons.
+
+## Camada 7 · v7 — convés ancorado ao casco e âncora do barco
+
+Defeito apontado pelo Thiago (2026-12-27): apertar CONVÉS
+saindo do leme tirava o jogador do navio em movimento e,
+mesmo saindo certo, parado ele deslizava sobre o convés até
+cair. Causa: o corpo sobre o convés ainda lia o fundo sob o
+casco — a corrente do mar aberto empurrava quem estava
+parado (e embarcar nadando mantinha o modo de nado), e esse
+empurrão entrava na âncora local como se fosse passo.
+Correção em três frentes: `player.deckMode` sincronizado do
+resources antes do passo (no convés é chão de madeira: sem
+corrente, vau, arbusto nem modo de nado; andar/pular livre em
+relação à embarcação), âncora local autoritativa no
+`updateBoat` (quem decide continuar no convés é a posição
+local guardada e o corpo é reassentado nela a cada quadro;
+só sair andando pela borda ou cair/pular para fora solta) e
+passo cortado ao andar real (`clampDeckWalk`), para empurrão
+externo não teleportar a âncora. Simulação nos testes:
+navio a 6 m/s virando por 20 s com corrente empurrando o
+corpo, âncora local idêntica e jogador sobre o convés o
+tempo todo; andar 4,6 m/s entra inteiro no referencial.
+
+Âncora nos barcos (pedido do Thiago): G no desktop e botão
+ÂNCORA/RECOLHER ÂNCORA na tela, no leme ou sobre o convés,
+em qualquer embarcação. Lançada à frente da proa (água rasa
+demais recusa), a corrente de comprimento por casco
+(`anchorRodeLength`, lógica pura em `src/boats.ts`) prende a
+proa ao ponto do fundo: onda/corrente empurram e o casco
+gira/swinga em torno da âncora com a proa procurando o
+ponto e balanço lento do mar, sem derivar para longe; motor
+ou remo contra a corrente só estica. Corrente com folga e
+âncora no fundo desenhadas acompanhando proa e leito, estado
+persistido no save da embarcação. Sons novos no evento
+real: lançar, corrente tilintando e recolher. Selo
+Camada 7 · v7. 240 verificações (simulação ancorada de
+3 min por casco com corrente forte: proa nunca passa da
+corrente, rumo gira, embalo morre), build limpo.
+Inconclusivo até o olho do Thiago no aparelho: sensação de
+ficar parado/andando no convés em movimento e leitura da
+corrente/âncora e do giro ancorado.

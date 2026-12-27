@@ -234,6 +234,154 @@ export function advanceDeckAnchor(
   return { x: anchor.x + walkX, z: anchor.z + walkZ };
 }
 
+
+/**
+ * Passo sobre o convés (Camada 7 · v7): só o andar de verdade
+ * entra na âncora. Empurrão que não é passo — corrente do mar
+ * lendo o fundo sob o casco, colisor expulsando, quadro
+ * perdido — vem maior que qualquer passo possível no quadro
+ * e é cortado aqui, para o jogador parado não deslizar sobre
+ * o convés em movimento nem cair do barco sem se mover.
+ */
+export function clampDeckWalk(
+  walkX: number, walkZ: number, dt: number, maxSpeed = 8,
+): { x: number; z: number } {
+  const maxStep = Math.max(0.02, maxSpeed * Math.max(0, dt)) + 0.03;
+  const len = Math.hypot(walkX, walkZ);
+  if (!Number.isFinite(len) || len <= maxStep) {
+    return { x: Number.isFinite(walkX) ? walkX : 0, z: Number.isFinite(walkZ) ? walkZ : 0 };
+  }
+  const scale = maxStep / len;
+  return { x: walkX * scale, z: walkZ * scale };
+}
+
+// --- Âncora (Camada 7 · v7) -----------------------------------
+// Lançar a âncora prende a proa a um ponto do fundo por uma
+// corrente de comprimento fixo por casco: a embarcação não
+// deriva com onda/corrente para longe, mas gira/swinga em
+// torno da âncora conforme o mar empurra — a proa procura o
+// ponto da âncora e o casco balança nas ondas como sempre.
+export interface BoatAnchorState {
+  down: boolean;
+  /** Ponto da âncora no fundo (mundo da ilha carregada). */
+  x: number;
+  z: number;
+}
+
+export function normalizeBoatAnchor(
+  raw: Partial<BoatAnchorState> | null | undefined,
+): BoatAnchorState | undefined {
+  if (!raw || raw.down !== true
+    || !Number.isFinite(raw.x) || !Number.isFinite(raw.z)) {
+    return undefined;
+  }
+  return { down: true, x: raw.x as number, z: raw.z as number };
+}
+
+/** Comprimento horizontal útil da corrente, por casco (m). */
+export function anchorRodeLength(kind: BoatKind): number {
+  return kind === 'navio' ? 15
+    : kind === 'barco_motor' ? 9.5
+    : kind === 'jangada' ? 8.5 : 7.5;
+}
+
+/** Ponto de lançamento: à frente da proa, onde ela cai. */
+export function anchorDropPoint(
+  kind: BoatKind, pose: BoatPose,
+): { x: number; z: number } {
+  const spec = BOAT_DECK_SPECS[kind];
+  const ahead = spec.halfLength + 1.2;
+  return {
+    x: pose.x + Math.sin(pose.rot) * ahead,
+    z: pose.z + Math.cos(pose.rot) * ahead,
+  };
+}
+
+export interface AnchoredBoatStep {
+  x: number; z: number; rot: number; speed: number;
+  /** Corrente esticada neste passo (o casco chegou no limite). */
+  taut: boolean;
+  /** Distância proa→âncora depois do passo (m). */
+  bowDistance: number;
+}
+
+/**
+ * Um passo ancorado: a velocidade própria e a deriva do mar
+ * (corrente/vento) empurram, mas a proa nunca passa do
+ * comprimento da corrente — o excesso radial some e o
+ * tangencial vira giro em torno da âncora. A proa procura
+ * apontar para a âncora com um balanço lento do mar, então
+ * o rumo muda sem a embarcação ir embora.
+ */
+export function advanceAnchoredBoat(
+  kind: BoatKind,
+  pose: BoatPose & { speed: number },
+  anchor: BoatAnchorState,
+  dt: number,
+  drift: { x: number; z: number } = { x: 0, z: 0 },
+  time = 0,
+): AnchoredBoatStep {
+  const spec = BOAT_DECK_SPECS[kind];
+  const rode = anchorRodeLength(kind);
+  const bowArm = spec.halfLength * 0.82;
+  const step = Math.max(0, Math.min(dt, 0.1));
+  let { x, z, rot } = pose;
+  let speed = pose.speed;
+  // Deriva tangencial do mar + inércia própria, amortecidos:
+  // ancorado, o casco perde o embalo em segundos.
+  const vx = Math.sin(rot) * speed + drift.x;
+  const vz = Math.cos(rot) * speed + drift.z;
+  x += vx * step;
+  z += vz * step;
+  speed *= Math.exp(-step * (kind === 'navio' ? 0.55 : 0.9));
+  if (Math.abs(speed) < 0.02) speed = 0;
+  let bowX = x + Math.sin(rot) * bowArm;
+  let bowZ = z + Math.cos(rot) * bowArm;
+  let dx = bowX - anchor.x;
+  let dz = bowZ - anchor.z;
+  let dist = Math.hypot(dx, dz);
+  let taut = false;
+  if (dist > rode && dist > 1e-6) {
+    // Corrente esticou: volta pelo radial até o limite; o
+    // movimento que sobra é o giro em torno da âncora.
+    taut = true;
+    const pull = (dist - rode) / dist;
+    x -= dx * pull;
+    z -= dz * pull;
+    bowX = x + Math.sin(rot) * bowArm;
+    bowZ = z + Math.cos(rot) * bowArm;
+    dx = bowX - anchor.x;
+    dz = bowZ - anchor.z;
+    dist = Math.hypot(dx, dz);
+    // Embalo para fora morre na corrente; para dentro, fica.
+    const radialSpeed = speed * (
+      Math.sin(rot) * (dx / Math.max(dist, 1e-6))
+      + Math.cos(rot) * (dz / Math.max(dist, 1e-6)));
+    if (radialSpeed > 0) speed -= radialSpeed;
+  }
+  // Proa procurando a âncora, com balanço lento conforme o
+  // mar: é o giro em torno dela, sem derivar para longe.
+  const sway = Math.sin(time * 0.16 + anchor.x * 0.05) * 0.14
+    + Math.sin(time * 0.043 + anchor.z * 0.03) * 0.1;
+  const targetRot = Math.atan2(anchor.x - x, anchor.z - z) + sway;
+  const turnRate = kind === 'navio' ? 0.07 : 0.14;
+  const delta = angleDelta(rot, targetRot);
+  rot += Math.max(-turnRate * step, Math.min(turnRate * step, delta * step * 0.6));
+  bowX = x + Math.sin(rot) * bowArm;
+  bowZ = z + Math.cos(rot) * bowArm;
+  dist = Math.hypot(bowX - anchor.x, bowZ - anchor.z);
+  if (dist > rode && dist > 1e-6) {
+    const pull = (dist - rode) / dist;
+    x -= (bowX - anchor.x) * pull;
+    z -= (bowZ - anchor.z) * pull;
+    bowX = x + Math.sin(rot) * bowArm;
+    bowZ = z + Math.cos(rot) * bowArm;
+    dist = Math.hypot(bowX - anchor.x, bowZ - anchor.z);
+    taut = true;
+  }
+  return { x, z, rot, speed, taut, bowDistance: dist };
+}
+
 /** Mundo da âncora numa pose do casco (convés inclinado incluso). */
 export function deckAnchorWorld(
   kind: BoatKind, pose: BoatPose, anchor: DeckAnchor,
