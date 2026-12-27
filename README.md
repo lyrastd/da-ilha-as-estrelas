@@ -2748,3 +2748,23 @@ foram reaplicados, para não encolher duas vezes; nenhuma
 malha excluída. O editor de bichos ganhou chave de
 armazenamento nova e nasce com as coleiras como estão no
 jogo. Selo Camada 7 · v19.
+
+## Camada 7 · v20 — animação básica de todos, sem tocos
+
+Defeitos apontados pelo Thiago: quase todos os animais
+importados sem animação nenhuma (porco e cachorro tinham) e
+todos com pernas e rabo adicionais que não fazem parte do
+modelo. Duas causas: (1) o enxugador descartava os **morph
+targets** do Kit Fauna e achatava os pesos morph no
+downsample — os canais "weights" animavam o vazio; (2) o
+detalhe procedural por distância (perna/rabo/pinça) religava
+por cima do visual importado quando o jogador chegava perto.
+Correção: enxugador preserva morph targets e pesos por
+chave, os seis bichos morph (caranguejo, gaivota, tartaruga,
+lagarto, cobra, macaco) foram reenxugados da fonte CC0, e
+parte viva procedural nunca aparece com visual importado —
+nem viva, nem sobrando sobre carne/esqueleto. Orientação
+dele: animações básicas de geral agora (repouso/andar/correr/
+voar/nadar dos próprios modelos), refinamento de cada um
+depois. Bancada conferiu as 18 espécies animando o clipe de
+andar. Selo Camada 7 · v20.
