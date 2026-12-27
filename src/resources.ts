@@ -58,6 +58,8 @@ import {
 import { lerp, makeRng } from './noise';
 import { SHELL_PALETTE, shellCluster, type ShellSpec } from './shells';
 import { Wildlife, type AimedLayer4, type Layer4Save } from './wildlife';
+import { chooseAnimalSupport } from './animal-bonds';
+import type { Species } from './animals';
 import { MarineLife } from './marineview';
 import { sounds } from './audio';
 import { SEASON_DAYS, seasonAt, type ClimateState } from './climate';
@@ -1168,6 +1170,9 @@ export class ResourceSystem {
   private aimedLayer4: AimedLayer4 | null = null;
   /** Nome do bicho vivo mirado (só no alcance do prompt). */
   private aimedAnimalLabel: string | null = null;
+  /** Gesto calmo disponível no bicho mirado (v24). */
+  private aimedAnimalPrompt: string | null = null;
+  private aimedAnimalInteractable = false;
   /** Fogueira mirada em qualquer estado (assar/acender/painel). */
   private aimedCampfire: PlacedStructure | null = null;
   /** Lampião/barco mirados (recolher/embarcar). */
@@ -1692,6 +1697,11 @@ export class ResourceSystem {
         this.damagePlayer(species, damage, pos);
       },
     }, true);
+    // Pata sobre calçada/praça/piso da vila (v24): apoio ligado
+    // antes de a fauna nascer, para ninguém nascer afundado.
+    this.wildlife.attachAnimalSupport(
+      (x, z, feetY, species) => this.animalSupportAt(x, z, feetY, species),
+    );
     yield* this.wildlife.constructSteps();
     // Bicho não atravessa tronco/pedra/estrutura e sente o
     // arbusto: colisores reais da vegetação + dinâmicos do
@@ -2871,6 +2881,29 @@ export class ResourceSystem {
       if (!best || hit.y > best.y) best = hit;
     }
     return best;
+  }
+
+  /**
+   * Apoio da pata (Camada 7 · v24): topo real de praça,
+   * calçada, ponte, piso/varanda/degrau/horta e pátio, por
+   * continuidade da altura anterior. Superfície alta (balcão,
+   * telhado, caixa, poço) nunca vira apoio de bicho.
+   */
+  private animalSupportAt(
+    x: number, z: number, feetY: number | null, species: Species,
+  ): VillageSupportHit {
+    const ground = this.groundHeightAt(x, z);
+    const candidates: VillageSupportHit[] = [
+      { y: ground, kind: 'solo' },
+      ...this.exploration.villageSupportCandidatesAt(x, z),
+    ];
+    if (this.yard
+      && Math.hypot(x - this.yard.x, z - this.yard.z) <= YARD_RADIUS) {
+      candidates.push({ y: ground + 0.045, kind: 'patio' });
+    }
+    const maxStep = species === 'boi' ? 0.34
+      : species === 'gato' || species === 'cachorro' ? 0.48 : 0.42;
+    return chooseAnimalSupport(candidates, ground, feetY, maxStep);
   }
 
   /**
@@ -8193,12 +8226,19 @@ export class ResourceSystem {
     else if (this.waterAction === 'encher-chuva' && !this.aimedAnimalLabel) label = 'Encher a concha na chuva (água doce)';
     else if (this.waterAction === 'encher' && !this.aimedAnimalLabel) label = 'Encher a concha com água do mar';
     else if (this.waterAction === 'beber' && !this.aimedAnimalLabel) label = 'Beber a água da concha';
-    // Bicho vivo mirado: só o nome, sem verbo de coleta — e só
-    // dentro do alcance, como os recursos (nada de longe).
+    // Bicho vivo mirado: nome com dono e, quando ele aceita,
+    // gesto calmo no E/botão (v24) — carinho/conversa/
+    // aproximação, nunca comando. Sem gesto, só o nome.
     const animalLabel = !label ? this.aimedAnimalLabel : null;
     if (animalLabel && !label) {
-      action = 'Clique';
-      interactable = false;
+      if (this.aimedAnimalInteractable && this.aimedAnimalPrompt) {
+        label = this.aimedAnimalPrompt;
+        action = 'E';
+        interactable = true;
+      } else {
+        action = 'Clique';
+        interactable = false;
+      }
     }
     if (this.promptEl) {
       // Desktop: clique também usa a ferramenta — o prompt diz isso
@@ -8207,6 +8247,7 @@ export class ResourceSystem {
       const tool = this.equipped();
       if (tool?.kind === 'tocha' && tool.lit && this.aimedAnimalLabel) {
         action = 'Clique';
+        interactable = false;
         label = `queimar ${this.aimedAnimalLabel.toLowerCase()} com a tocha`;
       } else if (tool?.kind === 'tocha' && tool.lit && this.aimedFireCache
         && !this.aimedFireCache.consumed) {
@@ -8249,6 +8290,11 @@ export class ResourceSystem {
           : this.aimedBoat
             ? (this.aimedBoat.boat?.sinking?.wrecked
               ? 'DESMONTAR' : 'EMBARCAR')
+            : this.aimedAnimalInteractable && this.aimedAnimalPrompt
+              ? (this.aimedAnimalPrompt.startsWith('Conversar')
+                ? 'CONVERSAR'
+                : this.aimedAnimalPrompt.startsWith('Fazer carinho')
+                  ? 'CARINHO' : 'APROXIMAR')
             : this.aimedNpc !== null && this.aimedShip === null
               ? 'CONVERSAR'
             : this.aimedLamp
@@ -8537,6 +8583,14 @@ export class ResourceSystem {
     }
     else if (this.aimedCampfire) this.interactCampfire(this.aimedCampfire);
     else if (this.aimedWell) this.useWell();
+    else if (this.aimedAnimalInteractable
+      && this.wildlife.interactAimedAnimal(
+        this.lastPlayerPos, this.lastCamDir,
+        CONFIG.resources.interactRadius
+          + toolReachBonus(this.equipped()?.kind),
+      )) {
+      this.refreshPrompt();
+    }
     else if (this.equipped()) {
       const tool = this.equipped()!;
       const label = this.wildlife.digLabel(
@@ -18151,7 +18205,10 @@ export class ResourceSystem {
     const layer4 = this.wildlife.aimed(
       playerPos, tmpDir, reach, this.equipped()?.kind === 'pa',
     );
-    this.aimedAnimalLabel = this.wildlife.aimedAnimalLabel(playerPos, tmpDir, reach);
+    const animalInfo = this.wildlife.aimedAnimalInfo(playerPos, tmpDir, reach);
+    this.aimedAnimalLabel = animalInfo?.label ?? null;
+    this.aimedAnimalPrompt = animalInfo?.prompt ?? null;
+    this.aimedAnimalInteractable = animalInfo?.interactable ?? false;
     if (layer4?.label !== this.aimedLayer4?.label) {
       this.aimedLayer4 = layer4;
     } else if (layer4) {

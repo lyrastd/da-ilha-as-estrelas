@@ -29,6 +29,12 @@ import {
   createImportedAnimal, loadAnimalModels,
   type ImportedAnimalVisual,
 } from './animal-models';
+import {
+  animalBondFor, animalBondLabel, animalHasCollar,
+  animalInteractionProfile, clampPointToBondHome,
+  gainAnimalTrust, initialAnimalTrust,
+  type AnimalBond, type AnimalInteractionMode,
+} from './animal-bonds';
 import { CONFIG } from './config';
 import { hourOfDay, START_HOUR, sunState } from './daynight';
 import {
@@ -239,6 +245,18 @@ interface Animal {
   attackT: number;
   hostileCalmT: number;
   threatWarned: boolean;
+  /** Dono/casa/pasto na vila (v24); null = sem dono. */
+  bond: AnimalBond | null;
+  /** Confiança no jogador, sobe com interação calma (v24). */
+  trust: number;
+  /** Reação calma em curso e respiro entre interações (v24). */
+  interactionT: number;
+  interactionCooldownT: number;
+  interactionMode: AnimalInteractionMode | null;
+  interactionDistance: number;
+  /** Superfície sob as patas: solo, calcada, praca… (v24). */
+  supportKind: string;
+  supportY: number;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -1482,6 +1500,38 @@ export class Wildlife {
   private brushGrid = new Map<string, AnimalBrushZone[]>();
   private staticGridBuilt = false;
   private dynamicObstacles: (() => CircleCollider[]) | null = null;
+  /** Apoio de calçada/praça/piso da vila para as patas (v24). */
+  private animalSupportProvider: ((
+    x: number, z: number, feetY: number | null, species: Species,
+  ) => { y: number; kind: string }) | null = null;
+
+  /** Liga o apoio pisável da vila antes de a fauna nascer. */
+  attachAnimalSupport(provider: (
+    x: number, z: number, feetY: number | null, species: Species,
+  ) => { y: number; kind: string }): void {
+    this.animalSupportProvider = provider;
+    for (const animal of this.animals) {
+      if (animal.state !== 'voar' && animal.species !== 'peixe') {
+        this.placeOnGround(animal, 0, true);
+      }
+    }
+  }
+
+  /** Topo pisável sob a pata; sem provedor, o chão cru. */
+  private supportAt(
+    species: Species,
+    x: number,
+    z: number,
+    feetY: number | null,
+  ): { y: number; kind: string } {
+    const ground = this.groundHeightAt(x, z);
+    if (!this.animalSupportProvider || species === 'peixe'
+      || species === 'borboleta') {
+      return { y: ground, kind: 'solo' };
+    }
+    const hit = this.animalSupportProvider(x, z, feetY, species);
+    return hit.y >= ground ? hit : { y: ground, kind: 'solo' };
+  }
   private staticObstacles: CircleCollider[] = [];
   private brushZones: AnimalBrushZone[] = [];
   private environmentRefreshT = 0;
@@ -1583,8 +1633,11 @@ export class Wildlife {
       if (++checked % 6 === 0) yield;
       if (animal.state === 'morto' || animal.state === 'sumido') continue;
       const pos = animal.group.position;
-      if (!this.placementFree(animal, pos.x, pos.z)) {
-        const free = this.findFreeNear(animal, pos.x, pos.z, 18);
+      const margin = animal.bond ? 0.55 : 0.1;
+      if (!this.placementFree(animal, pos.x, pos.z, margin)) {
+        const free = this.findFreeNear(
+          animal, pos.x, pos.z, animal.bond ? 8 : 18, margin,
+        );
         if (free) {
           pos.x = free.x;
           pos.z = free.z;
@@ -1781,7 +1834,7 @@ export class Wildlife {
     if (species === 'peixe') {
       return clamp(terrainHeight(x, z) + 0.48, -4.6, -0.55);
     }
-    const ground = this.groundHeightAt(x, z);
+    const ground = this.supportAt(species, x, z, null).y;
     return species === 'borboleta' ? ground + 0.93 : ground;
   }
 
@@ -1790,7 +1843,9 @@ export class Wildlife {
    * pedra, árvore, construção e naufrágio, sem sobrepor outro
    * bicho. Sem lugar livre, não nasce ali.
    */
-  private placementFree(animal: Animal, x: number, z: number): boolean {
+  private placementFree(
+    animal: Animal, x: number, z: number, margin = 0.1,
+  ): boolean {
     return animalPlacementFree(
       { x, z },
       SPECIES[animal.species].bodyRadius * animal.scale,
@@ -1798,21 +1853,22 @@ export class Wildlife {
       this.animalBodyHeight(animal),
       this.nearbyObstacles(x, z, 5.5, animal.species),
       this.otherBodies(animal, x, z),
-      0.1,
+      margin,
     );
   }
 
   /** Chão livre em espiral ao redor do ponto, no habitat. */
   private findFreeNear(
     animal: Animal, cx: number, cz: number, maxRadius: number,
+    margin = 0.1,
   ): { x: number; z: number } | null {
     for (let i = 0; i < 420; i++) {
       const angle = i * 2.39996 + animal.index;
       const radius = 0.7 + (i / 420) * maxRadius;
       const x = cx + Math.cos(angle) * radius;
       const z = cz + Math.sin(angle) * radius;
-      if (!this.habitatOk(animal.species, x, z)) continue;
-      if (this.placementFree(animal, x, z)) return { x, z };
+      if (!this.habitatOk(animal.species, x, z, animal)) continue;
+      if (this.placementFree(animal, x, z, margin)) return { x, z };
     }
     return null;
   }
@@ -2673,7 +2729,7 @@ export class Wildlife {
 
   /** Nome do indivíduo conforme o sexo (cachorro/cadela…). */
   private sexLabel(animal: Animal): string {
-    return animalSexLabel(animal.species, animal.sex);
+    return animalBondLabel(animal.species, animal.sex, animal.bond);
   }
 
   /**
@@ -2682,7 +2738,10 @@ export class Wildlife {
    */
   private attachImported(animal: Animal): void {
     if (animal.imported) return;
-    const visual = createImportedAnimal(animal.species, animal.sex);
+    const visual = createImportedAnimal(animal.species, animal.sex, {
+      // Coleira só com dono (v24): fora da vila, sem coleira.
+      collar: animalHasCollar(animal.species, animal.bond),
+    });
     if (!visual) return;
     animal.imported = visual;
     animal.group.add(visual.group);
@@ -2697,7 +2756,18 @@ export class Wildlife {
     }
   }
 
-  private habitatOk(species: Species, x: number, z: number): boolean {
+  private habitatOk(
+    species: Species, x: number, z: number, animal?: Animal,
+  ): boolean {
+    // Com dono, a vida normal fica no entorno da casa/pasto
+    // (v24). Fugir pode sair; nascer/reciclar/rotina, não.
+    if (animal?.bond) {
+      const distHome = Math.hypot(
+        x - animal.bond.home.x, z - animal.bond.home.z,
+      );
+      return distHome <= animal.bond.radius + 2.5
+        && terrainHeight(x, z) > -0.25;
+    }
     // Doméstico mora na vila: rua, praça e quintal são casa
     // dele (colisor de parede continua barrando a entrada).
     if (ACTIVE_ISLAND === 'vila' && insideVillageBuiltArea(x, z)
@@ -2744,17 +2814,18 @@ export class Wildlife {
   }
 
   private initialSpots(species: Species): { x: number; z: number }[] {
+    const count = ACTIVE_PROFILE.faunaCounts[species] ?? 0;
+    // Com dono, nasce livre perto da casa/pasto (v24) — nunca
+    // no bolso entre banca, poste e poço da praça.
+    const bonded = Array.from({ length: count }, (_, i) =>
+      animalBondFor(ACTIVE_ISLAND, species, i)?.spawn ?? null);
+    if (bonded.some((spot) => spot !== null)) {
+      return bonded.map((spot, i) => spot
+        ?? this.habitatPoint(species, null, null, makeRng(i + 17))
+        ?? { x: 0, z: 34 });
+    }
     if (isDomestic(species)) {
-      // Doméstico nasce na vila, perto das casas (v14): pontos
-      // fixos ao redor da praça/ruas, fora das paredes.
-      const count = ACTIVE_PROFILE.faunaCounts[species] ?? 0;
-      const anchors = [
-        { x: -6, z: 30 }, { x: 7, z: 38 }, { x: -11, z: 44 },
-        { x: 12, z: 28 }, { x: 3, z: 18 }, { x: -4, z: 54 },
-      ];
-      const offset = species === 'gato' ? 2 : species === 'papagaio' ? 4 : 0;
-      return Array.from({ length: count }, (_, i) =>
-        anchors[(i + offset) % anchors.length]);
+      return Array.from({ length: count }, () => ({ x: 0, z: 34 }));
     }
     return initialAnimalSpots(
       species, ACTIVE_PROFILE.faunaCounts[species] ?? SPECIES[species].count, CONFIG.seed,
@@ -2782,7 +2853,7 @@ export class Wildlife {
         const dist = 30 + rng() * 25;
         const x = playerPos.x + Math.cos(angle) * dist;
         const z = playerPos.z + Math.sin(angle) * dist;
-        if (!this.habitatOk(species, x, z) || !free(x, z)) continue;
+        if (!this.habitatOk(species, x, z, self) || !free(x, z)) continue;
         if (camDir && dist < 55) {
           tmpVec.set(x - playerPos.x, 0, z - playerPos.z).normalize();
           if (tmpVec.x * camDir.x + tmpVec.z * camDir.z > 0.3) continue;
@@ -2796,7 +2867,7 @@ export class Wildlife {
         ? rng() * 68 : species === 'lagarto' ? 24 + rng() * 72 : 42 + rng() * 64;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
-      if (!this.habitatOk(species, x, z) || !free(x, z)) continue;
+      if (!this.habitatOk(species, x, z, self) || !free(x, z)) continue;
       if (playerPos) {
         // Reciclagem fora da vista, mas sem empurrar a população
         // para o outro lado da ilha: 22 m e fora do cone central
@@ -2858,8 +2929,10 @@ export class Wildlife {
     // Sexo alternado por índice com sorteio: grupo misto de
     // verdade (boi e vaca juntos no pasto, cachorro e cadela
     // na vila), determinístico pela seed.
-    const sex: AnimalSex = (index + (rng() < 0.5 ? 0 : 1)) % 2 === 0
-      ? 'macho' : 'femea';
+    const bond = animalBondFor(ACTIVE_ISLAND, species, index);
+    const sex: AnimalSex = bond?.sex
+      ?? ((index + (rng() < 0.5 ? 0 : 1)) % 2 === 0
+        ? 'macho' : 'femea');
     const animal: Animal = {
       species, sex, imported: null,
       index, groupId: animalGroupId(species, index),
@@ -2898,6 +2971,10 @@ export class Wildlife {
       touchBackT: 0, touchAlertT: 0, touchLevel: 0, singed: 0,
       aggressionT: 0, attackPhase: 'nenhuma', attackT: 0,
       hostileCalmT: 0, threatWarned: false,
+      bond, trust: initialAnimalTrust(bond),
+      interactionT: 0, interactionCooldownT: 0,
+      interactionMode: null, interactionDistance: 1.15,
+      supportKind: 'solo', supportY: 0,
     };
     this.placeOnGround(animal, 0, true);
     this.attachImported(animal);
@@ -2908,7 +2985,18 @@ export class Wildlife {
   private placeOnGround(animal: Animal, dt = 0, snap = false): void {
     const { x, z } = animal.group.position;
     const prevY = animal.group.position.y;
-    const ground = this.groundHeightAt(x, z);
+    const prevSupportKind = animal.supportKind;
+    // Pata sobre a calçada/praça/piso (v24): o apoio é o topo
+    // desenhado da vila, não o terreno cru embaixo dela.
+    const support = animal.state === 'voar'
+      || animal.species === 'peixe'
+      ? { y: this.groundHeightAt(x, z), kind: 'solo' }
+      : this.supportAt(
+        animal.species, x, z, snap ? null : prevY,
+      );
+    const ground = support.y;
+    animal.supportKind = support.kind;
+    animal.supportY = support.y;
     const water = animalWaterState(animal.species, ground);
     animal.waterState = animal.state === 'voar' ? 'voar' : water.state;
     let targetQ: THREE.Quaternion;
@@ -2974,11 +3062,20 @@ export class Wildlife {
       }
     } else {
       animal.group.position.y = ground;
-      const alignAmount = animal.state === 'morto' ? 0.9
-        : animal.species === 'porco' || animal.species === 'cabra' ? 0.82
-        : isFlyingBird(animal.species) ? 0.8
-        : 0.95;
-      targetQ = groundAlignQuaternion(x, z, alignAmount, animal.heading);
+      if (support.kind !== 'solo' && animal.state !== 'morto') {
+        // Superfície plana da vila: corpo nivelado pelo rumo,
+        // sem inclinar pela encosta do terreno cru e enfiar
+        // a pata de um lado na calçada.
+        targetQ = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(0, animal.heading, 0, 'YXZ'),
+        );
+      } else {
+        const alignAmount = animal.state === 'morto' ? 0.9
+          : animal.species === 'porco' || animal.species === 'cabra' ? 0.82
+          : isFlyingBird(animal.species) ? 0.8
+          : 0.95;
+        targetQ = groundAlignQuaternion(x, z, alignAmount, animal.heading);
+      }
       if (animal.state === 'morto') {
         targetQ.multiply(new THREE.Quaternion().setFromEuler(
           new THREE.Euler(0, 0, 1.25),
@@ -2993,7 +3090,9 @@ export class Wildlife {
     const canFall = animal.species !== 'peixe' && animal.state !== 'voar';
     if (canFall && !snap && dt > 0) {
       const desiredY = animal.group.position.y;
-      if (!animal.airborne && prevY > desiredY + 0.14) {
+      const stepDown = support.kind !== 'solo'
+        || prevSupportKind !== 'solo' ? 0.48 : 0.14;
+      if (!animal.airborne && prevY > desiredY + stepDown) {
         animal.airborne = true;
         animal.fallStartY = prevY;
         animal.fallVy = Math.min(animal.fallVy, 0);
@@ -3059,10 +3158,20 @@ export class Wildlife {
   /** Companheiros vivos do mesmo grupo social. */
   private groupMates(animal: Animal): Animal[] {
     if (SPECIES[animal.species].groupRadius <= 0) return [];
-    return this.animals.filter((a) => a !== animal
-      && a.species === animal.species
-      && a.groupId === animal.groupId
-      && a.state !== 'morto' && a.state !== 'sumido');
+    return this.animals.filter((a) => {
+      if (a === animal || a.species !== animal.species
+        || a.state === 'morto' || a.state === 'sumido') return false;
+      // Com dono, grupo é quem divide dono/pasto (v24): o
+      // cachorro da Marta não é arrastado para a casa da Bia;
+      // o boi e a vaca do Rui continuam juntos.
+      if (animal.bond || a.bond) {
+        return !!animal.bond && !!a.bond
+          && animal.bond.ownerId === a.bond.ownerId
+          && animal.bond.home.x === a.bond.home.x
+          && animal.bond.home.z === a.bond.home.z;
+      }
+      return a.groupId === animal.groupId;
+    });
   }
 
   /** Centro do grupo (sem o próprio animal), ou null se solitário. */
@@ -3104,6 +3213,9 @@ export class Wildlife {
     animal.attackT = 0;
     animal.hostileCalmT = 0;
     animal.threatWarned = false;
+    animal.interactionT = 0;
+    animal.interactionCooldownT = 0;
+    animal.interactionMode = null;
   }
 
   /**
@@ -3837,7 +3949,9 @@ export class Wildlife {
     // Nada a até 70 m: traz poucos dos mais distantes (fora da
     // vista ou atrás da câmera) para habitats na região.
     const far = alive
-      .filter((a) => a.state === 'pastar' || a.state === 'andar' || a.state === 'voar')
+      // Com dono não é arrastado para perto do jogador (v24).
+      .filter((a) => !a.bond
+        && (a.state === 'pastar' || a.state === 'andar' || a.state === 'voar'))
       .map((a) => {
         const dx = a.group.position.x - playerPos.x;
         const dz = a.group.position.z - playerPos.z;
@@ -3870,6 +3984,7 @@ export class Wildlife {
       animal.brushFactor = 1;
       animal.brushEffort = 0;
       this.resetPerception(animal);
+      animal.trust = initialAnimalTrust(animal.bond);
       animal.timer = animal.species === 'gaivota' && index === 2 ? 20
         : animal.species === 'borboleta' ? 8 + animal.rng() * 6
         : 2 + animal.rng() * 5;
@@ -3890,8 +4005,12 @@ export class Wildlife {
         animal.heading = Math.PI / 2;
       }
       const rp = animal.group.position;
-      if (animal.state !== 'voar' && !this.placementFree(animal, rp.x, rp.z)) {
-        const free = this.findFreeNear(animal, rp.x, rp.z, 18);
+      const margin = animal.bond ? 0.55 : 0.1;
+      if (animal.state !== 'voar'
+        && !this.placementFree(animal, rp.x, rp.z, margin)) {
+        const free = this.findFreeNear(
+          animal, rp.x, rp.z, animal.bond ? 8 : 18, margin,
+        );
         if (free) {
           rp.x = free.x;
           rp.z = free.z;
@@ -3910,7 +4029,45 @@ export class Wildlife {
     // longe do jogador): a vara/bando/cardume se recompõe em vez
     // de o bicho reaparecer sozinho do outro lado da ilha.
     let point: { x: number; z: number } | null = null;
-    const centroid = this.groupCentroid(animal);
+    if (animal.bond) {
+      // Com dono, renasce/recicla só perto da casa/pasto, com
+      // folga de saída e fora da vista quando dá (v24).
+      const bond = animal.bond;
+      const candidates = [
+        bond.spawn,
+        ...Array.from({ length: 90 }, () => {
+          const angle = animal.rng() * Math.PI * 2;
+          const radius = 1.5 + animal.rng() * bond.radius * 0.82;
+          return {
+            x: bond.home.x + Math.cos(angle) * radius,
+            z: bond.home.z + Math.sin(angle) * radius,
+          };
+        }),
+      ];
+      for (const candidate of candidates) {
+        if (!this.habitatOk(animal.species, candidate.x, candidate.z, animal)) continue;
+        if (!this.placementFree(animal, candidate.x, candidate.z, 0.45)) continue;
+        const dist = Math.hypot(
+          candidate.x - playerPos.x, candidate.z - playerPos.z,
+        );
+        if (dist < 18) continue;
+        if (dist < 55) {
+          tmpVec.set(
+            candidate.x - playerPos.x, 0, candidate.z - playerPos.z,
+          ).normalize();
+          if (tmpVec.x * camDir.x + tmpVec.z * camDir.z > 0.25) continue;
+        }
+        point = candidate;
+        break;
+      }
+      if (!point) {
+        if (animal.state === 'sumido') {
+          animal.respawnAt = Date.now() + 20_000;
+        }
+        return;
+      }
+    }
+    const centroid = animal.bond ? null : this.groupCentroid(animal);
     if (centroid) {
       const spec = SPECIES[animal.species];
       for (let i = 0; i < 60 && !point; i++) {
@@ -3918,7 +4075,7 @@ export class Wildlife {
         const radius = spec.groupRadius * (0.5 + animal.rng() * 0.9);
         const x = centroid.x + Math.cos(angle) * radius;
         const z = centroid.z + Math.sin(angle) * radius;
-        if (!this.habitatOk(animal.species, x, z)) continue;
+        if (!this.habitatOk(animal.species, x, z, animal)) continue;
         if (!this.placementFree(animal, x, z)) continue;
         const dist = Math.hypot(x - playerPos.x, z - playerPos.z);
         if (dist < 26) continue;
@@ -3934,6 +4091,9 @@ export class Wildlife {
     animal.group.position.set(point.x, 0, point.z);
     animal.hp = SPECIES[animal.species].hp;
     animal.wounded = false;
+    animal.trust = Math.max(
+      initialAnimalTrust(animal.bond), animal.trust * 0.55,
+    );
     this.resetPerception(animal, true);
     animal.state = animal.species === 'borboleta' ? 'voar' : 'pastar';
     animal.flyHeight = animal.species === 'borboleta' ? 1.15 : 0;
@@ -4012,7 +4172,10 @@ export class Wildlife {
     const pos = animal.group.position;
     const spec = SPECIES[animal.species];
     const flying = animal.state === 'voar';
-    const currentGround = this.groundHeightAt(pos.x, pos.z);
+    const currentSupport = flying
+      ? { y: this.groundHeightAt(pos.x, pos.z), kind: 'solo' }
+      : this.supportAt(animal.species, pos.x, pos.z, pos.y);
+    const currentGround = currentSupport.y;
     const currentWater = animalWaterState(animal.species, currentGround);
     animal.waterState = flying ? 'voar' : currentWater.state;
 
@@ -4048,14 +4211,24 @@ export class Wildlife {
         // leito descendo até água funda legível (v8).
         return h < -0.85 && h > -7.0;
       }
-      if (terrainSlope(x, z) > maxSlope && h > -0.2) return false;
+      const support = this.supportAt(animal.species, x, z, pos.y);
+      if (support.kind === 'solo'
+        && terrainSlope(x, z) > maxSlope && h > -0.2) return false;
       // Parede de escavação: bicho não escala parede de fosso
       // (subida de chão escavado acima de ~2 fatias barra o
       // rumo; rampa rasa ele sobe) e andando normal não entra
       // de propósito em fosso fundo — fugindo, pode cair nele.
-      const candidateGround = this.groundHeightAt(x, z);
-      const currentGround = this.groundHeightAt(pos.x, pos.z);
+      const candidateGround = support.y;
       if (candidateGround - currentGround > 0.58) return false;
+      if (support.kind !== 'solo') {
+        // Calçada/praça/piso/ponte: pata pisa no topo (v24).
+        // Pet/gado e quem foge atravessam; selvagem calmo não
+        // ganha a vila como habitat só pela calçada.
+        return !!animal.bond || isDomestic(animal.species)
+          || animal.state === 'fugir' || animal.state === 'alerta'
+          || currentSupport.kind !== 'solo'
+          || this.habitatOk(animal.species, x, z, animal);
+      }
       if (animal.state !== 'fugir' && animal.state !== 'alerta'
         && this.depressionAt(x, z) >= TRAP_DEPTH
         && this.depressionAt(pos.x, pos.z) < TRAP_DEPTH) {
@@ -4080,7 +4253,7 @@ export class Wildlife {
         if (spec.swim === 'nao_nada' && depth > 0.75) return false;
         if (spec.swim === 'ruim' && depth > 1.7) return false;
       }
-      if (this.habitatOk(animal.species, x, z)) return true;
+      if (this.habitatOk(animal.species, x, z, animal)) return true;
       // Fora do habitat preferido ainda pode atravessar/fugir,
       // dentro de limites físicos da espécie.
       if (animal.species === 'caranguejo') {
@@ -4103,7 +4276,7 @@ export class Wildlife {
         ? (isFlyingBird(animal.species)
           ? animal.flyY
           : this.groundHeightAt(x, z) + animal.flyHeight - 0.22)
-        : this.groundHeightAt(x, z);
+        : this.supportAt(animal.species, x, z, pos.y).y;
     // Corpo vizinho também é sólido no rumo (v7): fugindo em
     // grupo ninguém atravessa o companheiro.
     const bodyObstacles: AnimalObstacle[] = this.otherBodies(
@@ -4123,8 +4296,10 @@ export class Wildlife {
     );
     const brushAt = (x: number, z: number): number => {
       if (flying || animal.species === 'peixe') return 1;
+      const support = this.supportAt(animal.species, x, z, pos.y);
+      if (support.kind !== 'solo') return 1;
       const zoneFactor = animalBrushFactorAt(
-        this.nearbyBrush(x, z), x, z, this.groundHeightAt(x, z),
+        this.nearbyBrush(x, z), x, z, support.y,
       );
       const sensitivity = animal.species === 'caranguejo' ? 0.55
         : animal.species === 'lagarto' ? 0.5
@@ -4158,8 +4333,13 @@ export class Wildlife {
       if (animal.species === 'peixe') {
         score += clamp(-terrainHeight(farX, farZ), 0, 2.4) * 0.45;
       } else if (!flying) {
-        score -= terrainSlope(farX, farZ) * 0.75;
-        if (!this.habitatOk(animal.species, farX, farZ)) score -= 0.35;
+        const farSupport = this.supportAt(
+          animal.species, farX, farZ, pos.y,
+        );
+        if (farSupport.kind === 'solo') {
+          score -= terrainSlope(farX, farZ) * 0.75;
+        }
+        if (!this.habitatOk(animal.species, farX, farZ, animal)) score -= 0.35;
         // Arbusto segura: fugindo, prefere contornar se o desvio
         // for curto; sem desvio, atravessa devagar e com esforço.
         const brush = brushAt(farX, farZ);
@@ -4980,6 +5160,9 @@ export class Wildlife {
       );
       if (simDt === 0) continue;
       const dtTick = simDt;
+      animal.interactionCooldownT = Math.max(
+        0, animal.interactionCooldownT - dtTick,
+      );
       // Som de bicho só em mudança de estado (v24): alerta ao
       // entrar em alerta, fuga ao começar a fugir/levantar voo
       // fugindo, fosso ao cair preso. Nada de vocalização solta.
@@ -5076,6 +5259,21 @@ export class Wildlife {
         animal, dtTick, playerPos, playerSpeed, distPlayer,
       );
       let fleeing = perception.fleeing;
+      if (animal.interactionT > 0) {
+        // Interação calma não vira fuga só porque o jogador
+        // está perto olhando; correr/encostar firme/ferir cancela.
+        if (animal.wounded || playerSpeed > 6 || touch?.firm) {
+          animal.interactionT = 0;
+          animal.interactionMode = null;
+        } else {
+          fleeing = false;
+          animal.identified = false;
+          animal.reactionT = null;
+          animal.suspicion = Math.min(
+            animal.suspicion, animal.temperament.threshold * 0.4,
+          );
+        }
+      }
       // Hostilidade depois de perceber: quem identificou (ou
       // foi encostado/ferido) pode trocar a fuga pelo ataque.
       const hostile = hostileProfile(animal.species);
@@ -5096,6 +5294,9 @@ export class Wildlife {
         this.updateAggression(animal, dtTick, playerPos, distPlayer);
         continue;
       }
+      if (!fleeing && this.updateInteraction(
+        animal, dtTick, playerPos, distPlayer,
+      )) continue;
       const visualAlert = !fleeing && animal.state !== 'voar'
         && (animal.identified
           || (perception.inView
@@ -5166,11 +5367,12 @@ export class Wildlife {
             // spawn em linha, longe e alto, antes de circular.
             moveDir = { x: Math.sin(animal.heading), z: Math.cos(animal.heading) };
           } else if (calm && animal.species === 'papagaio') {
-            // Papagaio doméstico circula a vila e os telhados.
-            const dx = pos.x - 0;
-            const dz = pos.z - 34;
+            // Papagaio com dono circula a casa dele (v24).
+            const home = animal.bond?.home ?? { x: 0, z: 34 };
+            const dx = pos.x - home.x;
+            const dz = pos.z - home.z;
             const ring = Math.hypot(dx, dz) || 1;
-            const radial = (ring - 24) / 18;
+            const radial = (ring - (animal.bond?.radius ?? 24) * 0.78) / 12;
             moveDir = {
               x: dz / ring - (dx / ring) * radial,
               z: -dx / ring - (dz / ring) * radial,
@@ -5236,7 +5438,7 @@ export class Wildlife {
           }
           if (animal.species !== 'borboleta' && animal.timer <= 0
             && animal.flyHeight < 0.6
-            && this.habitatOk(animal.species, pos.x, pos.z) && distPlayer > 18) {
+            && this.habitatOk(animal.species, pos.x, pos.z, animal) && distPlayer > 18) {
             animal.state = 'pastar';
             animal.flyHeight = 0;
             animal.flyVy = 0;
@@ -5260,7 +5462,8 @@ export class Wildlife {
       }
 
       const waterNow = animalWaterState(
-        animal.species, this.groundHeightAt(pos.x, pos.z),
+        animal.species,
+        this.supportAt(animal.species, pos.x, pos.z, pos.y).y,
       );
       if (!fleeing && animal.species !== 'peixe'
         && (waterNow.state === 'nadar' || waterNow.state === 'flutuar')) {
@@ -5399,14 +5602,34 @@ export class Wildlife {
       // ponto qualquer do habitat — bicho prefere os seus.
       // Cachorro doméstico: calmo e com gente perto, acompanha
       // a alguns metros, abanando — sem colar nem fugir.
+      const distHome = animal.bond
+        ? Math.hypot(pos.x - animal.bond.home.x, pos.z - animal.bond.home.z)
+        : 0;
+      const playerNearHome = !animal.bond
+        || Math.hypot(
+          playerPos.x - animal.bond.home.x,
+          playerPos.z - animal.bond.home.z,
+        ) <= animal.bond.radius + 4;
       if (animal.species === 'cachorro' && !animal.wounded
+        && playerNearHome
         && distPlayer > 3.2 && distPlayer < 15) {
         animal.state = 'andar';
         animal.target = {
           x: playerPos.x + Math.sin(this.elapsed * 0.4 + animal.phase) * 2.6,
           z: playerPos.z + Math.cos(this.elapsed * 0.4 + animal.phase) * 2.6,
         };
+        if (animal.bond) {
+          animal.target = clampPointToBondHome(
+            animal.bond, animal.target, 1,
+          );
+        }
         animal.timer = Math.max(animal.timer, 2);
+      } else if (animal.bond && distHome > animal.bond.radius) {
+        // Fugiu ou foi empurrado para longe: a vida normal
+        // volta para a casa/pasto do dono.
+        animal.state = 'andar';
+        animal.target = { ...animal.bond.spawn };
+        animal.timer = Math.max(animal.timer, 6);
       }
       const centroid = this.groupCentroid(animal);
       const groupDist = centroid
@@ -5421,7 +5644,14 @@ export class Wildlife {
       if (animal.timer <= 0) {
         if (animal.state === 'pastar') {
           animal.state = 'andar';
-          if (centroid) {
+          if (animal.bond) {
+            const a = animal.rng() * Math.PI * 2;
+            const r = animal.bond.radius * (0.22 + animal.rng() * 0.58);
+            animal.target = clampPointToBondHome(animal.bond, {
+              x: animal.bond.home.x + Math.cos(a) * r,
+              z: animal.bond.home.z + Math.sin(a) * r,
+            }, 1);
+          } else if (centroid) {
             const a = animal.index * 2.4 + animal.rng() * 1.6;
             const r = spec.groupRadius * (0.35 + animal.rng() * 0.6);
             animal.target = {
@@ -5862,8 +6092,23 @@ export class Wildlife {
   benchAnimals(): Record<string, unknown> {
     const list = this.animals.map((a) => ({
       species: a.species,
+      index: a.index,
       sex: a.sex,
       label: this.sexLabel(a),
+      owner: a.bond?.ownerName ?? null,
+      ownerId: a.bond?.ownerId ?? null,
+      bondKind: a.bond?.kind ?? null,
+      home: a.bond ? { ...a.bond.home } : null,
+      homeRadius: a.bond?.radius ?? null,
+      collar: a.imported?.hasCollar
+        ?? animalHasCollar(a.species, a.bond),
+      trust: Number(a.trust.toFixed(3)),
+      interactionMode: a.interactionMode,
+      supportKind: a.supportKind,
+      supportY: Number(a.supportY.toFixed(3)),
+      groundY: Number(this.groundHeightAt(
+        a.group.position.x, a.group.position.z,
+      ).toFixed(3)),
       state: a.state,
       x: Number(a.group.position.x.toFixed(1)),
       y: Number(a.group.position.y.toFixed(2)),
@@ -5930,6 +6175,9 @@ export class Wildlife {
     best.hp -= damage;
     best.flashT = 0.22;
     best.wounded = true;
+    best.interactionT = 0;
+    best.interactionMode = null;
+    best.trust = Math.max(0, best.trust - 0.35);
     best.suspicion = Math.max(best.suspicion, best.temperament.threshold);
     best.identified = true;
     best.distractedT = 0;
@@ -6079,11 +6327,11 @@ export class Wildlife {
    * dos prompts de recurso — de longe nenhum rótulo revela bicho
    * escondido na mata. Carcaça não entra: ela tem o prompt dela.
    */
-  aimedAnimalLabel(
+  private pickAimedAnimalLabel(
     playerPos: THREE.Vector3,
     camDir: THREE.Vector3,
     reach: number,
-  ): string | null {
+  ): Animal | null {
     let best: Animal | null = null;
     let bestScore = Infinity;
     for (const animal of this.animals) {
@@ -6102,7 +6350,183 @@ export class Wildlife {
         best = animal;
       }
     }
+    return best;
+  }
+
+  aimedAnimalLabel(
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    reach: number,
+  ): string | null {
+    const best = this.pickAimedAnimalLabel(playerPos, camDir, reach);
     return best ? this.sexLabel(best) : null;
+  }
+
+  /** Perfil de interação disponível agora, ou null. */
+  private interactionProfileFor(animal: Animal) {
+    if (animal.state === 'morto' || animal.state === 'sumido'
+      || animal.state === 'preso' || animal.state === 'atacar'
+      || animal.state === 'fugir' || animal.state === 'voar'
+      || animal.aggressionT > 0 || animal.carryingPlayer
+      || animal.interactionT > 0
+      || animal.interactionCooldownT > 0) return null;
+    return animalInteractionProfile(
+      animal.species, animal.bond,
+      animal.temperament.reaction, animal.trust, animal.wounded,
+    );
+  }
+
+  /**
+   * Bicho mirado com dono e gesto calmo disponível (v24):
+   * prompt nomeia carinho/conversa/aproximação, nunca comando.
+   */
+  aimedAnimalInfo(
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    reach: number,
+  ): { label: string; prompt: string; interactable: boolean } | null {
+    const animal = this.pickAimedAnimalLabel(playerPos, camDir, reach);
+    if (!animal) return null;
+    const label = this.sexLabel(animal);
+    const profile = this.interactionProfileFor(animal);
+    return {
+      label,
+      prompt: profile ? `${profile.prompt} — ${label}` : label,
+      interactable: profile !== null,
+    };
+  }
+
+  /**
+   * Interagir com pet/gado/algum selvagem (v24): gesto calmo,
+   * sem senta/deita. O bicho escolhe a reação; confiança sobe
+   * devagar quando ele aceita ficar por perto.
+   */
+  interactAimedAnimal(
+    playerPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    reach: number,
+  ): boolean {
+    const animal = this.pickAimedAnimalLabel(playerPos, camDir, reach);
+    if (!animal) return false;
+    const profile = this.interactionProfileFor(animal);
+    if (!profile) return false;
+    const pos = animal.group.position;
+    animal.interactionMode = profile.mode;
+    animal.interactionT = profile.duration;
+    animal.interactionCooldownT = profile.duration + profile.cooldown;
+    animal.interactionDistance = profile.approachDistance;
+    animal.state = 'pastar';
+    animal.timer = Math.max(animal.timer, profile.duration + 2);
+    animal.identified = false;
+    animal.reactionT = null;
+    animal.suspicion = Math.min(
+      animal.suspicion, animal.temperament.threshold * 0.25,
+    );
+    animal.distractedT = 0;
+    animal.vigilanceT = Math.max(animal.vigilanceT, 2);
+    animal.gazeTarget = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+    animal.gazeHeading = animal.gazeTarget;
+    const calm = profile.mode !== 'recuar'
+      && profile.mode !== 'recolher';
+    animal.trust = gainAnimalTrust(
+      animal.trust, calm ? profile.trustGain : 0.01,
+    );
+    sounds.animalInteraction(animal.species, profile.mode, pos);
+    const label = this.sexLabel(animal);
+    const text = profile.mode === 'esfregar'
+      ? `${label} se esfregou em você`
+      : profile.mode === 'aproximar'
+        ? animal.species === 'cachorro'
+          ? `${label} veio pedir carinho`
+          : `${label} chegou mais perto`
+        : profile.mode === 'responder'
+          ? animal.species === 'papagaio'
+            ? `${label} respondeu e inclinou a cabeça`
+            : `${label} respondeu de longe`
+          : profile.mode === 'cheirar'
+            ? `${label} cheirou sua mão e ficou por perto`
+            : profile.mode === 'recolher'
+              ? `${label} se recolheu um pouco`
+              : profile.mode === 'recuar'
+                ? `${label} preferiu manter distância`
+                : `${label} ficou observando você`;
+    this.cb.popup(text, animal.species);
+    return true;
+  }
+
+  /** Reação calma em curso; devolve true se consumiu o quadro. */
+  private updateInteraction(
+    animal: Animal,
+    dt: number,
+    playerPos: THREE.Vector3,
+    distPlayer: number,
+  ): boolean {
+    if (animal.interactionT <= 0 || !animal.interactionMode) return false;
+    animal.interactionT = Math.max(0, animal.interactionT - dt);
+    const mode = animal.interactionMode;
+    const pos = animal.group.position;
+    const bearing = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+    animal.gazeTarget = bearing;
+    animal.gazeHeading = bearing;
+    animal.suspicion = Math.min(
+      animal.suspicion, animal.temperament.threshold * 0.4,
+    );
+    if (distPlayer > 9.5 || animal.wounded) {
+      animal.interactionT = 0;
+      animal.interactionMode = null;
+      return false;
+    }
+    const spec = SPECIES[animal.species];
+    const toward = {
+      x: Math.sin(bearing), z: Math.cos(bearing),
+    };
+    if (mode === 'recuar') {
+      this.moveAnimal(
+        animal, { x: -toward.x, z: -toward.z },
+        spec.walkSpeed * 1.3, dt,
+      );
+    } else if (mode === 'esfregar'
+      && distPlayer <= animal.interactionDistance + 0.3) {
+      // Gato roçando: anda de lado ao redor da perna, olhando
+      // para quem fez carinho — escolha dele, não comando.
+      const side = animal.avoidSide;
+      this.moveAnimal(
+        animal,
+        { x: toward.z * side, z: -toward.x * side },
+        spec.walkSpeed * 0.55, dt,
+      );
+    } else if ((mode === 'aproximar' || mode === 'esfregar'
+      || mode === 'cheirar')
+      && distPlayer > animal.interactionDistance + 0.18) {
+      const pace = animal.species === 'cachorro' ? 1.2
+        : animal.species === 'gato' ? 1
+        : animal.species === 'boi' ? 0.8 : 0.85;
+      this.moveAnimal(animal, toward, spec.walkSpeed * pace, dt);
+    } else {
+      animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 7));
+      animal.phase += dt * (mode === 'responder' ? 5 : 3);
+      if (mode !== 'recolher') {
+        const turn = this.angleDelta(animal.heading, bearing);
+        animal.heading += clamp(turn, -1.8 * dt, 1.8 * dt);
+      }
+    }
+    this.placeOnGround(animal, dt);
+    this.animateAnimal(animal, dt, animal.speed);
+    // Corpo contente legível sem trocar o modelo: balanço curto
+    // no carinho/resposta, roçada lateral no gato.
+    if (mode === 'aproximar' || mode === 'responder'
+      || mode === 'esfregar') {
+      animal.group.position.y += Math.abs(
+        Math.sin(this.elapsed * 7 + animal.phase),
+      ) * (animal.species === 'papagaio' ? 0.035 : 0.022);
+      if (mode === 'esfregar') {
+        animal.group.rotateZ(
+          Math.sin(this.elapsed * 5 + animal.phase) * 0.07,
+        );
+      }
+    }
+    if (animal.interactionT <= 0) animal.interactionMode = null;
+    return true;
   }
 
   /**
