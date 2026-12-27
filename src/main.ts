@@ -1404,6 +1404,9 @@ function animate(): void {
   __ilhaBarcoVelocidade?: (speed: number) => unknown;
 }).__ilhaBarcoVelocidade = (speed) => resources.benchBoatSpeed(speed);
 (window as unknown as {
+  __ilhaFogo?: (seconds?: number) => unknown;
+}).__ilhaFogo = (seconds = 0) => resources.benchFire(seconds);
+(window as unknown as {
   __ilhaView?: (
     view: { x: number; y: number; z: number; yaw: number; pitch: number } | null,
   ) => void;

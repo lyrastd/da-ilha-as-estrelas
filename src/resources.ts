@@ -76,9 +76,10 @@ import {
   handUseAction, withinAimReach, type HandUseAction,
 } from './hand-use';
 import {
-  advanceFire, canIgnite, createFireNode, igniteNode, igniteRefusal,
-  normalizeSavedFire, restoreFireNode, saveFireNode,
-  type FireNode, type FlammableMaterial, type SavedFireNode,
+  advanceFire, canIgnite, createFireNode, fireCoverage, igniteNode,
+  igniteRefusal, normalizeSavedFire, restoreFireNode, saveFireNode,
+  type FireNode, type FirePoint, type FlammableMaterial,
+  type SavedFireNode,
 } from './fire';
 import {
   advanceSurvival, drinkWater, eatFood, initialSurvival, isFoodId,
@@ -1084,10 +1085,10 @@ export class ResourceSystem {
   } | null = null;
   private yardPreviewGroup = new THREE.Group();
 
-  // --- Camada 6 · v9: fogo que pega ---
+  // --- Camada 6 · v9/v10: fogo que pega, nasce pequeno e alastra ---
   private fireNodes = new Map<string, FireNode>();
   private fireMeta = new Map<string, {
-    kind: 'placed' | 'log' | 'resource' | 'exploration' | 'village' | 'yard' | 'campfire';
+    kind: 'placed' | 'log' | 'resource' | 'exploration' | 'village' | 'yard' | 'campfire' | 'remnant';
     pl?: PlacedStructure;
     part?: string;
     log?: PhysicalLog;
@@ -1097,10 +1098,19 @@ export class ResourceSystem {
   private fireGroup = new THREE.Group();
   private wildfireVisuals = new Map<string, {
     group: THREE.Group;
-    flames: THREE.Mesh[];
+    tongues: Array<{
+      mesh: THREE.Mesh; angle: number; dist: number; phase: number;
+    }>;
+    core: THREE.Mesh;
+    embers: THREE.Points;
+    emberData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    smoke: THREE.Points;
+    smokeData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
     char: THREE.Mesh;
     ash: THREE.Mesh;
+    ashMound: THREE.Mesh;
   }>();
+  private benchFireBoat: PlacedStructure | null = null;
   private fireLight = new THREE.PointLight(0xff8a3c, 0, 26, 1.8);
   private fireTimer = 0;
   private fireCrackleT = 0;
@@ -4117,13 +4127,17 @@ export class ResourceSystem {
         craftTarget: this.craftTarget,
         voyage: this.voyage,
         survival: { ...this.survival },
-        fire: Object.fromEntries(
-          [...this.fireNodes.values()]
-            .filter((node) => !node.external
-              && (node.burning || node.consumed || node.charred > 0.01
-                || node.wetness > 0.03 || node.remaining < node.fuelSeconds))
-            .map((node) => [node.id, saveFireNode(node)]),
-        ),
+        fire: {
+          // Cinza de peça que já sumiu continua salva (v10).
+          ...this.savedFire,
+          ...Object.fromEntries(
+            [...this.fireNodes.values()]
+              .filter((node) => !node.external
+                && (node.burning || node.consumed || node.charred > 0.01
+                  || node.wetness > 0.03 || node.remaining < node.fuelSeconds))
+              .map((node) => [node.id, saveFireNode(node)]),
+          ),
+        },
         layer5: {
           seeded: this.logsSeeded,
           logs: this.logs.map((l) => ({ ...l })),
@@ -8357,7 +8371,7 @@ export class ResourceSystem {
       x: towerX,
       y: this.groundHeightAt(towerX, towerZ),
       z: towerZ,
-      rot: Math.atan2(dir.x, dir.z),
+      rot: Math.atan2(dir.x, dir.z) + 0.55,
       integrity: 2,
     };
     this.placed.push(tower);
@@ -8527,7 +8541,7 @@ export class ResourceSystem {
     };
     const mesaSpot = benchAt(2.8, -1.5);
     this.placed.push({
-      kind: 'mesa', ...mesaSpot, rot: Math.atan2(dir.x, dir.z),
+      kind: 'mesa', ...mesaSpot, rot: Math.atan2(dir.x, dir.z) + 0.55,
       workbench: {
         mode: 'alvo', target: 'adaga',
         stored: [
@@ -8538,7 +8552,7 @@ export class ResourceSystem {
     });
     const pressSpot = benchAt(2.8, 1.5);
     this.placed.push({
-      kind: 'prensa_papel', ...pressSpot, rot: Math.atan2(dir.x, dir.z),
+      kind: 'prensa_papel', ...pressSpot, rot: Math.atan2(dir.x, dir.z) + 0.55,
       press: { fiber: 5, water: 1, ready: 2, pressing: null },
     });
     this.inventory.papel = Math.max(this.inventory.papel, 4);
@@ -8676,7 +8690,7 @@ export class ResourceSystem {
       waterContact: boolean;
       external?: boolean;
       meta: {
-        kind: 'placed' | 'log' | 'resource' | 'exploration' | 'village' | 'yard' | 'campfire';
+        kind: 'placed' | 'log' | 'resource' | 'exploration' | 'village' | 'yard' | 'campfire' | 'remnant';
         pl?: PlacedStructure;
         part?: string;
         log?: PhysicalLog;
@@ -8881,14 +8895,69 @@ export class ResourceSystem {
     }
 
     const seen = new Set<string>();
+    const keepAshRemnant = (old: FireNode): void => {
+      if (!old.consumed) return;
+      const remnantId = `${old.id}:cinza:${Math.round(old.x * 10)}:${Math.round(old.z * 10)}`;
+      if (!this.fireNodes.has(remnantId)) {
+        const remnant = { ...old, id: remnantId, origin: old.origin ? { ...old.origin } : null };
+        this.fireNodes.set(remnantId, remnant);
+        this.fireMeta.set(remnantId, { kind: 'remnant' });
+        this.savedFire[remnantId] = saveFireNode(remnant);
+      }
+    };
     for (const want of desired) {
       seen.add(want.id);
       let node = this.fireNodes.get(want.id);
-      if (!node) {
+      const oldMeta = this.fireMeta.get(want.id);
+      // Peça nova ocupando o id de uma consumida (reconstruída,
+      // renascida ou índice deslocado): cinza antiga fica como
+      // resíduo no lugar dela e a peça nova nasce inteira (v10).
+      const identityChanged = !!node && !!oldMeta && (
+        (want.meta.pl !== undefined && oldMeta.pl !== want.meta.pl)
+        || (want.meta.log !== undefined && oldMeta.log !== want.meta.log)
+        || (want.meta.item !== undefined && oldMeta.item !== want.meta.item)
+      );
+      const rebuilt = !!node?.consumed && (
+        want.meta.kind === 'yard'
+        || (want.meta.kind === 'resource' && want.meta.item?.available === true)
+      );
+      if (node && (identityChanged || rebuilt)) {
+        keepAshRemnant(node);
+        this.removeFireVisual(want.id);
+        node = createFireNode(want);
+        this.fireNodes.set(want.id, node);
+        delete this.savedFire[want.id];
+        if (want.meta.kind === 'village') {
+          this.exploration.village?.setBurned(want.id, false);
+        }
+      } else if (!node) {
         node = createFireNode(want);
         restoreFireNode(node, this.savedFire[want.id]);
         this.fireNodes.set(want.id, node);
+        // Save com peça consumida que voltou a existir porque foi
+        // reconstruída/renasceu: mesmo tratamento do resíduo.
+        const restoredRebuilt = node.consumed && (
+          want.meta.kind === 'yard'
+          || (want.meta.kind === 'resource' && want.meta.item?.available === true)
+        );
+        if (restoredRebuilt) {
+          keepAshRemnant(node);
+          node = createFireNode(want);
+          this.fireNodes.set(want.id, node);
+          delete this.savedFire[want.id];
+        }
       } else {
+        // Origem acompanha a peça em movimento (barco/tronco):
+        // a frente continua no mesmo canto dela, não flutuando
+        // no ponto do mundo onde a tocha encostou.
+        const dx = want.x - node.x;
+        const dy = want.y - node.y;
+        const dz = want.z - node.z;
+        if (node.origin) {
+          node.origin.x += dx;
+          node.origin.y += dy;
+          node.origin.z += dz;
+        }
         node.label = want.label;
         node.x = want.x;
         node.y = want.y;
@@ -8899,6 +8968,9 @@ export class ResourceSystem {
         node.external = want.external === true;
       }
       this.fireMeta.set(want.id, want.meta);
+      if (want.meta.kind === 'village') {
+        this.exploration.village?.setBurned(want.id, node.consumed);
+      }
       // Fogueira espelho: queimando = fogueira acesa de verdade.
       if (want.meta.kind === 'campfire' && want.meta.pl) {
         const lit = want.meta.pl.fire?.state === 'acesa';
@@ -8912,12 +8984,38 @@ export class ResourceSystem {
     }
     for (const [id, node] of [...this.fireNodes]) {
       if (seen.has(id)) continue;
+      if (this.fireMeta.get(id)?.kind === 'remnant') continue;
+      this.savedFire[id] = saveFireNode(node);
+      if (node.consumed) {
+        // Peça sumiu consumida: cinza e fumaça ficam no lugar
+        // como resíduo (v10), sem bloquear peça nova no mesmo id.
+        this.fireMeta.set(id, { kind: 'remnant' });
+        continue;
+      }
       // Nó que sumiu do mundo (coletado/desmontado): apaga junto,
       // guardando o estado salvo se voltar a existir.
-      this.savedFire[id] = saveFireNode(node);
       this.fireNodes.delete(id);
       this.fireMeta.delete(id);
       this.removeFireVisual(id);
+    }
+    // Cinza salva de peça que não existe mais no mundo volta
+    // como resíduo no lugar onde queimou (save v10 com retrato).
+    for (const [id, saved] of Object.entries(this.savedFire)) {
+      if (seen.has(id) || this.fireNodes.has(id) || !saved.consumed) continue;
+      if (saved.x === undefined || saved.y === undefined || saved.z === undefined
+        || !saved.material || !saved.fuelSeconds) continue;
+      const node = createFireNode({
+        id,
+        label: saved.label ?? 'Cinza',
+        x: saved.x, y: saved.y, z: saved.z,
+        radius: saved.radius ?? 1,
+        material: saved.material,
+        fuelSeconds: saved.fuelSeconds,
+      });
+      restoreFireNode(node, saved);
+      if (!node.consumed) continue;
+      this.fireNodes.set(id, node);
+      this.fireMeta.set(id, { kind: 'remnant' });
     }
   }
 
@@ -8957,8 +9055,27 @@ export class ResourceSystem {
     return best;
   }
 
+  /**
+   * Ponto exato da mira sobre a peça (v10): projeção do raio da
+   * câmera presa à pegada do nó — é nesse canto que a chama
+   * nasce pequena, não no centro da construção/embarcação.
+   */
+  private aimedFirePoint(node: FireNode): FirePoint {
+    const origin = this.lastPlayerPos;
+    const dir = this.lastCamDir;
+    const t = Math.max(0,
+      (node.x - origin.x) * dir.x
+      + (node.y - origin.y) * dir.y
+      + (node.z - origin.z) * dir.z);
+    return {
+      x: origin.x + dir.x * t,
+      y: origin.y + dir.y * t,
+      z: origin.z + dir.z * t,
+    };
+  }
+
   /** Clique da tocha acesa no alvo mirado: coloca fogo ou explica. */
-  private torchSetFire(node: FireNode): void {
+  private torchSetFire(node: FireNode, point?: FirePoint): void {
     const meta = this.fireMeta.get(node.id);
     // Madeira da fogueira: tocha acende a fogueira apagada com
     // combustível seco; molhada/chuva forte não deixa pegar.
@@ -8989,7 +9106,7 @@ export class ResourceSystem {
       this.save();
       return;
     }
-    const refusal = igniteNode(node);
+    const refusal = igniteNode(node, point ?? this.aimedFirePoint(node));
     if (refusal === null) {
       sounds.wildfire('pegou', node);
       this.showTextPopup(`${node.label} pegou fogo!`, 'tocha');
@@ -9028,31 +9145,45 @@ export class ResourceSystem {
     } else if (meta.kind === 'exploration') {
       this.exploration.burnComponent(node.id, 0);
     } else if (meta.kind === 'yard' && this.yard) {
-      if (meta.part === 'elevacao') this.yard.upgrades.elevacao = false;
+      if (meta.part === 'elevacao') {
+        // Elevação some e leva roldana/cobertura apoiadas nela.
+        this.yard.upgrades = { elevacao: false, roldana: false, cobertura: false };
+      }
       if (meta.part === 'cobertura') this.yard.upgrades.cobertura = false;
       if (meta.part === 'estrutura') {
-        this.yard.upgrades = { elevacao: false, roldana: false, cobertura: false };
+        // Pátio consumido some de verdade: troncos empilhados e
+        // do experimento caem no chão onde estavam, sem pátio
+        // invisível segurando pilha no ar.
+        for (const log of this.logs) {
+          if (log.state === 'empilhado' || log.state === 'experimento') {
+            log.state = 'chao';
+            log.stackIndex = undefined;
+            log.y = this.logRestY(log);
+          }
+        }
+        this.yard = null;
+        this.rebuildLogVisuals();
       }
       this.rebuildYardVisual();
     } else if (meta.kind === 'placed' && meta.pl && meta.part) {
       const pl = meta.pl;
       pl.burnedParts = [...new Set([...(pl.burnedParts ?? []), meta.part])];
       const hullGone = meta.part === 'casco' || meta.part === 'plataforma';
-      if (hullGone || pl.kind === 'lampiao') {
-        // Casco consumido: a embarcação some em cinza/escombro;
-        // quem estava nela cai na água onde estava.
+      if (hullGone || pl.kind === 'lampiao' || meta.part === 'estrutura') {
+        // Madeira/tecido consumido some de verdade (v10): casco,
+        // abrigo, mesa, prensa e torre viram cinza e fumaça no
+        // lugar, sem escombro carbonizado fingindo a peça.
         if (this.boatAboard === pl) this.boatAboard = null;
         if (this.deckBoat === pl) this.deckBoat = null;
         this.placed = this.placed.filter((other) => other !== pl);
         this.rainDousing.delete(pl);
-      } else if (meta.part === 'estrutura') {
-        pl.collapsed = true;
-        pl.integrity = 0;
       }
       this.rebuildPlaced();
+    } else if (meta.kind === 'village') {
+      // Casa/banca/ponte/caixa/barril/poço consumido some por
+      // peça (grupo, colisor, plataforma e luz), v10.
+      this.exploration.village?.setBurned(node.id, true);
     }
-    // Vila: geometria mesclada não some por peça; o nó consumido
-    // deixa a ruína carbonizada e a cinza visíveis (visual do nó).
   }
 
   /**
@@ -9121,94 +9252,301 @@ export class ResourceSystem {
     this.updateFireVisuals(dt, playerPos);
   }
 
-  /** Chamas, carbonizado, cinza e luz do incêndio (econômico). */
+  /**
+   * Partícula do fogo (Camada 6 · v10): línguas de chama
+   * achatadas com fase própria, núcleo brilhante, brasas
+   * subindo e fumaça abrindo — tudo nascendo dentro da FRENTE
+   * atual a partir do ponto encostado, pequeno no começo e
+   * alastrando com ela. Custo fechado por nó (14 línguas + 34
+   * brasas + 30 fumaças em Points), sem alocação por quadro:
+   * posições reusam os buffers. Consumido, a peça some e fica
+   * monte de cinza fumegando até assentar.
+   */
+  private buildWildfireVisual(node: FireNode): {
+    group: THREE.Group;
+    tongues: Array<{
+      mesh: THREE.Mesh; angle: number; dist: number; phase: number;
+    }>;
+    core: THREE.Mesh;
+    embers: THREE.Points;
+    emberData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    smoke: THREE.Points;
+    smokeData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    char: THREE.Mesh;
+    ash: THREE.Mesh;
+    ashMound: THREE.Mesh;
+  } {
+    const group = new THREE.Group();
+    group.name = `incendio-${node.id}`;
+    const flameColors = [0xd93c0e, 0xe64a12, 0xf0641e, 0xf5821f, 0xff9a2e, 0xffc95e];
+    const tongues: Array<{
+      mesh: THREE.Mesh; angle: number; dist: number; phase: number;
+    }> = [];
+    for (let i = 0; i < 14; i++) {
+      const geo = new THREE.ConeGeometry(0.16, 1, 6);
+      geo.translate(0, 0.5, 0);
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        color: flameColors[i % flameColors.length],
+        transparent: true,
+        opacity: i === 0 ? 0.72 : 0.5,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }));
+      mesh.renderOrder = 9;
+      group.add(mesh);
+      tongues.push({
+        mesh,
+        angle: i * 2.399963, // ângulo áureo: espalha sem grade
+        dist: i === 0 ? 0 : 0.18 + ((i * 37) % 10) / 12,
+        phase: i * 1.73,
+      });
+    }
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(0.32, 10, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0xff8a2e, transparent: true, opacity: 0.42,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      }),
+    );
+    core.renderOrder = 9;
+    group.add(core);
+    const makePoints = (
+      count: number, color: number, size: number,
+      opacity: number, additive: boolean,
+    ): {
+      points: THREE.Points;
+      data: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    } => {
+      const positions = new Float32Array(count * 3);
+      const data = Array.from({ length: count }, (_, i) => ({
+        phase: (i * 0.618034) % 1,
+        angle: i * 2.399963,
+        dist: Math.sqrt(((i * 37) % 17) / 17),
+        speed: 0.72 + ((i * 17) % 10) * 0.07,
+      }));
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 30);
+      const points = new THREE.Points(geo, new THREE.PointsMaterial({
+        color, size, map: this.particleTexture(), transparent: true,
+        opacity, depthWrite: false, sizeAttenuation: true,
+        blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      }));
+      points.frustumCulled = false;
+      points.renderOrder = additive ? 10 : 8;
+      group.add(points);
+      return { points, data };
+    };
+    const embers = makePoints(34, 0xffa03c, 0.075, 0.95, true);
+    const smoke = makePoints(30, 0x8f979e, 0.9, 0.3, false);
+    // Mancha carbonizada acompanhando a frente (não a peça toda).
+    const char = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 12, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0x171310, roughness: 1, transparent: true, opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    char.renderOrder = 3;
+    group.add(char);
+    // Cinza: véu claro sobre a pegada + monte assentado no chão.
+    const ash = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 12, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xa39a8f, roughness: 1, transparent: true, opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    ash.renderOrder = 3;
+    group.add(ash);
+    const ashMound = new THREE.Mesh(
+      new THREE.ConeGeometry(1, 0.34, 14),
+      new THREE.MeshStandardMaterial({
+        color: 0x8d867c, flatShading: true, roughness: 1,
+      }),
+    );
+    ashMound.visible = false;
+    ashMound.receiveShadow = true;
+    group.add(ashMound);
+    this.fireGroup.add(group);
+    const visual = {
+      group, tongues, core,
+      embers: embers.points, emberData: embers.data,
+      smoke: smoke.points, smokeData: smoke.data,
+      char, ash, ashMound,
+    };
+    this.wildfireVisuals.set(node.id, visual);
+    return visual;
+  }
+
   private updateFireVisuals(dt: number, playerPos: THREE.Vector3): void {
     const now = performance.now() * 0.001;
     let nearest: FireNode | null = null;
     let nearestDist = Infinity;
     for (const node of this.fireNodes.values()) {
-      const show = node.burning || node.charred > 0.04;
+      const show = node.burning || node.charred > 0.03 || node.consumed;
       let visual = this.wildfireVisuals.get(node.id);
-      if (!show) {
+      if (!show || node.external) {
         if (visual) visual.group.visible = false;
         continue;
       }
-      if (!visual) {
-        const group = new THREE.Group();
-        const flames: THREE.Mesh[] = [];
-        const flameMat = new THREE.MeshBasicMaterial({
-          color: 0xff7a26, transparent: true, opacity: 0.82,
-          depthWrite: false, blending: THREE.AdditiveBlending,
-        });
-        const coreMat = new THREE.MeshBasicMaterial({
-          color: 0xffd23c, transparent: true, opacity: 0.9,
-          depthWrite: false, blending: THREE.AdditiveBlending,
-        });
-        for (let i = 0; i < 5; i++) {
-          const flame = new THREE.Mesh(
-            new THREE.ConeGeometry(0.32, 1.15, 7),
-            i % 2 ? coreMat : flameMat,
-          );
-          const angle = (i / 5) * Math.PI * 2;
-          flame.position.set(
-            Math.cos(angle) * node.radius * 0.42, 0.55,
-            Math.sin(angle) * node.radius * 0.42,
-          );
-          group.add(flame);
-          flames.push(flame);
-        }
-        const char = new THREE.Mesh(
-          new THREE.SphereGeometry(1, 10, 7),
-          new THREE.MeshStandardMaterial({
-            color: 0x171310, roughness: 1, transparent: true, opacity: 0,
-          }),
-        );
-        char.scale.set(node.radius * 0.92, node.radius * 0.55, node.radius * 0.92);
-        char.position.y = -node.radius * 0.18;
-        group.add(char);
-        const ash = new THREE.Mesh(
-          new THREE.ConeGeometry(1, 0.32, 12),
-          new THREE.MeshStandardMaterial({ color: 0x9a938a, roughness: 1 }),
-        );
-        ash.scale.set(node.radius * 0.8, 1, node.radius * 0.8);
-        ash.position.y = -node.radius * 0.55;
-        ash.visible = false;
-        group.add(ash);
-        this.fireGroup.add(group);
-        visual = { group, flames, char, ash };
-        this.wildfireVisuals.set(node.id, visual);
-      }
+      if (!visual) visual = this.buildWildfireVisual(node);
       visual.group.visible = true;
-      visual.group.position.set(node.x, node.y, node.z);
-      const flicker = 0.86 + Math.sin(now * 9 + node.x * 1.7 + node.z) * 0.14
-        + Math.sin(now * 23 + node.z * 2.3) * 0.07;
-      visual.flames.forEach((flame, i) => {
-        flame.visible = node.burning && !node.external;
-        const s = node.intensity * flicker
-          * (0.75 + ((i * 37) % 10) / 22)
-          * Math.min(2.4, 0.55 + node.radius * 0.55);
-        flame.scale.set(s, s * (1.25 + Math.sin(now * 7 + i * 2.1) * 0.22), s);
-        flame.rotation.y = now * (0.7 + i * 0.23);
-      });
+      const origin = node.origin ?? node;
+      const coverage = fireCoverage(node);
+      const front = Math.max(0.08, node.frontRadius);
+      // Grupo na origem: chama/brasa/fumaça nascem no ponto
+      // encostado; carvão/cinza se posicionam sobre a peça.
+      visual.group.position.set(origin.x, origin.y, origin.z);
+      const flicker = 0.84
+        + Math.sin(now * 11.3 + node.x) * 0.08
+        + Math.sin(now * 23.7 + node.z * 1.7) * 0.06
+        + Math.sin(now * 5.1 + node.x * 0.4) * 0.04;
+      const heightScale = (0.3 + node.intensity * 0.95)
+        * Math.min(1.9, 0.55 + node.radius * 0.42);
+      for (const tongue of visual.tongues) {
+        // Língua só aparece quando a frente já chegou nela:
+        // nascimento é uma linguinha, não a peça em chamas.
+        const reached = tongue.dist <= coverage + 0.08;
+        tongue.mesh.visible = node.burning && reached;
+        if (!tongue.mesh.visible) continue;
+        const local = Math.min(1, Math.max(0.18,
+          0.5 + (coverage - tongue.dist) * 1.5));
+        const r = Math.min(front, node.radius * 1.05) * tongue.dist * 0.92;
+        // Tecido/corda: a frente sobe pela peça; madeira: fica
+        // rente à superfície e alastra deitada.
+        const climb = node.material === 'vela' ? 0.62
+          : node.material === 'corda' ? 0.34 : 0.1;
+        tongue.mesh.position.set(
+          Math.cos(tongue.angle) * r,
+          -0.04 + Math.sin(tongue.angle * 3) * 0.03
+            + front * tongue.dist * climb * local,
+          Math.sin(tongue.angle) * r,
+        );
+        const wave = Math.sin(now * 9.5 + tongue.phase)
+          + Math.sin(now * 17.3 + tongue.phase * 2.1) * 0.55;
+        const width = Math.min(0.38, 0.16 + Math.min(front, 1.25) * 0.17) * (0.45 + local * 0.55)
+          * (1 - wave * 0.08) * (0.7 + node.intensity * 0.5);
+        tongue.mesh.scale.set(
+          width / 0.16,
+          heightScale * local * flicker * (0.82 + wave * 0.16),
+          (width / 0.16) * 0.55,
+        );
+        tongue.mesh.rotation.set(
+          Math.cos(now * 6.1 + tongue.phase) * 0.12
+            + this.weatherWind * 0.08,
+          tongue.angle,
+          Math.sin(now * 6.1 + tongue.phase) * 0.15
+            + this.weatherWind * 0.12,
+        );
+        (tongue.mesh.material as THREE.MeshBasicMaterial).opacity =
+          (tongue.dist === 0 ? 0.78 : 0.55) * Math.max(0.5, local)
+          * Math.min(1, 0.35 + node.intensity);
+      }
+      visual.core.visible = node.burning;
+      if (node.burning) {
+        const coreR = Math.max(0.08, Math.min(front * 0.42, node.radius * 0.5));
+        visual.core.scale.set(coreR / 0.32, coreR * 0.55 / 0.32, coreR / 0.32);
+        visual.core.position.y = 0.05 + node.intensity * 0.08;
+        (visual.core.material as THREE.MeshBasicMaterial).opacity =
+          0.42 * flicker * Math.min(1, 0.3 + node.intensity);
+      }
+      // Brasas: sobem da frente, giram e derivam com o vento.
+      const emberPos = visual.embers.geometry
+        .getAttribute('position') as THREE.BufferAttribute;
+      visual.embers.visible = node.burning;
+      if (node.burning) {
+        visual.emberData.forEach((particle, i) => {
+          const life = (now * 0.5 * particle.speed + particle.phase) % 1;
+          const r = Math.min(front, node.radius) * particle.dist * (0.35 + coverage * 0.65);
+          emberPos.setXYZ(
+            i,
+            Math.cos(particle.angle + life * 5) * r
+              + life * life * (0.35 + this.weatherWind * 1.4),
+            0.12 + life * heightScale * 1.35,
+            Math.sin(particle.angle + life * 4) * r,
+          );
+        });
+        emberPos.needsUpdate = true;
+        (visual.embers.material as THREE.PointsMaterial).opacity =
+          0.95 * Math.min(1, 0.25 + node.intensity)
+          * Math.min(1, 0.3 + coverage * 1.4);
+        (visual.embers.material as THREE.PointsMaterial).size =
+          0.05 + node.intensity * 0.045;
+      }
+      // Fumaça: queimando, apagado quente e cinza assentando —
+      // sobe, abre, escurece com tecido e deriva com o vento.
+      const smokeAmount = node.burning
+        ? Math.min(1, 0.25 + coverage * 1.2) * Math.min(1, 0.3 + node.intensity)
+        : node.consumed
+          ? Math.max(0, 1 - node.ashAge / 55)
+          : node.charred > 0.03 ? 0.22 : 0;
+      visual.smoke.visible = smokeAmount > 0.02;
+      if (visual.smoke.visible) {
+        const smokePos = visual.smoke.geometry
+          .getAttribute('position') as THREE.BufferAttribute;
+        visual.smokeData.forEach((particle, i) => {
+          const life = (now * 0.13 * particle.speed + particle.phase) % 1;
+          const r = Math.max(Math.min(front, node.radius), node.radius * coverage)
+            * particle.dist * (0.3 + life * 0.9);
+          smokePos.setXYZ(
+            i,
+            Math.cos(particle.angle + now * 0.35) * r
+              + life * life * (1.1 + this.weatherWind * 3.2),
+            0.35 + life * (1.6 + heightScale * 1.9),
+            Math.sin(particle.angle + now * 0.3) * r,
+          );
+        });
+        smokePos.needsUpdate = true;
+        const smokeMat = visual.smoke.material as THREE.PointsMaterial;
+        smokeMat.opacity = 0.23 * smokeAmount;
+        smokeMat.size = 0.38 + coverage * 0.68 + node.radius * 0.08;
+        smokeMat.color.setHex(
+          node.material === 'vela' || node.material === 'corda'
+            ? 0x565d63 : 0x8f979e,
+        );
+      }
+      // Carvão na frente e cinza sobre a pegada inteira quando
+      // consumiu: a peça some, o resíduo fica legível no lugar.
+      const centerDx = node.x - origin.x;
+      const centerDy = node.y - origin.y;
+      const centerDz = node.z - origin.z;
+      const charR = Math.max(0.1, Math.min(front * 0.94, node.radius * 1.02));
+      visual.char.visible = !node.consumed && node.charred > 0.02;
+      visual.char.position.set(centerDx * coverage, centerDy * coverage - node.radius * 0.12, centerDz * coverage);
+      visual.char.scale.set(charR, charR * 0.36, charR);
       (visual.char.material as THREE.MeshStandardMaterial).opacity =
-        Math.min(0.82, node.charred * 0.9);
+        Math.min(0.42, Math.max(node.charred, coverage * 0.72) * 0.52);
       visual.ash.visible = node.consumed;
-      if (node.burning && !node.external) {
-        const dist = Math.hypot(node.x - playerPos.x, node.z - playerPos.z);
+      visual.ash.position.set(centerDx, centerDy - node.radius * 0.28, centerDz);
+      visual.ash.scale.set(node.radius * 0.68, node.radius * 0.26, node.radius * 0.68);
+      (visual.ash.material as THREE.MeshStandardMaterial).opacity = 0.52;
+      visual.ashMound.visible = node.consumed;
+      if (node.consumed) {
+        const groundY = this.groundHeightAt(node.x, node.z);
+        const moundY = Math.max(groundY + 0.08, node.y - node.radius * 0.72);
+        visual.ashMound.position.set(centerDx, moundY - origin.y, centerDz);
+        const moundR = Math.min(0.85, Math.max(0.24, node.radius * 0.45));
+        visual.ashMound.scale.set(moundR, 0.65 + node.radius * 0.12, moundR);
+      }
+      if (node.burning) {
+        const dist = Math.hypot(origin.x - playerPos.x, origin.z - playerPos.z);
         if (dist < nearestDist) {
           nearestDist = dist;
           nearest = node;
         }
       }
     }
-    if (nearest) {
-      this.fireLight.position.set(nearest.x, nearest.y + 0.8, nearest.z);
-      this.fireLight.intensity = 26 * nearest.intensity
-        * (0.9 + Math.sin(now * 11) * 0.1);
+    if (nearest?.origin) {
+      this.fireLight.position.set(
+        nearest.origin.x, nearest.origin.y + 0.7, nearest.origin.z,
+      );
+      this.fireLight.distance = 12 + fireCoverage(nearest) * 20;
+      this.fireLight.intensity = 30 * nearest.intensity * (0.9 + Math.sin(now * 11) * 0.1 + Math.sin(now * 23) * 0.05);
       this.fireCrackleT -= dt;
       if (this.fireCrackleT <= 0) {
-        this.fireCrackleT = 0.14 + Math.random() * 0.4;
-        sounds.wildfire('crepitar', nearest, nearest.intensity);
+        this.fireCrackleT = 0.12 + Math.random() * 0.38;
+        sounds.wildfire('crepitar', nearest.origin, nearest.intensity);
       }
     } else {
       this.fireLight.intensity = 0;
@@ -9219,11 +9557,116 @@ export class ResourceSystem {
   fireState(): Record<string, unknown> {
     this.syncFireNodes();
     const nodes = [...this.fireNodes.values()];
+    const detail = (node: FireNode) => ({
+      id: node.id,
+      label: node.label,
+      burning: node.burning,
+      consumed: node.consumed,
+      intensity: Number(node.intensity.toFixed(3)),
+      frontRadius: Number(node.frontRadius.toFixed(3)),
+      coverage: Number(fireCoverage(node).toFixed(3)),
+      charred: Number(node.charred.toFixed(3)),
+      origin: node.origin,
+      ashAge: Number(node.ashAge.toFixed(1)),
+      visual: this.wildfireVisuals.has(node.id),
+      visualPos: this.wildfireVisuals.get(node.id)?.group.position.toArray(),
+      tongue0: this.wildfireVisuals.get(node.id)?.tongues[0]?.mesh.position.toArray(),
+      tongue0Scale: this.wildfireVisuals.get(node.id)?.tongues[0]?.mesh.scale.toArray(),
+      tongue0Visible: this.wildfireVisuals.get(node.id)?.tongues[0]?.mesh.visible,
+    });
     return {
       nodes: nodes.length,
       burning: nodes.filter((n) => n.burning).map((n) => n.id),
       consumed: nodes.filter((n) => n.consumed).map((n) => n.id),
       wet: nodes.filter((n) => n.wetness >= 0.55).length,
+      detail: nodes
+        .filter((n) => n.burning || n.consumed || n.charred > 0.03)
+        .map(detail),
+      villageBurned: this.exploration.village?.burnedState() ?? [],
+    };
+  }
+
+  /**
+   * Bancada v10: jangada em chão firme à frente, fogo aceso no
+   * canto inferior da vela (tecido) — seconds=0 nasce pequeno;
+   * chamadas seguintes avançam o incêndio simulado para close
+   * do alastramento e do consumo virando cinza/fumaça.
+   */
+  benchFire(seconds = 0): Record<string, unknown> {
+    const p = this.lastPlayerPos;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    if (seconds <= 0 || !this.benchFireBoat
+      || !this.placed.includes(this.benchFireBoat)) {
+      this.placed = this.placed.filter((pl) => pl.kind !== 'jangada');
+      for (const [id, node] of [...this.fireNodes]) {
+        if (!id.startsWith('colocada:jangada:')) continue;
+        this.fireNodes.delete(id);
+        this.fireMeta.delete(id);
+        this.removeFireVisual(id);
+        delete this.savedFire[id];
+        void node;
+      }
+      const x = p.x + dir.x * 6.5;
+      const z = p.z + dir.z * 6.5;
+      const boat: PlacedStructure = {
+        kind: 'jangada',
+        x, y: this.groundHeightAt(x, z) + 0.05, z,
+        rot: Math.atan2(dir.x, dir.z) + 0.55,
+        boat: { speed: 0, grounded: true, cargoLogId: null },
+      };
+      this.benchFireBoat = boat;
+      this.placed.push(boat);
+      this.rebuildPlaced();
+      this.syncFireNodes();
+      const sail = [...this.fireNodes.values()]
+        .find((node) => node.id.endsWith(':vela'));
+      if (sail) {
+        // Canto inferior esquerdo da vela, no referencial dela.
+        const cos = Math.cos(boat.rot);
+        const sin = Math.sin(boat.rot);
+        const lx = 0.72;
+        const lz = 0.7;
+        this.torchSetFire(sail, {
+          x: boat.x + lx * cos + lz * sin,
+          y: boat.y + 1.5,
+          z: boat.z - lx * sin + lz * cos,
+        });
+      }
+    } else {
+      let remaining = seconds;
+      while (remaining > 0) {
+        const step = Math.min(0.25, remaining);
+        remaining -= step;
+        this.syncFireNodes();
+        const events = advanceFire(
+          [...this.fireNodes.values()], step,
+          { rainAt: () => 0 },
+        );
+        for (const event of events) {
+          const node = this.fireNodes.get(event.nodeId);
+          if (event.kind === 'espalhou') sounds.wildfire('espalhou', event);
+          if (event.kind === 'consumiu' && node) {
+            sounds.wildfire('consumiu', event);
+            this.applyFireConsumed(node);
+          }
+        }
+      }
+      this.syncFireNodes();
+    }
+    this.updateFireVisuals(0, p);
+    this.save();
+    const boat = this.benchFireBoat;
+    return {
+      boat: boat ? { x: boat.x, y: boat.y, z: boat.z, rot: boat.rot } : null,
+      burnedParts: boat?.burnedParts ?? [],
+      placedKinds: this.placed.map((pl) => pl.kind),
+      view: boat ? {
+        x: p.x, y: p.y, z: p.z,
+        yaw: Math.atan2(-dir.x, -dir.z), pitch: -0.08,
+      } : null,
+      fire: this.fireState(),
     };
   }
 
@@ -9462,7 +9905,7 @@ export class ResourceSystem {
     if (this.equippedId === tool.id) this.equippedId = null;
     this.placed.push({
       kind: 'lampiao', x, y, z,
-      rot: Math.atan2(dir.x, dir.z),
+      rot: Math.atan2(dir.x, dir.z) + 0.55,
       lamp: { tool, hung: shelter !== undefined },
     });
     sounds.place({ x, z });
@@ -9787,7 +10230,7 @@ export class ResourceSystem {
         if (this.groundHeightAt(x, z) >= -0.4) continue;
         waterSpot = true;
         const candidate: BoatCollisionBody = {
-          kind, x, z, rot: Math.atan2(dir.x, dir.z), speed: 0,
+          kind, x, z, rot: Math.atan2(dir.x, dir.z) + 0.55, speed: 0,
         };
         const overlaps = this.placed.some((pl) =>
           isBoatKind(pl.kind) && !!pl.boat && boatOverlapDepth(candidate, {
@@ -9813,7 +10256,7 @@ export class ResourceSystem {
     this.inventory[kind]--;
     this.placed.push({
       kind, x: spot.x, y: -0.12, z: spot.z,
-      rot: Math.atan2(dir.x, dir.z),
+      rot: Math.atan2(dir.x, dir.z) + 0.55,
       boat: {
         speed: 0, grounded: false, cargoLogId: null,
         fuel: kind === 'barco_motor' ? MOTOR_INITIAL_FUEL : undefined,
@@ -10700,7 +11143,7 @@ export class ResourceSystem {
     this.inventory[placedKind]--;
     sounds.place({ x, z });
     this.placed.push({
-      kind: placedKind, x, y, z, rot: Math.atan2(dir.x, dir.z),
+      kind: placedKind, x, y, z, rot: Math.atan2(dir.x, dir.z) + 0.55,
       integrity: placedKind === 'abrigo_reforcado' || placedKind === 'torre_vigia' ? 2 : 1,
       workbench: placedKind === 'mesa'
         ? { mode: 'inventar', target: null, stored: [] } : undefined,
@@ -10916,7 +11359,7 @@ export class ResourceSystem {
     this.placed.push({
       kind: placement.kind,
       x: placement.x, y: placement.y, z: placement.z,
-      rot: Math.atan2(dir.x, dir.z),
+      rot: Math.atan2(dir.x, dir.z) + 0.55,
       // Armada nasce apagada: acender é o próximo gesto.
       fire: initialCampfire(placement.kind),
       integrity: 1,
@@ -11328,24 +11771,25 @@ export class ResourceSystem {
           tip.castShadow = true;
           g.add(tip);
         }
+        const deckBurned = (pl.burnedParts ?? []).includes('conves');
         const seat = new THREE.Mesh(
           new THREE.BoxGeometry(1.35, 0.09, 0.42), darkMat,
         );
         seat.position.set(0, 0.42, -0.55);
         seat.castShadow = true;
-        g.add(seat);
+        if (!deckBurned) g.add(seat);
         const oar = new THREE.Mesh(
           new THREE.CylinderGeometry(0.03, 0.035, 2.1, 6), woodMat,
         );
         oar.position.set(0.55, 0.5, -0.2);
         oar.rotation.set(0.5, 0.3, 1.15);
-        g.add(oar);
+        if (!deckBurned) g.add(oar);
         const blade = new THREE.Mesh(
           new THREE.BoxGeometry(0.16, 0.05, 0.55), darkMat,
         );
         blade.position.set(1.28, 0.22, 0.28);
         blade.rotation.set(0.4, 0.3, 0.4);
-        g.add(blade);
+        if (!deckBurned) g.add(blade);
       } else if (pl.kind === 'jangada' || pl.kind === 'barco_motor') {
         // Veículos de projeto (v13): jangada de plataforma com
         // mastros e vela de tecido; barco a motor de casco maior
@@ -11461,7 +11905,7 @@ export class ResourceSystem {
           );
           cabin.position.set(0, MOTOR_CABIN.centerY, MOTOR_CABIN.centerZ);
           cabin.castShadow = true;
-          g.add(cabin);
+          if (!(pl.burnedParts ?? []).includes('cabine')) g.add(cabin);
           const cabinRoof = new THREE.Mesh(
             new THREE.BoxGeometry(
               MOTOR_CABIN.roofWidth, 0.1, MOTOR_CABIN.roofDepth,
@@ -11469,7 +11913,7 @@ export class ResourceSystem {
           );
           cabinRoof.position.set(0, MOTOR_CABIN.roofY, MOTOR_CABIN.centerZ);
           cabinRoof.castShadow = true;
-          g.add(cabinRoof);
+          if (!(pl.burnedParts ?? []).includes('cabine')) g.add(cabinRoof);
           const boiler = new THREE.Mesh(
             new THREE.CylinderGeometry(0.42, 0.46, 1.05, 12), metalMat,
           );
@@ -11514,7 +11958,7 @@ export class ResourceSystem {
           );
           seat.position.set(0, 0.55, -0.95);
           seat.castShadow = true;
-          g.add(seat);
+          if (!(pl.burnedParts ?? []).includes('conves')) g.add(seat);
         }
       } else if (pl.kind === 'prensa_papel') {
         // Prensa de papel: pés, duas pranchas, pedra de peso e o
@@ -12546,7 +12990,7 @@ export class ResourceSystem {
     const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
     this.yard = {
       x: mode.x, y: mode.y, z: mode.z,
-      rot: Math.atan2(dir.x, dir.z),
+      rot: Math.atan2(dir.x, dir.z) + 0.55,
       upgrades: emptyApparatusUpgrades(),
       experiment: emptyExperiment(),
     };

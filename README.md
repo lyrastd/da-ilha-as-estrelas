@@ -1771,3 +1771,27 @@ pegar de novo, e fogueira acesa perto da água apaga quando a
 água encosta nela. Umidade, queima e consumo persistem no
 save da ilha. Sons novos amarrados ao evento real: pegar fogo,
 espalhar, crepitar do incêndio, apagar chiando e consumir.
+
+Na Camada 6 · v10, o fogo nasce onde encosta: a tocha acende
+no ponto exato da mira sobre a madeira, construção, embarcação,
+tecido ou galho — uma linguinha pequena naquele canto, não a
+peça inteira em chamas. A frente de queima alastra a partir da
+origem (tecido e corda tomam a peça antes da madeira), a
+intensidade cresce com a cobertura e a vizinha só pega quando a
+frente chega perto dela, nascendo pequena na borda voltada para
+a fonte. A partícula acompanha a frente: línguas de chama
+achatadas com fase própria, núcleo brilhante, brasas subindo e
+girando, fumaça que sobe, abre e deriva com o vento (mais
+escura em tecido) e luz tremulando na origem. Madeira ou
+tecido consumido some de verdade virando cinza e fumaça:
+abrigo, mesa, prensa e torre são removidos, convés/banco e
+cabine somem do barco, elevação do aparato leva roldana e
+cobertura apoiadas, pátio consumido derruba pilha e experimento
+no chão, e na vila casa, banca, ponte, caixa, barril e telhado
+do poço somem por peça — grupo, colisor, plataforma e luz —
+restando monte de cinza fumegando no lugar até assentar.
+Origem, frente e cinza persistem no save; peça reconstruída ou
+renascida no mesmo lugar nasce inteira, com a cinza antiga
+ficando como resíduo. Sons do incêndio seguem amarrados ao
+evento real: pegar, espalhar, crepitar, apagar chiando e
+consumir, com panorama na origem da chama.

@@ -20,6 +20,14 @@ import {
  * céu; à noite só acende onde há lampião interno de verdade
  * iluminando o interior ao entrar — casa sem luz fica escura.
  * Poste de lampião da praça segue a mesma regra: só à noite.
+ *
+ * Fogo melhor (Camada 6 · v10): cada peça inflamável da vila
+ * (casa, banca, telhado do poço, trecho da ponte/píer, caixa,
+ * barril) é um grupo próprio, mesmo mesclado por material por
+ * dentro — consumida pelo fogo, a peça some de verdade (grupo,
+ * colisor, plataforma e luz interna), restando cinza e fumaça
+ * do sistema de incêndio. Pedra, caminho, praça, horta e os
+ * postes na água ficam: não são madeira seca fora d'água.
  */
 
 const MATS = {
@@ -85,6 +93,9 @@ export interface Village {
     lampEmissive: number;
     interiorLightsOn: number;
   };
+  /** Peça consumida pelo fogo some (v10); false restaura. */
+  setBurned: (id: string, burned: boolean) => void;
+  burnedState: () => string[];
 }
 
 /** Clareiras para vegetação/fontes não nascerem dentro da vila. */
@@ -147,7 +158,7 @@ class Batch {
     this.add(mat, new THREE.ConeGeometry(radius, h, segments), x, y, z, rx, ry, rz);
   }
 
-  build(group: THREE.Group): void {
+  build(group: THREE.Group, prefix = 'vila'): void {
     for (const [mat, geos] of this.parts) {
       if (geos.length === 0) continue;
       const mesh = new THREE.Mesh(mergeGeometries(geos), MATS[mat]);
@@ -158,7 +169,7 @@ class Batch {
       if (mat === 'windowLit' || mat === 'windowDark') {
         mesh.renderOrder = 2;
       }
-      mesh.name = `vila-${mat}`;
+      mesh.name = `${prefix}-${mat}`;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       group.add(mesh);
@@ -189,8 +200,34 @@ export function buildVillage(): Village {
 export function* buildVillageSteps(): Generator<void, Village> {
   const group = new THREE.Group();
   group.name = 'vila-e-porto';
-  const batch = new Batch();
+  let batch = new Batch();
+  const baseBatch = batch;
   const colliders: CircleCollider[] = [];
+  // Peças inflamáveis em grupos próprios (v10).
+  const entityGroups = new Map<string, THREE.Group>();
+  const entityColliders = new Map<string, Array<{
+    collider: CircleCollider; radius: number; topY: number;
+  }>>();
+  const burnedEntities = new Set<string>();
+  const startEntity = (id: string): void => {
+    batch = new Batch();
+    const entityGroup = new THREE.Group();
+    entityGroup.name = id;
+    entityGroups.set(id, entityGroup);
+    group.add(entityGroup);
+  };
+  const finishEntity = (id: string): void => {
+    const entityGroup = entityGroups.get(id);
+    if (entityGroup) batch.build(entityGroup, id.replaceAll(':', '-'));
+    batch = baseBatch;
+  };
+  const registerColliders = (
+    id: string, list: CircleCollider[],
+  ): void => {
+    entityColliders.set(id, list.map((collider) => ({
+      collider, radius: collider.radius, topY: collider.topY ?? 999,
+    })));
+  };
   const houseDoors: THREE.Vector3[] = [];
   const houseFloors: Array<{
     house: VillageHouse; floorY: number;
@@ -234,19 +271,22 @@ export function* buildVillageSteps(): Generator<void, Village> {
     const z = VILLAGE_CENTER.z;
     const y = terrainHeight(x, z);
     batch.cyl('stone', 1.05, 1.2, 0.95, x, y + 0.48, z, 0, 0, 0, 10);
+    startEntity('vila:poco');
     batch.cyl('woodDark', 0.09, 0.11, 2.3, x - 1.05, y + 1.15, z);
     batch.cyl('woodDark', 0.09, 0.11, 2.3, x + 1.05, y + 1.15, z);
     batch.cyl('wood', 0.07, 0.07, 2.3, x, y + 2.18, z, 0, 0, Math.PI / 2);
     batch.cone('roofA', 1.75, 0.85, x, y + 2.75, z, 0, Math.PI / 4, 0, 4);
     batch.cyl('woodPale', 0.34, 0.28, 0.5, x, y + 1.55, z, 0, 0, 0, 8);
+    finishEntity('vila:poco');
     colliders.push({ x, z, radius: 1.25, topY: y + 1.0 });
   }
 
   // Bancas de feira e postes de lampião da praça (base p/ comércio).
-  for (const [x, z, rot, cloth] of [
+  for (const [stallIndex, [x, z, rot, cloth]] of ([
     [-5.5, 29, 0.5, 'clothA'], [5.5, 29, -0.5, 'clothB'],
     [-5.5, 40, 2.6, 'clothB'], [5.5, 40, -2.6, 'clothA'],
-  ] as const) {
+  ] as const).entries()) {
+    startEntity(`vila:banca:${stallIndex}`);
     const y = terrainHeight(x, z);
     const cos = Math.cos(rot);
     const sin = Math.sin(rot);
@@ -268,7 +308,10 @@ export function* buildVillageSteps(): Generator<void, Village> {
         p.x, y + 1.28, p.z,
       );
     }
-    colliders.push({ x, z, radius: 1.45, topY: y + 1.1 });
+    finishEntity(`vila:banca:${stallIndex}`);
+    const stallCollider = { x, z, radius: 1.45, topY: y + 1.1 };
+    colliders.push(stallCollider);
+    registerColliders(`vila:banca:${stallIndex}`, [stallCollider]);
   }
   for (const [x, z] of [[-7, 27], [7, 27], [-7, 42], [7, 42], [0, 58], [0, 70]] as const) {
     const y = terrainHeight(x, z);
@@ -287,11 +330,12 @@ export function* buildVillageSteps(): Generator<void, Village> {
   const LIT_HOUSES = new Set([0, 2, 3, 5, 7, 8]);
   const litHouses: boolean[] = [];
   const interiorLights: Array<{
-    light: THREE.PointLight; x: number; z: number;
+    light: THREE.PointLight; x: number; z: number; houseIndex: number;
   }> = [];
   for (const [houseIndex, house] of VILLAGE_HOUSES.entries()) {
     const lit = LIT_HOUSES.has(houseIndex);
     litHouses.push(lit);
+    startEntity(`vila:casa:${houseIndex}`);
     const s = house.scale;
     const floorY = terrainHeight(house.x, house.z) + 0.22;
     houseFloors.push({ house, floorY });
@@ -389,7 +433,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
       light.position.set(lampAt.x, lampAt.y, lampAt.z);
       light.visible = false;
       group.add(light);
-      interiorLights.push({ light, x: house.x, z: house.z });
+      interiorLights.push({ light, x: house.x, z: house.z, houseIndex });
     }
     // Telhado de duas águas com beiral e cumeeira.
     boxLocal(roof, 3.45, 0.18, 5.35, -1.48, 3.42, 0, 0.62);
@@ -413,6 +457,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     boxLocal('woodDark', 0.14, 0.72, 0.14, -0.75, 0.45, -0.78);
     boxLocal('clothB', 1.15, 0.28, 2.25, 1.65, 0.48, -0.75);
     boxLocal('woodPale', 0.75, 0.75, 0.75, 1.85, 0.58, 1.35);
+    finishEntity(`vila:casa:${houseIndex}`);
     // Horta cercada ao lado (base para plantio futuro).
     const garden = rotateLocal(house, -4.3, 0.6);
     const gy = terrainHeight(garden.x, garden.z);
@@ -423,7 +468,9 @@ export function* buildVillageSteps(): Generator<void, Village> {
     }
     // Colisores da casa (world.ts): paredes/mobília sólidos,
     // porta livre para o jogador e fechada só para bicho.
-    colliders.push(...villageHouseColliders(house, floorY));
+    const houseColliders = villageHouseColliders(house, floorY);
+    colliders.push(...houseColliders);
+    registerColliders(`vila:casa:${houseIndex}`, houseColliders);
     const door = rotateLocal(house, 0, 3.1);
     houseDoors.push(new THREE.Vector3(door.x, floorY + 1.25 * s, door.z));
     yield;
@@ -433,18 +480,49 @@ export function* buildVillageSteps(): Generator<void, Village> {
   // caixas, barris e placa — atracar ao lado e subir pela rampa.
   const port = VILLAGE_PORT;
   const deckY = port.deckY;
-  for (let z = port.landZ; z <= port.seaZ; z += 1.55) {
-    const y = z < 76
-      ? Math.max(deckY, terrainHeight(0, z) + 0.32)
-      : deckY;
-    batch.box('woodPale', port.halfWidth * 2, 0.18, 1.42, port.x, y, z);
+  // Trechos inflamáveis da ponte/píer (v10): mesmos centros dos
+  // nós de fogo — trecho consumido some sem levar o píer inteiro.
+  const bridgeCenters: number[] = [];
+  for (let z = 65; z <= 97; z += 6.4) bridgeCenters.push(z);
+  const bridgeIdAt = (z: number): string => {
+    let best = bridgeCenters[0];
+    for (const center of bridgeCenters) {
+      if (Math.abs(center - z) < Math.abs(best - z)) best = center;
+    }
+    return `vila:ponte:${Math.round(best)}`;
+  };
+  for (const center of bridgeCenters) startEntity(bridgeIdAt(center));
+  // Reconstrói cada trecho no seu grupo: tábuas do convés e
+  // vigas laterais segmentadas (poste na água fica como toco).
+  for (const center of bridgeCenters) {
+    const id = bridgeIdAt(center);
+    batch = new Batch();
+    entityGroups.set(id, entityGroups.get(id)!);
+    const segmentBatch = batch;
+    const buildInto = (): void => {
+      segmentBatch.build(entityGroups.get(id)!, id.replaceAll(':', '-'));
+    };
+    for (let z = port.landZ; z <= port.seaZ; z += 1.55) {
+      if (bridgeIdAt(z) !== id) continue;
+      const y = z < 76
+        ? Math.max(deckY, terrainHeight(0, z) + 0.32)
+        : deckY;
+      batch.box('woodPale', port.halfWidth * 2, 0.18, 1.42, port.x, y, z);
+    }
+    for (const side of [-1, 1]) {
+      batch.box(
+        'woodDark', 0.28, 0.3, 6.5,
+        port.x + side * (port.halfWidth - 0.18), deckY - 0.22, center,
+      );
+    }
+    if (id === 'vila:ponte:65') {
+      // Rampa da praia para o convés entra no primeiro trecho.
+      batch.box('wood', 3.6, 0.16, 7.5, 0, 0.72, 68.5, -0.1, 0, 0);
+    }
+    buildInto();
   }
+  batch = baseBatch;
   for (const side of [-1, 1]) {
-    batch.box(
-      'woodDark', 0.28, 0.3, port.seaZ - port.landZ + 2,
-      port.x + side * (port.halfWidth - 0.18), deckY - 0.22,
-      (port.landZ + port.seaZ) / 2,
-    );
     for (let z = 68; z <= port.seaZ; z += 5.2) {
       batch.cyl(
         'woodDark', 0.17, 0.2, 2.5,
@@ -463,22 +541,30 @@ export function* buildVillageSteps(): Generator<void, Village> {
       );
     }
   }
-  // Rampa da praia para o convés do píer.
-  batch.box('wood', 3.6, 0.16, 7.5, 0, 0.72, 68.5, -0.1, 0, 0);
   // Caixas e barris do porto.
-  for (const [x, z, y] of [
+  for (const [crateIndex, [x, z, y]] of ([
     [-3.8, 72, 0], [-3.8, 73.3, 0], [-3.7, 72.6, 0.95],
     [3.9, 74, 0], [4.1, 82, 0], [-4.0, 86, 0],
-  ] as const) {
+  ] as const).entries()) {
     const baseY = z > 78 ? deckY + 0.1 : terrainHeight(x, z);
+    startEntity(`vila:caixa:${crateIndex}`);
     batch.box('woodPale', 1.05, 1.05, 1.05, x, baseY + 0.53 + y, z, 0, x * 0.3, 0);
-    colliders.push({ x, z, radius: 0.72, topY: baseY + 1.1 + y });
+    finishEntity(`vila:caixa:${crateIndex}`);
+    const crateCollider = { x, z, radius: 0.72, topY: baseY + 1.1 + y };
+    colliders.push(crateCollider);
+    registerColliders(`vila:caixa:${crateIndex}`, [crateCollider]);
   }
-  for (const [x, z] of [[4.2, 70], [4.9, 71.2], [-4.3, 90], [4.3, 94]] as const) {
+  for (const [barrelIndex, [x, z]] of ([
+    [4.2, 70], [4.9, 71.2], [-4.3, 90], [4.3, 94],
+  ] as const).entries()) {
     const baseY = z > 78 ? deckY + 0.1 : terrainHeight(x, z);
+    startEntity(`vila:barril:${barrelIndex}`);
     batch.cyl('wood', 0.46, 0.46, 1.05, x, baseY + 0.53, z, 0, 0, 0, 9);
     batch.cyl('woodDark', 0.49, 0.49, 0.12, x, baseY + 0.88, z, 0, 0, 0, 9);
-    colliders.push({ x, z, radius: 0.55, topY: baseY + 1.05 });
+    finishEntity(`vila:barril:${barrelIndex}`);
+    const barrelCollider = { x, z, radius: 0.55, topY: baseY + 1.05 };
+    colliders.push(barrelCollider);
+    registerColliders(`vila:barril:${barrelIndex}`, [barrelCollider]);
   }
   // Convés/rampa fechados para bicho (jogador usa o porto).
   colliders.push(...villagePortAnimalColliders());
@@ -531,9 +617,10 @@ export function* buildVillageSteps(): Generator<void, Village> {
     MATS.windowDark.opacity = 0.55 + 0.25 * n;
     MATS.lampGlow.color.copy(dayLamp).lerp(warmLamp, n);
     MATS.lampGlow.emissiveIntensity = 2.3 * n;
-    for (const { light, x, z } of interiorLights) {
+    for (const { light, x, z, houseIndex } of interiorLights) {
       const near = Math.hypot(x - playerX, z - playerZ) < 70;
-      light.visible = n > 0.03 && near;
+      light.visible = n > 0.03 && near
+        && !burnedEntities.has(`vila:casa:${houseIndex}`);
       light.intensity = 11 * n;
     }
     for (const { light, x, z } of lampLights) {
@@ -550,11 +637,13 @@ export function* buildVillageSteps(): Generator<void, Village> {
     const candidates: number[] = [];
     // Convés do píer e rampa.
     if (Math.abs(x - port.x) <= port.halfWidth
-      && z >= port.landZ - 1 && z <= port.seaZ + 0.8) {
+      && z >= port.landZ - 1 && z <= port.seaZ + 0.8
+      && !burnedEntities.has(bridgeIdAt(z))) {
       candidates.push(z < 72 ? Math.max(deckY, terrainHeight(0, z) + 0.4) : deckY + 0.1);
     }
     // Piso e varanda das casas.
-    for (const { house, floorY } of houseFloors) {
+    for (const [houseIndex, { house, floorY }] of houseFloors.entries()) {
+      if (burnedEntities.has(`vila:casa:${houseIndex}`)) continue;
       const dx = x - house.x;
       const dz = z - house.z;
       if (Math.hypot(dx, dz) > 6.5 * house.scale) continue;
@@ -575,7 +664,8 @@ export function* buildVillageSteps(): Generator<void, Village> {
   };
 
   const insideInterior = (x: number, z: number): boolean =>
-    houseFloors.some(({ house }) => {
+    houseFloors.some(({ house }, houseIndex) => {
+      if (burnedEntities.has(`vila:casa:${houseIndex}`)) return false;
       const dx = x - house.x;
       const dz = z - house.z;
       if (Math.hypot(dx, dz) > 6 * house.scale) return false;
@@ -585,6 +675,26 @@ export function* buildVillageSteps(): Generator<void, Village> {
       const lz = (dx * sin + dz * cos) / house.scale;
       return Math.abs(lx) < 2.9 && Math.abs(lz) < 2.6;
     });
+
+  const setBurned = (id: string, burned: boolean): void => {
+    if (burned) burnedEntities.add(id);
+    else burnedEntities.delete(id);
+    const entityGroup = entityGroups.get(id);
+    if (entityGroup) entityGroup.visible = !burned;
+    for (const entry of entityColliders.get(id) ?? []) {
+      entry.collider.radius = burned ? 0 : entry.radius;
+      entry.collider.topY = burned ? -999 : entry.topY;
+    }
+    if (id.startsWith('vila:casa:')) {
+      const houseIndex = Number(id.slice('vila:casa:'.length));
+      for (const item of interiorLights) {
+        if (item.houseIndex === houseIndex && burned) {
+          item.light.visible = false;
+          item.light.intensity = 0;
+        }
+      }
+    }
+  };
 
   return {
     group,
@@ -596,6 +706,8 @@ export function* buildVillageSteps(): Generator<void, Village> {
     houseDoors,
     litHouses,
     updateLighting,
+    setBurned,
+    burnedState: () => [...burnedEntities],
     lightingState: () => ({
       nightFactor,
       litEmissive: MATS.windowLit.emissiveIntensity,
