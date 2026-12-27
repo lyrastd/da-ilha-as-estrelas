@@ -10,6 +10,7 @@ import {
 } from './density';
 import { iconSvg } from './icons';
 import { ArmView } from './armview';
+import { PlayerBody } from './player-body';
 import {
   SHIP_FUEL_KEY, modalBlocksGameKey, touchPromptLabel,
 } from './ui-flow';
@@ -1420,6 +1421,13 @@ export class ResourceSystem {
   private fallbackSkewerMeat: THREE.Mesh | null = null;
   /** Braço importado (viewmodel principal); procedural é fallback. */
   private armView: ArmView | null = null;
+  /** Corpo em terceira pessoa (v16): mesmo modelo do morador. */
+  private playerBody = new PlayerBody();
+  private thirdPerson = false;
+  /** Movimento do jogador lido do main (nado/voo/ar) p/ o corpo. */
+  playerMotion = { swimming: false, flying: false, airborne: false };
+  private bodySpeed = 0;
+  private bodyMoveYaw: number | null = null;
   private prevSwingT = 1;
   private shellWaterMesh: THREE.Mesh | null = null;
   /** Animação de encher/beber: mão leva a concha à água/à boca. */
@@ -1598,6 +1606,7 @@ export class ResourceSystem {
     this.group.add(this.placementGroup);
     this.handLight.name = 'luz-portatil';
     this.group.add(this.handLight);
+    this.group.add(this.playerBody.group);
     this.fishingGroup.name = 'pesca';
     this.fishingGroup.visible = false;
     this.group.add(this.fishingGroup);
@@ -1851,6 +1860,7 @@ export class ResourceSystem {
     this.deactivate();
     // Moradores: geometria compartilhada do template não libera.
     this.npcs?.dispose();
+    this.playerBody.dispose();
     this.group.traverse((object) => {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh && !(object as THREE.Points).isPoints) return;
@@ -9087,7 +9097,42 @@ export class ResourceSystem {
   }
 
 
+  /** Terceira pessoa (v16): corpo aparece, mão da câmera some. */
+  setThirdPerson(on: boolean): void {
+    this.thirdPerson = on;
+    this.playerBody.group.visible = on;
+    this.handGroup.visible = !on;
+    this.refreshHand();
+  }
+
+  get isThirdPerson(): boolean {
+    return this.thirdPerson;
+  }
+
+  thirdPersonState(): Record<string, unknown> {
+    return {
+      on: this.thirdPerson,
+      handVisible: this.handGroup.visible,
+      body: this.playerBody.stats(),
+    };
+  }
+
   private refreshHand(): void {
+    // Item do corpo espelha o da primeira pessoa (v16).
+    {
+      const tool = this.equipped();
+      const showShell = this.shellEquipped || this.shellAnim !== null;
+      this.playerBody.setHeld({
+        tool: this.heldLog() ? null : tool?.kind ?? null,
+        shell: !this.heldLog() && showShell,
+        shellWater: this.inventory.concha_agua > 0,
+        item: this.heldLog() || showShell || tool ? null : this.heldItemId,
+        torchLit: tool?.kind === 'tocha' && tool.lit === true,
+        skewerMeat: this.skewerReady(),
+        skewerMeatColor: this.skewerReady()
+          ? meatColorHex(this.skewerMeat!.roast) : 0xc9574a,
+      });
+    }
     if (this.heldLog()) {
       // Mãos no tronco: ferramenta/concha/item guardados.
       for (const model of this.handModels.values()) model.visible = false;
@@ -18349,6 +18394,12 @@ export class ResourceSystem {
           playerPos.z - this.prevPlayerPos.z - this.deckCarry.z,
         ) : 0;
       const stepSpeed = dt > 0 ? moved / dt : 0;
+      this.bodySpeed = stepSpeed;
+      this.bodyMoveYaw = moved > 0.001 && this.hasPrevPos
+        ? Math.atan2(
+          playerPos.x - this.prevPlayerPos.x - this.deckCarry.x,
+          playerPos.z - this.prevPlayerPos.z - this.deckCarry.z,
+        ) : null;
       const onDeck = this.deckBoat !== null;
       const atHelm = this.boatAboard !== null;
       const deckTop = this.deckBoat && isBoatKind(this.deckBoat.kind)
@@ -18563,6 +18614,36 @@ export class ResourceSystem {
       this.handTiltZ - groupSwing * 0.16 + Math.cos(this.bobPhase) * 0.015 * this.bobAmount
         - shellSip * this.handTiltZ * 0.7 - torchLitHand * 0.08,
     );
+
+    // Corpo em terceira pessoa (v16): mesmo estado real do
+    // jogador — passo relativo ao convés, nado/voo do main,
+    // leme/montado do vínculo, golpe do clique.
+    if (this.thirdPerson) {
+      const atHelmNow = this.boatAboard !== null;
+      const deckTopNow = this.deckBoat && isBoatKind(this.deckBoat.kind)
+        ? this.deckBoat.y + BOAT_DECK_SPECS[this.deckBoat.kind].deckY
+        : this.boatAboard && isBoatKind(this.boatAboard.kind)
+          ? this.boatAboard.y
+            + BOAT_DECK_SPECS[this.boatAboard.kind].deckY
+          : playerPos.y - CONFIG.player.eyeHeight;
+      this.playerBody.update({
+        x: playerPos.x, y: playerPos.y, z: playerPos.z,
+        feetY: atHelmNow ? deckTopNow
+          : playerPos.y - CONFIG.player.eyeHeight,
+        viewYaw: Math.atan2(-tmpDir.x, -tmpDir.z),
+        moveYaw: this.bodyMoveYaw,
+        speed: this.bodySpeed,
+        airborne: this.playerMotion.airborne,
+        swimming: this.playerMotion.swimming,
+        flying: this.playerMotion.flying,
+        atHelm: atHelmNow,
+        onDeck: this.deckBoat !== null,
+        riding: this.wildlife.rideState !== null,
+        swing,
+        carryingLog: this.heldLog() !== null,
+        dt,
+      });
+    }
 
     const now = Date.now();
     // Fogo orgânico: línguas de chama com fase própria, fumaça e
