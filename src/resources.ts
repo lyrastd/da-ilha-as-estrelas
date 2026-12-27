@@ -9760,9 +9760,12 @@ export class ResourceSystem {
     return { island: this.islandId, boats: out };
   }
 
-  benchShip(mode: 'porto' | 'leme' | 'conves' | 'vela'): Record<string, unknown> {
+  benchShip(
+    mode: 'porto' | 'leme' | 'conves' | 'vela',
+    index = 0,
+  ): Record<string, unknown> {
     this.ensureVillageShips();
-    const pl = this.shipPlaced(0) ?? this.shipPlaced(1);
+    const pl = this.shipPlaced(index) ?? this.shipPlaced(0);
     if (!pl?.boat) return { island: this.islandId, ship: null };
     if (mode === 'vela') {
       // Close externo: pano todo fora, jogador livre da embarcação.
@@ -9775,6 +9778,8 @@ export class ResourceSystem {
       this.onBoatMode?.(false);
     }
     if (mode === 'leme' || mode === 'conves') {
+      // Bancada do leme já com pano fora: é a vista que tapava.
+      pl.boat.sail = { open: true, amount: 1 };
       this.boatAboard = null;
       this.deckBoat = null;
       this.deckAnchor = null;
@@ -13882,6 +13887,7 @@ export class ResourceSystem {
     if (imported) {
       updateImportedShip(
         imported, amount, this.weatherWind, performance.now() * 0.001,
+        this.boatAboard === pl,
       );
     }
     const visual = this.shipSailVisuals.get(pl);
