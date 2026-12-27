@@ -2892,3 +2892,26 @@ e o botão no celular voltam à primeira pessoa do jogador no
 leme (e de novo à câmera do veículo), sem apagar a preferência
 de fora: largar o leme restaura primeira/terceira pessoa como
 estava. Selo Camada 7 · v25.
+
+## Camada 7 · v26 — avatar no timão, navios importados e vela
+
+Desenho do Thiago: ao assumir o controle do veículo, o avatar
+fica segurando o comando físico indiferente da direção da
+câmera — corpo encarando a proa, as duas mãos no timão/cana
+por IK, e o comando girando conforme o controle virtual do
+usuário (o timão da tela e o físico viram os mesmos ±135°;
+barco a remo e jangada ganharam cana de leme física com
+travessa, pá na água e rangido próprio no movimento real da
+direção). Item da mão some no leme: mão ocupada não segura
+ferramenta. Decisão dele também: os navios anteriores foram
+removidos — o porto tem só o modelo importado, duplicado nas
+duas vagas (save antigo migra: o importado vira o navio 0 com
+tanque/marca dele, o duplicado nasce cheio). E a vela
+desenrolada que não movia o navio foi corrigida: a zona morta
+larga matava o empurrão justamente na rota de volta contra o
+vento predominante; agora rumo fechado ainda navega devagar
+orçando, só o olho do vento não empurra, o arranque é legível,
+desenrolar recolhe a âncora junto (com som e aviso) e o leme
+responde sob vela mesmo devagar. Motor mais rápido que a vela:
+teto do pano abaixo da máxima da máquina e motor+vela sem
+passar dela. Selo Camada 7 · v26.

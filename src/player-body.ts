@@ -31,7 +31,23 @@ import {
  * escala mundial é ~55x (armadura 100x do modelo) — a
  * ferramenta nascia gigante; agora o item segue a posição do
  * punho em espaço do grupo, em escala real de metros.
+ *
+ * v26 (desenho do Thiago): no leme o avatar segura o comando
+ * físico de verdade — as duas mãos vão aos pontos de pegada do
+ * timão/cana por IK de dois ossos, o corpo encara a proa com
+ * uma torção leve conforme a direção e nada disso lê a câmera:
+ * orbitar ao redor do veículo não arrasta o avatar junto. O
+ * item da mão some no leme: mão ocupada não segura ferramenta.
  */
+
+export interface HelmGripTarget {
+  /** Pegada da mão esquerda (bombordo), no mundo. */
+  left: { x: number; y: number; z: number };
+  /** Pegada da mão direita (estibordo), no mundo. */
+  right: { x: number; y: number; z: number };
+  /** Direção -1 bombordo … 1 estibordo. */
+  steering: number;
+}
 
 export interface PlayerBodyState extends PlayerBodyInput {
   /** Posição do olho (player.position). */
@@ -45,6 +61,8 @@ export interface PlayerBodyState extends PlayerBodyInput {
   swing: number;
   /** Segurando tronco: Walk_Carry, mãos ocupadas. */
   carryingLog: boolean;
+  /** Pegadas do comando no leme (v26); null fora do leme. */
+  helmGrip?: HelmGripTarget | null;
   dt: number;
 }
 
@@ -88,6 +106,9 @@ export class PlayerBody {
     tool: null, shell: false, shellWater: false, item: null,
     torchLit: false, skewerMeat: false, skewerMeatColor: 0xc9574a,
   };
+  /** Erro mão→pegada do último quadro no leme (bancada, v26). */
+  private helmGripError = { left: -1, right: -1 };
+  private helmSteering = 0;
 
   constructor() {
     this.group.name = 'corpo-do-jogador';
@@ -129,7 +150,13 @@ export class PlayerBody {
       this.group.add(this.body.root);
       this.fist = this.body.bones.get('FistR')
         ?? this.body.bones.get('Fist.R') ?? null;
-      for (const name of ['UpperArmR', 'LowerArmR', 'UpperArmL', 'LowerArmL']) {
+      // Os ossos do modelo têm ponto no nome (UpperArm.R): a
+      // base guarda o nome real, senão a restauração da pose
+      // não alcança osso nenhum e o deslocamento soma (v26).
+      for (const name of [
+        'UpperArm.R', 'LowerArm.R', 'UpperArm.L', 'LowerArm.L',
+        'UpperArmR', 'LowerArmR', 'UpperArmL', 'LowerArmL',
+      ]) {
         const bone = this.body.bones.get(name);
         if (bone) this.armBase.set(name, bone.rotation.clone());
       }
@@ -198,7 +225,16 @@ export class PlayerBody {
     const lowerL = bone('LowerArmL');
     const holding = this.heldNow.tool !== null || this.heldNow.shell
       || this.heldNow.item !== null;
-    if (state.swing > 0.01 && upperR) {
+    const atHelmGrip = this.motion === 'leme' && !!state.helmGrip;
+    if (atHelmGrip) {
+      // Pré-pose do IK: braços à frente e cotovelos para baixo/
+      // fora, para a solução nascer natural e não dobrar ao
+      // contrário. Quem fecha a mão na pegada é solveHelmGrip.
+      if (upperR) { upperR.rotation.x -= 0.8; upperR.rotation.z += 0.18; }
+      if (upperL) { upperL.rotation.x -= 0.8; upperL.rotation.z -= 0.18; }
+      if (lowerR) lowerR.rotation.x -= 0.3;
+      if (lowerL) lowerL.rotation.x -= 0.3;
+    } else if (state.swing > 0.01 && upperR) {
       // Golpe: braço direito levanta e desce com o gesto real.
       upperR.rotation.x -= state.swing * 1.5;
       upperR.rotation.z += state.swing * 0.35;
@@ -209,8 +245,8 @@ export class PlayerBody {
       upperR.rotation.x -= 0.55;
       if (lowerR) lowerR.rotation.x -= 0.75;
     }
-    if (this.motion === 'leme') {
-      // Duas mãos no timão/alavanca, corpo firme atrás dele.
+    if (this.motion === 'leme' && !atHelmGrip) {
+      // Reserva sem pegada calculada: braços à frente.
       if (upperR) upperR.rotation.x -= 0.85;
       if (upperL) upperL.rotation.x -= 0.85;
       if (lowerR) lowerR.rotation.x -= 0.35;
@@ -248,18 +284,84 @@ export class PlayerBody {
     }
   }
 
+  private bone(name: string): THREE.Object3D | undefined {
+    return this.body?.bones.get(name)
+      ?? this.body?.bones.get(name.replace(/([LR])$/, '.$1'));
+  }
+
+  /**
+   * IK de dois ossos (CCD) levando o punho à pegada do comando:
+   * gira antebraço e braço, nessa ordem, algumas passadas — a
+   * mão assenta no aro/travessa e acompanha o giro do timão
+   * quadro a quadro. Custo: só o avatar no leme, poucos ossos.
+   */
+  private solveArmGrip(
+    side: 'L' | 'R', target: { x: number; y: number; z: number },
+  ): number {
+    const upper = this.bone(`UpperArm${side}`);
+    const lower = this.bone(`LowerArm${side}`);
+    const fist = this.bone(`Fist${side}`);
+    if (!upper || !lower || !fist) return -1;
+    const goal = new THREE.Vector3(target.x, target.y, target.z);
+    const bonePos = new THREE.Vector3();
+    const fistPos = new THREE.Vector3();
+    const toFist = new THREE.Vector3();
+    const toGoal = new THREE.Vector3();
+    for (let pass = 0; pass < 8; pass++) {
+      for (const bone of [lower, upper]) {
+        this.group.updateMatrixWorld(true);
+        bone.getWorldPosition(bonePos);
+        fist.getWorldPosition(fistPos);
+        toFist.copy(fistPos).sub(bonePos);
+        toGoal.copy(goal).sub(bonePos);
+        if (toFist.lengthSq() < 1e-8 || toGoal.lengthSq() < 1e-8) continue;
+        const delta = new THREE.Quaternion().setFromUnitVectors(
+          toFist.normalize(), toGoal.normalize(),
+        );
+        const parentQuat = bone.parent
+          ? bone.parent.getWorldQuaternion(new THREE.Quaternion())
+          : new THREE.Quaternion();
+        const worldQuat = bone.getWorldQuaternion(new THREE.Quaternion());
+        bone.quaternion.copy(parentQuat.invert())
+          .multiply(delta).multiply(worldQuat);
+        bone.updateMatrixWorld(true);
+      }
+      fist.getWorldPosition(fistPos);
+      if (fistPos.distanceTo(goal) < 0.012) break;
+    }
+    fist.getWorldPosition(fistPos);
+    return fistPos.distanceTo(goal);
+  }
+
+  private solveHelmGrip(grip: HelmGripTarget): void {
+    this.helmSteering = grip.steering;
+    this.helmGripError = {
+      left: this.solveArmGrip('L', grip.left),
+      right: this.solveArmGrip('R', grip.right),
+    };
+  }
+
   update(state: PlayerBodyState): void {
     if (!this.body || state.dt <= 0) return;
     this.phase += state.dt * Math.max(0.6, state.speed);
     this.motion = playerBodyMotion(state);
-    // Rumo do corpo: movimento manda andando; parado/golpe/leme
-    // o corpo encara a mira, como quem usa a ferramenta.
-    const targetYaw = state.swing > 0.01 || this.motion === 'leme'
+    // Rumo do corpo: movimento manda andando; parado/golpe o
+    // corpo encara a mira. No leme (v26) viewYaw já vem do
+    // casco (proa), nunca da câmera: o corpo assenta na proa
+    // de uma vez, com torção leve para o lado da direção —
+    // orbitar o veículo não gira o avatar junto.
+    const helmGrip = this.motion === 'leme' ? state.helmGrip : null;
+    const targetYaw = (state.swing > 0.01 || this.motion === 'leme'
       || state.moveYaw === null
       ? state.viewYaw + Math.PI
-      : state.moveYaw;
-    this.yaw += bodyAngleDelta(this.yaw, targetYaw)
-      * (1 - Math.exp(-state.dt * 10));
+      : state.moveYaw)
+      - (helmGrip ? helmGrip.steering * 0.16 : 0);
+    if (this.motion === 'leme') {
+      this.yaw = targetYaw;
+    } else {
+      this.yaw += bodyAngleDelta(this.yaw, targetYaw)
+        * (1 - Math.exp(-state.dt * 10));
+    }
     // Inclinação do corpo inteiro por meio: sinal positivo
     // inclina a cabeça para a frente do corpo (o sinal antigo
     // deitava o avatar de costas, flutuando — v22). Em terra o
@@ -268,8 +370,9 @@ export class PlayerBody {
     const targetPitch = this.motion === 'nadando' ? 0.62
       : this.motion === 'voando' ? 0.72
         : this.motion === 'correndo' ? 0.16
-          : this.motion === 'andando' || this.motion === 'conves' ? 0.05
-            : 0;
+          : this.motion === 'leme' ? 0.07
+            : this.motion === 'andando' || this.motion === 'conves' ? 0.05
+              : 0;
     this.pitch += (targetPitch - this.pitch)
       * (1 - Math.exp(-state.dt * 6));
     const root = this.body.root;
@@ -301,6 +404,14 @@ export class PlayerBody {
     this.playClip(clip, rate);
     this.body.mixer.update(state.dt);
     this.poseArms(state, clip);
+    if (helmGrip) {
+      // Mãos no comando físico (v26), depois do clipe/pose.
+      this.group.updateMatrixWorld(true);
+      this.solveHelmGrip(helmGrip);
+    } else {
+      this.helmGripError = { left: -1, right: -1 };
+      this.helmSteering = 0;
+    }
     if (!clip.startsWith('Walk')) {
       settleNpcFeetPose(this.body.feet, state.dt);
     }
@@ -314,7 +425,8 @@ export class PlayerBody {
    * ~55x da armadura que deixava a ferramenta gigantesca.
    */
   private syncHeldToFist(state: PlayerBodyState): void {
-    if (!this.body || !this.fist) {
+    // No leme as duas mãos estão no comando: item guardado (v26).
+    if (!this.body || !this.fist || this.motion === 'leme') {
       this.holder.visible = false;
       return;
     }
@@ -347,6 +459,12 @@ export class PlayerBody {
       pitch: Number(this.pitch.toFixed(2)),
       rootY: Number(this.rootY.toFixed(2)),
       heldScale: this.holder.scale.x,
+      heldVisible: this.holder.visible,
+      helmSteering: Number(this.helmSteering.toFixed(2)),
+      helmGripError: {
+        left: Number(this.helmGripError.left.toFixed(3)),
+        right: Number(this.helmGripError.right.toFixed(3)),
+      },
       heldTool: this.heldNow.tool,
       heldItem: this.heldNow.item,
       shell: this.heldNow.shell,

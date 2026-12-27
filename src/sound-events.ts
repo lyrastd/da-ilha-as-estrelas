@@ -121,6 +121,9 @@ export const SOUND_EVENTS = [
   // carinho, ronrono, resposta, cheirada, recuo e plaquinha
   'bicho-carinho', 'bicho-ronrono', 'bicho-resposta',
   'bicho-cheirando', 'bicho-recuo', 'coleira-plaquinha',
+  // Camada 7 · v26: cana de leme do barco a remo/jangada
+  // rangendo no movimento real da direção
+  'barco-cana-leme',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

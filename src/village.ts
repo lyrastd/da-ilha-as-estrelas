@@ -73,14 +73,12 @@ const ROOFS: MatKey[] = ['roofA', 'roofB', 'roofC', 'roofA'];
 /** Vagas dos navios (Camada 7): um de cada lado do píer.
  * O casco em si é embarcação de verdade (resources.ts, v3):
  * sobe-se no convés, pilota-se e ele sai da vaga — a vila só
- * guarda onde cada um nasce atracado e de que lado fica o tanque. */
+ * guarda onde cada um nasce atracado e de que lado fica o tanque.
+ * v26 (decisão do Thiago): os navios anteriores saíram; os dois
+ * cascos são o modelo importado da v14, duplicado. */
 export const VILLAGE_SHIPS = [
   { x: -8.2, z: 90, tankX: -5.4, tankZ: 90 },
   { x: 8.2, z: 84, tankX: 5.4, tankZ: 84 },
-  // v14: outro modelo de navio (importado livre), atracado ao
-  // lado do primeiro para o Thiago comparar e decidir qual
-  // deixar — opcional de usar, mesmos recursos dos anteriores.
-  { x: -17.6, z: 90, tankX: -14.8, tankZ: 90 },
 ] as const;
 
 export interface VillageSupportHit {

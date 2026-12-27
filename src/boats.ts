@@ -1026,14 +1026,151 @@ export function motorTurnRate(
   return -helm * response * (speed < -0.1 ? -1 : 1);
 }
 
-// --- Vela do navio da vila (Camada 7 · v8) -----------------------
-// A vela enrolada do mastro desenrola e empurra com o vento do
-// clima — direção e força reais, não um botão de velocidade.
-// Vento de popa/través empurra bem; proa quase contra o vento
-// perde o pano (zona morta de vela quadrada) e o navio só segue
-// na inércia ou no motor. Com motor e vela juntos, quem manda
-// é o maior empurrão, com um ganho pequeno do pano cheio: a
-// vela nunca freia o motor nem substitui o timão.
+// --- Avatar no comando (Camada 7 · v26, desenho do Thiago) -------
+// Assumiu o veículo, o avatar fica segurando o comando físico,
+// encarando a proa — orbitar a câmera não gira o corpo junto.
+// Barco a motor e navio têm timão de roda: a roda física gira o
+// MESMO ângulo do timão virtual da tela (±135°). As mãos seguem
+// o aro com a troca de pegada de quem pilota (mão sobre mão):
+// acompanham o giro sem cruzar os braços no extremo. Barco a
+// remo e jangada têm cana de leme: empurrar a cana para bombordo
+// (esquerda de quem encara a proa, +X local) vira a proa para
+// estibordo — direção positiva é sempre estibordo, como no leme
+// do motor. Tudo em coordenadas locais do casco (proa +Z,
+// bombordo +X, estibordo −X); quem chama leva ao mundo.
+export const HELM_WHEEL_MAX_ANGLE = (135 * Math.PI) / 180;
+/** Quanto da volta da roda as mãos acompanham antes de repegar. */
+export const HELM_GRIP_FOLLOW = 0.34;
+
+export interface HelmPoint { x: number; y: number; z: number }
+
+export type HelmControlSpec =
+  | {
+    kind: 'timao';
+    center: HelmPoint;
+    radius: number;
+  }
+  | {
+    kind: 'cana';
+    pivot: HelmPoint;
+    grip: HelmPoint;
+    gripHalfWidth: number;
+    /** Deslocamento lateral da ponta da cana no extremo. */
+    swing: number;
+  };
+
+export const HELM_CONTROLS: Record<BoatKind, HelmControlSpec> = {
+  barco: {
+    kind: 'cana',
+    pivot: { x: 0, y: 0.72, z: -2.05 },
+    grip: { x: 0, y: 0.98, z: -0.18 },
+    gripHalfWidth: 0.17,
+    swing: 0.38,
+  },
+  jangada: {
+    kind: 'cana',
+    pivot: { x: 0, y: 0.66, z: -2.4 },
+    grip: { x: 0, y: 0.98, z: -0.28 },
+    gripHalfWidth: 0.19,
+    swing: 0.42,
+  },
+  barco_motor: {
+    kind: 'timao',
+    center: {
+      x: 0,
+      y: BOAT_DECK_SPECS.barco_motor.deckY + 0.94,
+      z: -0.12,
+    },
+    radius: 0.38,
+  },
+  navio: {
+    kind: 'timao',
+    center: {
+      x: 0,
+      y: BOAT_DECK_SPECS.navio.deckY + 1.02,
+      z: -1.02,
+    },
+    radius: 0.48,
+  },
+};
+
+/** Ângulo da roda física: o mesmo do timão virtual (±135°). */
+export function helmWheelAngle(steering: number): number {
+  return normalizeMotorRudder(steering) * HELM_WHEEL_MAX_ANGLE;
+}
+
+/**
+ * Direção suavizada do barco a remo/jangada (A/D ou joystick):
+ * a cana acompanha a mão sem salto e volta ao centro ao largar.
+ */
+export function advanceHelmSteering(
+  current: number, target: number, dt: number,
+): number {
+  const from = normalizeMotorRudder(current);
+  const to = normalizeMotorRudder(target);
+  if (!(dt > 0)) return from;
+  const step = Math.max(-1, Math.min(1, (to - from) * (1 - Math.exp(-dt * 7))));
+  return normalizeMotorRudder(from + step);
+}
+
+/**
+ * Onde cada mão segura, no referencial do casco. Esquerda é a
+ * mão de bombordo (+X local), direita a de estibordo (−X).
+ * No timão as pegadas nascem às 10h/2h vistas da popa e giram
+ * com a roda na fração de repegada; na cana, as duas mãos vão
+ * na travessa da ponta e a ponta varre para o lado oposto ao
+ * rumo, como cana de verdade.
+ */
+export function helmGripPoints(
+  kind: BoatKind, steering: number,
+): { left: HelmPoint; right: HelmPoint; angle: number } {
+  const helm = normalizeMotorRudder(steering);
+  const spec = HELM_CONTROLS[kind];
+  if (spec.kind === 'timao') {
+    const angle = helmWheelAngle(helm);
+    const gripAngle = angle * HELM_GRIP_FOLLOW;
+    const base = (35 * Math.PI) / 180;
+    const point = (a: number): HelmPoint => ({
+      x: spec.center.x + Math.cos(a) * spec.radius,
+      y: spec.center.y + Math.sin(a) * spec.radius,
+      // Palma no lado da popa do aro, dedos envolvendo a roda.
+      z: spec.center.z - 0.04,
+    });
+    return {
+      left: point(base + gripAngle),
+      right: point(Math.PI - base + gripAngle),
+      angle,
+    };
+  }
+  const length = Math.hypot(
+    spec.grip.z - spec.pivot.z, spec.grip.y - spec.pivot.y,
+  );
+  const lateral = helm * spec.swing;
+  const forward = Math.sqrt(Math.max(0.01, length * length - lateral * lateral));
+  const rise = (spec.grip.y - spec.pivot.y) * (forward / length);
+  const center: HelmPoint = {
+    x: spec.pivot.x + lateral,
+    y: spec.pivot.y + rise,
+    z: spec.pivot.z + (spec.grip.z - spec.pivot.z) * (forward / length),
+  };
+  return {
+    left: { ...center, x: center.x + spec.gripHalfWidth },
+    right: { ...center, x: center.x - spec.gripHalfWidth },
+    angle: Math.asin(Math.max(-1, Math.min(1, lateral / length))),
+  };
+}
+
+// --- Vela do navio da vila (Camada 7 · v8, corrigida na v26) ----
+// A vela desenrola e empurra com o vento do clima — direção e
+// força reais, não um botão de velocidade. Vento de popa rende
+// cheio, través rende bem e rumo fechado contra o vento ainda
+// navega devagar, orçando: o vento predominante sopra para o
+// sul e a volta da vila para a origem é para o norte — com a
+// zona morta larga da v8, a vela desenrolada não movia o navio
+// justamente na rota principal (defeito apontado pelo Thiago).
+// Só proa quase exatamente no olho do vento morre. O teto da
+// vela fica abaixo do motor (decisão dele): sozinha ela nunca
+// alcança a máxima da máquina, e motor+vela não passa dela.
 export interface ShipSailState {
   /** Comando do jogador: true = desenrolar, false = enrolar. */
   open: boolean;
@@ -1099,14 +1236,16 @@ export function shipSailDrive(
   const along = Math.sin(rot) * windX + Math.cos(rot) * windZ;
   // Direita local do casco (+X local) no mundo: (cos rot, -sin rot).
   const lateral = Math.cos(rot) * windX - Math.sin(rot) * windZ;
-  // Vela quadrada: popa cheia, través ainda rende, e a proa
-  // entrando no vento murcha até morrer na zona morta.
+  // Popa cheia, través bem, orçando devagar e só o olho do
+  // vento (along ≈ −1) sem empurrão nenhum.
   const efficiency = along >= -0.2
     ? 0.62 + along * 0.38
-    : Math.max(0, 0.544 * (1 - (-along - 0.2) / 0.55));
+    : 0.544 * Math.sqrt(Math.max(0, (along + 0.98) / 0.78));
+  // Teto da vela abaixo do motor do navio (7,5 m/s): nem com
+  // tempestade de popa o pano alcança a máquina (v26).
   const targetSpeed = amount <= 0.01 || efficiency <= 0
     ? 0
-    : Math.min(5.8, (1.15 + strength * 5.1) * efficiency) * amount;
+    : Math.min(5.6, (0.9 + strength * 4.7) * efficiency) * amount;
   return {
     targetSpeed,
     efficiency,
@@ -1147,14 +1286,15 @@ export function advanceShipSailSpeed(
   const flood = Math.max(0, Math.min(1, options.flood ?? 0));
   let target = drive.targetSpeed * (1 - flood * 0.72);
   if (options.grounded) target = Math.min(target, 0.45);
-  // Motor + vela: o pano cheio soma um ganho pequeno sobre o
-  // alvo da máquina, sem passar do teto do casco.
+  // Motor + vela: o pano soma um ganho pequeno sobre o alvo da
+  // máquina, mas nunca passa da máxima do motor — motor é mais
+  // rápido que vela, sozinho ou acompanhado (v26).
   if (options.motorDriving && target > 0.4) {
     target = Math.max(
       target,
       Math.min(
-        BOAT_DECK_SPECS.navio.maxSpeed + 0.8,
-        (options.motorTargetSpeed ?? 0) + target * 0.16,
+        BOAT_DECK_SPECS.navio.maxSpeed,
+        (options.motorTargetSpeed ?? 0) + target * 0.1,
       ),
     );
   }
@@ -1162,8 +1302,10 @@ export function advanceShipSailSpeed(
     return { ...drive, targetSpeed: target, speed, driving: false };
   }
   if (target > speed) {
-    const accel = (0.16 + drive.efficiency * 0.22)
-      * Math.max(0.25, sail.amount) * (1 - flood * 0.6);
+    // Arranque legível: desenrolou, o casco sai do lugar em
+    // segundos — pesado, mas sem parecer parado (v26).
+    const accel = (0.24 + drive.efficiency * 0.34)
+      * Math.max(0.35, sail.amount) * (1 - flood * 0.6);
     return {
       ...drive,
       targetSpeed: target,

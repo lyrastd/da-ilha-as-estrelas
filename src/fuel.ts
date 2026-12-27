@@ -250,9 +250,10 @@ export function consumeMotorFuel(
 }
 
 // --- Navios do porto: tanque roubável -------------------------------
-/** Navios atracados no porto da vila: os dois anteriores e,
- * desde a v14, o modelo importado ao lado para comparar. */
-export const SHIP_COUNT = 3;
+/** Navios atracados no porto da vila: dois cascos do modelo
+ * importado (v14), duplicado na v26 por decisão do Thiago —
+ * os anteriores foram removidos. */
+export const SHIP_COUNT = 2;
 /** Capacidade do tanque de cada navio (unidades). */
 export const SHIP_TANK_CAPACITY = 60;
 /** Reposição do tanque do navio: unidades por segundo real. */
@@ -297,7 +298,10 @@ export function initialShipTanks(nowMs = 0): ShipTanksState {
 /**
  * Migração/normalização: save antigo (sem o campo) nasce com os
  * navios cheios e sem marca de roubo; save novo volta exato,
- * com níveis/totais limitados às capacidades.
+ * com níveis/totais limitados às capacidades. Save da v14–v25
+ * tinha três tanques (dois navios anteriores + importado no
+ * índice 2): o importado vira o navio 0 com tanque/marca/fora/
+ * destruído dele, e o duplicado nasce cheio no índice 1 (v26).
  */
 export function normalizeShipTanks(
   raw: unknown, nowMs = 0,
@@ -305,7 +309,10 @@ export function normalizeShipTanks(
   const base = initialShipTanks(nowMs);
   if (!raw || typeof raw !== 'object') return base;
   const data = raw as Partial<ShipTanksState>;
-  const ships = Array.isArray(data.ships) ? data.ships : [];
+  const rawShips = Array.isArray(data.ships) ? data.ships : [];
+  const ships = rawShips.length >= 3
+    ? [rawShips[2], undefined]
+    : rawShips;
   base.ships = base.ships.map((fallback, i) => {
     const ship = ships[i] as Partial<ShipTank> | undefined;
     if (!ship || typeof ship !== 'object') return fallback;

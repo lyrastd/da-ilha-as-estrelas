@@ -2356,6 +2356,23 @@ class SoundEngine {
     });
   }
 
+  /**
+   * Cana de leme (v26): madeira rangendo no eixo conforme a
+   * direção muda de verdade — força pelo quanto a cana varreu.
+   */
+  helmTiller(pos?: SoundPos, strength = 1): void {
+    const t = Math.min(1, Math.max(0.08, strength));
+    const v = this.variant('barco-cana-leme', 5);
+    this.noise('barco-cana-leme', {
+      dur: 0.34, freq: 380 + v * 60, sweepTo: 620 + t * 260,
+      type: 'bandpass', gain: 0.045 + t * 0.075, pos, range: 24,
+    });
+    this.tone('barco-cana-leme', {
+      freq: 118 + v * 9, slideTo: 92, dur: 0.3,
+      type: 'triangle', gain: 0.025 + t * 0.04, pos, range: 24,
+    });
+  }
+
   // --- Camada 7 · v6: vida marinha --------------------------------
   /** Fundo submerso: pressão grave e bolhas, enquanto mergulhado. */
   underwater(pos?: SoundPos): void {

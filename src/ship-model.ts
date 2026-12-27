@@ -3,16 +3,16 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import navioUrl from './assets/navio-importado.glb?url';
 
 /**
- * Outro modelo de navio (Camada 7 · v14, pedido do Thiago):
- * importado livre AO LADO do navio anterior, sem excluir o
- * anterior — ele compara no jogo e decide qual deixar. É o
- * terceiro casco do porto (índice 2), opcional de usar, com
- * os mesmos recursos do anterior porque é o mesmo tipo
- * 'navio': convés andável, leme/alavanca/freio/timão, tanque
- * roubável em F, sino/luzes, âncora em G, vela em T, colisão,
- * ondas, fogo e save. Só o visual do casco/cabine/mastro troca;
- * convés, timão, tanque, medidor, válvula e alarme continuam
- * os do jogo, assentados nas mesmas medidas.
+ * Modelo de navio do porto (Camada 7 · v14; decisão da v26):
+ * o Thiago comparou com o navio anterior, mandou remover os
+ * anteriores e deixar só este importado, duplicado — os dois
+ * cascos do porto (índices 0 e 1) são este modelo, com os
+ * mesmos recursos do tipo 'navio': convés andável,
+ * leme/alavanca/freio/timão, tanque roubável em F, sino/luzes,
+ * âncora em G, vela em T, colisão, ondas, fogo e save. Só o
+ * visual do casco/cabine/mastro é do modelo; convés, timão,
+ * tanque, medidor, válvula e alarme continuam os do jogo,
+ * assentados nas mesmas medidas.
  *
  * Fonte: "ship-large" do Pirate Kit 2.1 de Kenney
  * (kenney.nl/assets/pirate-kit), licença CC0 conferida na
@@ -21,12 +21,10 @@ import navioUrl from './assets/navio-importado.glb?url';
  * embutida, posição/UV quantizadas): 112.788 bytes,
  * 1.849 triângulos, 6 malhas, sem clipes — a animação é por
  * código, amarrada aos eventos reais: velas desenrolam com o
- * mesmo amount da vela do navio anterior (tecla T), bandeiras
- * ondulam com o vento do clima, e o casco balança nas ondas
- * pelo mesmo referencial de todos os barcos.
+ * mesmo amount da vela (tecla T), bandeiras ondulam com o
+ * vento do clima, e o casco balança nas ondas pelo mesmo
+ * referencial de todos os barcos.
  */
-
-export const IMPORTED_SHIP_INDEX = 2;
 
 interface SailNode {
   node: THREE.Object3D;
