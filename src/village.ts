@@ -79,11 +79,29 @@ export const VILLAGE_SHIPS = [
   { x: 8.2, z: 84, tankX: 5.4, tankZ: 84 },
 ] as const;
 
+export interface VillageSupportHit {
+  y: number;
+  /** Superfície real sob o pé: praca, calcada, ponte, piso… */
+  kind: string;
+}
+
 export interface Village {
   group: THREE.Group;
   colliders: CircleCollider[];
   houseCount: number;
   platformHeightAt: (x: number, z: number, feetY: number) => number | null;
+  /**
+   * Apoio exato da vila (Camada 7 · v13): todas as superfícies
+   * pisáveis desenhadas — praça/calçada, poço/banca, fundação/
+   * piso/varanda/degrau/horta/mobília/telhado das casas, rampa/
+   * tábuas/vigas/postes/cabeços da ponte e caixas/barris do
+   * porto — com o topo da própria geometria, pré-calculado na
+   * montagem (sem reler o terreno a cada consulta).
+   */
+  supportCandidatesAt: (x: number, z: number) => VillageSupportHit[];
+  supportHeightAt: (
+    x: number, z: number, feetY: number,
+  ) => VillageSupportHit | null;
   insideInterior: (x: number, z: number) => boolean;
   signPosition: THREE.Vector3;
   houseDoors: THREE.Vector3[];
@@ -303,22 +321,67 @@ export function* buildVillageSteps(): Generator<void, Village> {
   };
   const houseDoors: THREE.Vector3[] = [];
   const houseFloors: Array<{
-    house: VillageHouse; floorY: number;
+    house: VillageHouse; floorY: number; gardenTop: number;
   }> = [];
+  // Especificações das superfícies pisáveis (v13): nascem junto
+  // da geometria e o apoio lê as mesmas medidas/topos.
+  interface PathBox {
+    x: number; z: number; top: number; yaw: number;
+    halfWidth: number; halfLength: number;
+  }
+  const pathGroups: Array<{
+    minX: number; maxX: number; minZ: number; maxZ: number;
+    boxes: PathBox[];
+  }> = [];
+  const plazaY = terrainHeight(VILLAGE_CENTER.x, VILLAGE_CENTER.z);
+  const wellY = plazaY;
+  const stallSpecs: Array<{
+    x: number; z: number; rot: number; y: number; index: number;
+  }> = [];
+  const lampSpecs: Array<{ x: number; z: number; y: number }> = [];
+  const bridgePlanks: Array<{
+    z: number; top: number; id: string;
+  }> = [];
+  const pierPosts: Array<{ x: number; z: number }> = [];
+  const cleats: Array<{ x: number; z: number }> = [];
+  const crateSpecs: Array<{
+    x: number; z: number; top: number; index: number;
+  }> = [];
+  const barrelSpecs: Array<{
+    x: number; z: number; top: number; index: number;
+  }> = [];
+  const burnPoses = new Map<string, {
+    pivot: { x: number; y: number; z: number };
+    sag: number; tiltX: number; tiltZ: number;
+  }>();
 
   const pathSegment = (
     x1: number, z1: number, x2: number, z2: number, width = 2.6,
   ): void => {
     const length = Math.hypot(x2 - x1, z2 - z1);
     const steps = Math.max(1, Math.ceil(length / 3));
+    const group = {
+      minX: Math.min(x1, x2) - width,
+      maxX: Math.max(x1, x2) + width,
+      minZ: Math.min(z1, z2) - width,
+      maxZ: Math.max(z1, z2) + width,
+      boxes: [] as PathBox[],
+    };
+    pathGroups.push(group);
     for (let i = 0; i < steps; i++) {
       const t = (i + 0.5) / steps;
       const x = x1 + (x2 - x1) * t;
       const z = z1 + (z2 - z1) * t;
       const yaw = Math.atan2(x2 - x1, z2 - z1);
+      const top = terrainHeight(x, z) + 0.09;
+      group.boxes.push({
+        x, z, top, yaw,
+        halfWidth: width / 2,
+        halfLength: (length / steps + 0.25) / 2,
+      });
       batch.box(
         'path', width, 0.09, length / steps + 0.25,
-        x, terrainHeight(x, z) + 0.045, z, 0, yaw, 0,
+        x, top - 0.045, z, 0, yaw, 0,
       );
     }
   };
@@ -326,7 +389,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   // Praça e caminhos: porto → praça → casas.
   batch.cyl(
     'plaza', 7.2, 7.5, 0.14,
-    VILLAGE_CENTER.x, terrainHeight(VILLAGE_CENTER.x, VILLAGE_CENTER.z) + 0.05,
+    VILLAGE_CENTER.x, plazaY + 0.05,
     VILLAGE_CENTER.z, 0, 0, 0, 20,
   );
   pathSegment(0, 76, 0, VILLAGE_CENTER.z, 3.4);
@@ -342,7 +405,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   {
     const x = VILLAGE_CENTER.x;
     const z = VILLAGE_CENTER.z;
-    const y = terrainHeight(x, z);
+    const y = wellY;
     batch.cyl('stone', 1.05, 1.2, 0.95, x, y + 0.48, z, 0, 0, 0, 10);
     startEntity('vila:poco');
     batch.cyl('woodDark', 0.09, 0.11, 2.3, x - 1.05, y + 1.15, z);
@@ -361,6 +424,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   ] as const).entries()) {
     startEntity(`vila:banca:${stallIndex}`);
     const y = terrainHeight(x, z);
+    stallSpecs.push({ x, z, rot, y, index: stallIndex });
     const cos = Math.cos(rot);
     const sin = Math.sin(rot);
     const local = (lx: number, lz: number) => ({
@@ -388,6 +452,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   }
   for (const [x, z] of [[-7, 27], [7, 27], [-7, 42], [7, 42], [0, 58], [0, 70]] as const) {
     const y = terrainHeight(x, z);
+    lampSpecs.push({ x, z, y });
     batch.cyl('woodDark', 0.07, 0.1, 3.0, x, y + 1.5, z);
     // Lampião do poste: vidro apagado de dia, aceso à noite (v16).
     batch.box('lampGlow', 0.42, 0.55, 0.42, x, y + 3.15, z);
@@ -411,7 +476,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     startEntity(`vila:casa:${houseIndex}`);
     const s = house.scale;
     const floorY = terrainHeight(house.x, house.z) + 0.22;
-    houseFloors.push({ house, floorY });
+    houseFloors.push({ house, floorY, gardenTop: floorY });
     const wall = WALLS[house.palette % WALLS.length];
     const roof = ROOFS[house.palette % ROOFS.length];
     const at = (lx: number, ly: number, lz: number) => {
@@ -534,6 +599,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     // Horta cercada ao lado (base para plantio futuro).
     const garden = rotateLocal(house, -4.3, 0.6);
     const gy = terrainHeight(garden.x, garden.z);
+    houseFloors[houseIndex].gardenTop = gy + 0.18;
     batch.box('soil', 2.8 * s, 0.18, 2.1 * s, garden.x, gy + 0.09, garden.z, 0, house.rot, 0);
     for (let i = 0; i < 6; i++) {
       const p = rotateLocal(house, -5.25 + (i % 3) * 0.95, 0.05 + Math.floor(i / 3) * 1.05);
@@ -580,6 +646,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
       const y = z < 76
         ? Math.max(deckY, terrainHeight(0, z) + 0.32)
         : deckY;
+      bridgePlanks.push({ z, top: y + 0.09, id });
       batch.box('woodPale', port.halfWidth * 2, 0.18, 1.42, port.x, y, z);
     }
     for (const side of [-1, 1]) {
@@ -601,6 +668,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
         'woodDark', 0.17, 0.2, 2.5,
         port.x + side * (port.halfWidth - 0.25), deckY - 0.85, z,
       );
+      pierPosts.push({ x: port.x + side * (port.halfWidth - 0.25), z });
       colliders.push({
         x: port.x + side * (port.halfWidth - 0.25), z,
         radius: 0.3, topY: deckY + 0.45,
@@ -612,6 +680,11 @@ export function* buildVillageSteps(): Generator<void, Village> {
         'metal', 0.16, 0.2, 0.55,
         port.x + side * (port.halfWidth - 0.45), deckY + 0.32, z,
       );
+      cleats.push({ x: port.x + side * (port.halfWidth - 0.45), z });
+      colliders.push({
+        x: port.x + side * (port.halfWidth - 0.45), z,
+        radius: 0.28, topY: deckY + 0.6,
+      });
     }
   }
   // Caixas e barris do porto.
@@ -621,6 +694,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   ] as const).entries()) {
     const baseY = z > 78 ? deckY + 0.1 : terrainHeight(x, z);
     startEntity(`vila:caixa:${crateIndex}`);
+    crateSpecs.push({ x, z, top: baseY + 1.055 + y, index: crateIndex });
     batch.box('woodPale', 1.05, 1.05, 1.05, x, baseY + 0.53 + y, z, 0, x * 0.3, 0);
     finishEntity(`vila:caixa:${crateIndex}`);
     const crateCollider = { x, z, radius: 0.72, topY: baseY + 1.1 + y };
@@ -632,6 +706,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   ] as const).entries()) {
     const baseY = z > 78 ? deckY + 0.1 : terrainHeight(x, z);
     startEntity(`vila:barril:${barrelIndex}`);
+    barrelSpecs.push({ x, z, top: baseY + 1.055, index: barrelIndex });
     batch.cyl('wood', 0.46, 0.46, 1.05, x, baseY + 0.53, z, 0, 0, 0, 9);
     batch.cyl('woodDark', 0.49, 0.49, 0.12, x, baseY + 0.88, z, 0, 0, 0, 9);
     finishEntity(`vila:barril:${barrelIndex}`);
@@ -708,37 +783,210 @@ export function* buildVillageSteps(): Generator<void, Village> {
   };
   updateLighting(1, 0, 0);
 
-  const platformHeightAt = (
-    x: number, z: number, feetY: number,
-  ): number | null => {
-    const candidates: number[] = [];
-    // Convés do píer e rampa.
-    if (Math.abs(x - port.x) <= port.halfWidth
-      && z >= port.landZ - 1 && z <= port.seaZ + 0.8
-      && !burnedEntities.has(bridgeIdAt(z))) {
-      candidates.push(z < 72 ? Math.max(deckY, terrainHeight(0, z) + 0.4) : deckY + 0.1);
+  interface SupportCandidate extends VillageSupportHit {
+    entityId?: string;
+  }
+  const supportCandidatesAt = (
+    x: number, z: number,
+  ): VillageSupportHit[] => {
+    const candidates: SupportCandidate[] = [];
+    const add = (y: number, kind: string, entityId?: string): void => {
+      if (entityId && burnedEntities.has(entityId)) return;
+      let adjusted = y;
+      if (entityId) {
+        const pose = burnPoses.get(entityId);
+        if (pose) {
+          adjusted -= pose.sag
+            + (x - pose.pivot.x) * Math.sin(pose.tiltZ)
+            - (z - pose.pivot.z) * Math.sin(pose.tiltX);
+        }
+      }
+      candidates.push({ y: adjusted, kind, entityId });
+    };
+    const local = (
+      cx: number, cz: number, rot: number,
+    ): { lx: number; lz: number } => {
+      const dx = x - cx;
+      const dz = z - cz;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      return { lx: dx * cos - dz * sin, lz: dx * sin + dz * cos };
+    };
+    const inRect = (
+      cx: number, cz: number, rot: number,
+      halfX: number, halfZ: number,
+    ): { lx: number; lz: number } | null => {
+      const point = local(cx, cz, rot);
+      return Math.abs(point.lx) <= halfX && Math.abs(point.lz) <= halfZ
+        ? point : null;
+    };
+
+    // Praça: topo plano r≤7,2 e saia inclinada até a base 7,5.
+    const plazaDist = Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z);
+    if (plazaDist <= 7.5) {
+      const drop = plazaDist <= 7.2
+        ? 0 : ((plazaDist - 7.2) / 0.3) * 0.14;
+      add(plazaY + 0.12 - drop, 'praca');
     }
-    // Piso e varanda das casas.
-    for (const [houseIndex, { house, floorY }] of houseFloors.entries()) {
-      if (burnedEntities.has(`vila:casa:${houseIndex}`)) continue;
+    // Calçadas/caminhos: a caixa exata de cada trecho desenhado.
+    for (const group of pathGroups) {
+      if (x < group.minX || x > group.maxX
+        || z < group.minZ || z > group.maxZ) continue;
+      for (const box of group.boxes) {
+        if (inRect(box.x, box.z, box.yaw, box.halfWidth, box.halfLength)) {
+          add(box.top, 'calcada');
+        }
+      }
+    }
+    // Poço: borda de pedra sempre; balde/telhado somem queimados.
+    const wellDist = Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z);
+    if (wellDist <= 1.2) {
+      const drop = wellDist <= 1.05
+        ? 0 : ((wellDist - 1.05) / 0.15) * 0.95;
+      add(wellY + 0.955 - drop, 'poco');
+    }
+    if (wellDist <= 0.34) add(wellY + 1.8, 'balde-poco', 'vila:poco');
+    if (wellDist <= 1.24) {
+      add(wellY + 3.175 - wellDist * 0.486, 'telhado-poco', 'vila:poco');
+    }
+    // Bancas: balcão e toldo inclinado.
+    for (const stall of stallSpecs) {
+      if (Math.hypot(x - stall.x, z - stall.z) > 2.2) continue;
+      const id = `vila:banca:${stall.index}`;
+      if (inRect(stall.x, stall.z, stall.rot, 1.55, 0.85)) {
+        add(stall.y + 1.09, 'balcao-banca', id);
+      }
+      const cloth = inRect(stall.x, stall.z, stall.rot, 1.75, 1.1);
+      if (cloth) {
+        add(
+          stall.y + 2.39 + Math.tan(0.12) * cloth.lz,
+          'telhado-banca', id,
+        );
+      }
+    }
+    // Postes de lampião: topo do cone.
+    for (const lamp of lampSpecs) {
+      const dist = Math.hypot(x - lamp.x, z - lamp.z);
+      if (dist <= 0.42) {
+        add(lamp.y + 3.405 + ((0.42 - dist) / 0.42) * 0.35, 'poste');
+      }
+    }
+    // Casas e hortas: cada peça com seu topo, na coordenada
+    // local desenhada. Horta é da base (não queima com a casa).
+    for (const [houseIndex, { house, floorY, gardenTop }]
+      of houseFloors.entries()) {
       const dx = x - house.x;
       const dz = z - house.z;
-      if (Math.hypot(dx, dz) > 6.5 * house.scale) continue;
-      const cos = Math.cos(house.rot);
-      const sin = Math.sin(house.rot);
-      const lx = (dx * cos - dz * sin) / house.scale;
-      const lz = (dx * sin + dz * cos) / house.scale;
-      if (Math.abs(lx) <= 2.7 && lz >= -2.3 && lz <= 3.5) {
-        candidates.push(floorY + 0.24 * house.scale);
+      if (Math.hypot(dx, dz) > 8 * house.scale) continue;
+      const point = local(house.x, house.z, house.rot);
+      const lx = point.lx / house.scale;
+      const lz = point.lz / house.scale;
+      const sc = house.scale;
+      const id = `vila:casa:${houseIndex}`;
+      if (lx >= -5.7 && lx <= -2.9 && lz >= -0.45 && lz <= 1.65) {
+        add(gardenTop, 'horta');
       }
-      // Telhado alcançável de cima, sem teleporte de dentro.
-      if (Math.abs(lx) <= 3.0 && Math.abs(lz) <= 2.75) {
-        candidates.push(floorY + (4.3 - Math.abs(lx) * 0.62) * house.scale);
+      if (Math.abs(lx) <= 2.85 && Math.abs(lz) <= 2.45) {
+        add(floorY + 0.175 * sc, 'fundacao', id);
+      }
+      if (Math.abs(lx) <= 2.7 && Math.abs(lz) <= 2.3) {
+        add(floorY + 0.24 * sc, 'piso', id);
+      }
+      if (Math.abs(lx) <= 2.3 && lz >= 2.225 && lz <= 3.475) {
+        add(floorY + 0.26 * sc, 'varanda', id);
+      }
+      if (Math.abs(lx) <= 0.85 && lz >= 3.4 && lz <= 4.1) {
+        add(floorY + 0.05 * sc, 'degrau', id);
+      }
+      if (Math.abs(lx + 1.35) <= 0.75 && Math.abs(lz + 1.1) <= 0.45) {
+        add(floorY + 0.88 * sc, 'mesa-casa', id);
+      }
+      if (Math.abs(lx - 1.65) <= 0.575 && Math.abs(lz + 0.75) <= 1.125) {
+        add(floorY + 0.62 * sc, 'cama', id);
+      }
+      if (Math.abs(lx - 1.85) <= 0.375 && Math.abs(lz - 1.35) <= 0.375) {
+        add(floorY + 0.955 * sc, 'caixa-casa', id);
+      }
+      if (Math.abs(lx) <= 2.45 && lz >= 2.175 && lz <= 3.725) {
+        add(floorY + 2.78 * sc, 'telhado-varanda', id);
+      }
+      if (Math.abs(lx) >= 0.024 && Math.abs(lx) <= 2.936
+        && Math.abs(lz) <= 2.675) {
+        const roofTop = 3.42 + 0.09 / Math.cos(0.62)
+          + Math.tan(0.62) * (1.48 - Math.abs(lx));
+        add(floorY + roofTop * sc, 'telhado', id);
+      }
+      if (Math.abs(lx) <= 0.14 && Math.abs(lz) <= 2.725) {
+        add(floorY + 4.4 * sc, 'cumeeira', id);
+      }
+      if (Math.abs(lx - 1.65) <= 0.31 && Math.abs(lz + 1.15) <= 0.31) {
+        add(floorY + 4.7 * sc, 'chamine', id);
       }
     }
-    const reachable = candidates.filter((y) => y <= feetY + 0.68);
-    return reachable.length > 0 ? Math.max(...reachable) : null;
+    // Ponte/píer: tábua a tábua (fresta entre elas não apoia),
+    // vigas laterais, rampa inclinada, postes e cabeços.
+    if (Math.abs(x - port.x) <= port.halfWidth + 0.2
+      && z >= port.landZ - 2 && z <= port.seaZ + 1) {
+      for (const plank of bridgePlanks) {
+        if (Math.abs(x - port.x) <= port.halfWidth
+          && Math.abs(z - plank.z) <= 0.71) {
+          add(plank.top, 'ponte', plank.id);
+        }
+      }
+      for (const center of bridgeCenters) {
+        for (const side of [-1, 1]) {
+          if (Math.abs(x - (port.x + side * (port.halfWidth - 0.18))) <= 0.14
+            && Math.abs(z - center) <= 3.25) {
+            add(deckY - 0.07, 'viga-ponte', bridgeIdAt(center));
+          }
+        }
+      }
+      if (Math.abs(x) <= 1.8 && z >= 64.761 && z <= 72.223) {
+        add(0.7996 + 0.10033 * (z - 68.492), 'rampa', 'vila:ponte:65');
+      }
+      for (const post of pierPosts) {
+        if (Math.hypot(x - post.x, z - post.z) <= 0.17) {
+          add(deckY + 0.4, 'poste-pier');
+        }
+      }
+      for (const cleat of cleats) {
+        if (Math.hypot(x - cleat.x, z - cleat.z) <= 0.16) {
+          add(deckY + 0.595, 'cabeco');
+        }
+      }
+    }
+    // Caixas e barris do porto.
+    for (const crate of crateSpecs) {
+      if (inRect(crate.x, crate.z, crate.x * 0.3, 0.525, 0.525)) {
+        add(crate.top, 'caixa-porto', `vila:caixa:${crate.index}`);
+      }
+    }
+    for (const barrel of barrelSpecs) {
+      if (Math.hypot(x - barrel.x, z - barrel.z) <= 0.46) {
+        add(barrel.top, 'barril', `vila:barril:${barrel.index}`);
+      }
+    }
+    // Placa do porto: topo das tábuas.
+    const signTop = inRect(signX, signZ, -0.35, 1.05, 0.05);
+    if (signTop) add(signY + 2.66, 'placa');
+    const signLow = inRect(signX, signZ, 0.3, 0.85, 0.05);
+    if (signLow) add(signY + 1.905, 'placa');
+    return candidates.map(({ y, kind }) => ({ y, kind }));
   };
+
+  const supportHeightAt = (
+    x: number, z: number, feetY: number,
+  ): VillageSupportHit | null => {
+    let best: VillageSupportHit | null = null;
+    for (const hit of supportCandidatesAt(x, z)) {
+      if (hit.y <= feetY + 0.68 && (!best || hit.y > best.y)) best = hit;
+    }
+    return best;
+  };
+
+  const platformHeightAt = (
+    x: number, z: number, feetY: number,
+  ): number | null => supportHeightAt(x, z, feetY)?.y ?? null;
 
   const insideInterior = (x: number, z: number): boolean =>
     houseFloors.some(({ house }, houseIndex) => {
@@ -760,6 +1008,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     tiltX: number,
     tiltZ: number,
   ): void => {
+    burnPoses.set(id, { pivot, sag, tiltX, tiltZ });
     const entityGroup = entityGroups.get(id);
     if (!entityGroup) return;
     const rotation = new THREE.Euler(tiltX, 0, tiltZ);
@@ -780,6 +1029,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     if (entityGroup) {
       entityGroup.visible = !burned;
       if (!burned) {
+        burnPoses.delete(id);
         entityGroup.position.set(0, 0, 0);
         entityGroup.rotation.set(0, 0, 0);
       }
@@ -804,6 +1054,8 @@ export function* buildVillageSteps(): Generator<void, Village> {
     colliders,
     houseCount: VILLAGE_HOUSES.length,
     platformHeightAt,
+    supportCandidatesAt,
+    supportHeightAt,
     insideInterior,
     signPosition,
     houseDoors,

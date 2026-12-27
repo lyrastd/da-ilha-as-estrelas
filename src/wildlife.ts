@@ -4163,21 +4163,39 @@ export class Wildlife {
 
   /** Estado dos hostis e do tato para bancada/estatística (v11). */
   /** Bichos vivos para a percepção dos moradores (v11). */
+  private perceivedPool: Array<{
+    x: number; z: number; species: string;
+    hostile: boolean; attacking: boolean; fleeing: boolean;
+  }> = [];
+
   perceivedAnimals(): Array<{
     x: number; z: number; species: string;
     hostile: boolean; attacking: boolean; fleeing: boolean;
   }> {
-    return this.animals
-      .filter((a) => a.state !== 'morto' && a.state !== 'sumido'
-        && a.species !== 'peixe')
-      .map((a) => ({
-        x: a.group.position.x,
-        z: a.group.position.z,
-        species: a.species,
-        hostile: hostileProfile(a.species) !== null,
-        attacking: a.state === 'atacar' || a.aggressionT > 0,
-        fleeing: a.state === 'fugir',
-      }));
+    // Pool reaproveitado (v13): percepção dos moradores lê todo
+    // quadro sem alocar filter/map novos; consumo é imediato.
+    let count = 0;
+    for (const a of this.animals) {
+      if (a.state === 'morto' || a.state === 'sumido'
+        || a.species === 'peixe') continue;
+      let entry = this.perceivedPool[count];
+      if (!entry) {
+        entry = {
+          x: 0, z: 0, species: '',
+          hostile: false, attacking: false, fleeing: false,
+        };
+        this.perceivedPool.push(entry);
+      }
+      entry.x = a.group.position.x;
+      entry.z = a.group.position.z;
+      entry.species = a.species;
+      entry.hostile = hostileProfile(a.species) !== null;
+      entry.attacking = a.state === 'atacar' || a.aggressionT > 0;
+      entry.fleeing = a.state === 'fugir';
+      count++;
+    }
+    this.perceivedPool.length = count;
+    return this.perceivedPool;
   }
 
   hostileState(): Array<Record<string, unknown>> {

@@ -77,6 +77,18 @@ export interface GraphicsSettings {
   soundEnabled: boolean;
   /** Volume geral dos sons (0–1). */
   soundVolume: number;
+  /** Moradores ativos na vila (0–8; reduzir alivia CPU/GPU). */
+  npcPopulation: number;
+  /** Morador desenhado até esta distância (m); lógica continua. */
+  npcDrawDistance: number;
+  /** Animação em tempo real até aqui; além, taxa cai por faixas. */
+  npcAnimationDistance: number;
+  /** Sombra do morador até aqui (m); 0 desliga a sombra deles. */
+  npcShadowDistance: number;
+  /** Percepção/rotina em tempo real até aqui; além, tick espaça. */
+  npcLogicDistance: number;
+  /** Rótulo do nome conhecido até aqui (m); 0 esconde. */
+  npcLabelDistance: number;
 }
 
 export const SHADOW_MAP_SIZES = [0, 256, 512, 1024, 2048, 4096] as const;
@@ -112,6 +124,12 @@ export function defaultGraphicsSettings(smallScreen: boolean): GraphicsSettings 
     starBrightness: 1,
     soundEnabled: true,
     soundVolume: 0.8,
+    npcPopulation: 8,
+    npcDrawDistance: 120,
+    npcAnimationDistance: 42,
+    npcShadowDistance: 38,
+    npcLogicDistance: 55,
+    npcLabelDistance: 20,
   };
 }
 
@@ -181,6 +199,24 @@ export function normalizeGraphicsSettings(
       ? data.soundEnabled
       : base.soundEnabled,
     soundVolume: clamp(numberOr(data.soundVolume, base.soundVolume), 0, 1),
+    npcPopulation: Math.round(clamp(
+      numberOr(data.npcPopulation, base.npcPopulation), 0, 8,
+    )),
+    npcDrawDistance: clamp(
+      numberOr(data.npcDrawDistance, base.npcDrawDistance), 25, 200,
+    ),
+    npcAnimationDistance: clamp(
+      numberOr(data.npcAnimationDistance, base.npcAnimationDistance), 8, 90,
+    ),
+    npcShadowDistance: clamp(
+      numberOr(data.npcShadowDistance, base.npcShadowDistance), 0, 90,
+    ),
+    npcLogicDistance: clamp(
+      numberOr(data.npcLogicDistance, base.npcLogicDistance), 12, 120,
+    ),
+    npcLabelDistance: clamp(
+      numberOr(data.npcLabelDistance, base.npcLabelDistance), 0, 45,
+    ),
   };
 }
 
@@ -225,6 +261,12 @@ export function graphicsPreset(
         billboardQuality: 0.7,
         fogNear: 110,
         fogFar: 360,
+        npcPopulation: 4,
+        npcDrawDistance: 70,
+        npcAnimationDistance: 22,
+        npcShadowDistance: 16,
+        npcLogicDistance: 30,
+        npcLabelDistance: 12,
       };
     case 'qualidade':
       return {
@@ -242,6 +284,12 @@ export function graphicsPreset(
         billboardQuality: 1.25,
         fogNear: 180,
         fogFar: 560,
+        npcPopulation: 8,
+        npcDrawDistance: 150,
+        npcAnimationDistance: 55,
+        npcShadowDistance: 50,
+        npcLogicDistance: 75,
+        npcLabelDistance: 24,
       };
     case 'maxima':
       return {
@@ -259,6 +307,12 @@ export function graphicsPreset(
         billboardQuality: 1.5,
         fogNear: 200,
         fogFar: 700,
+        npcPopulation: 8,
+        npcDrawDistance: 190,
+        npcAnimationDistance: 75,
+        npcShadowDistance: 70,
+        npcLogicDistance: 100,
+        npcLabelDistance: 32,
       };
     case 'equilibrado':
     default:
@@ -339,5 +393,14 @@ export function effectiveGraphicsSettings(
     animalDrawDistance: lerp(130, 92),
     billboardDistance: lerp(82, 42),
     billboardQuality: lerp(1.15, 0.65),
+    // Moradores sob pressão: menos corpos, desenho/animação/
+    // sombra/pensamento mais curtos — manual guardado volta ao
+    // desligar o dinâmico.
+    npcPopulation: Math.round(lerp(8, 4)),
+    npcDrawDistance: lerp(120, 70),
+    npcAnimationDistance: lerp(42, 22),
+    npcShadowDistance: lerp(38, 16),
+    npcLogicDistance: lerp(55, 30),
+    npcLabelDistance: lerp(20, 12),
   };
 }

@@ -8,7 +8,9 @@ import { mergeGeometries } from './geometry';
 import { footprintSamples, rotatedPoint } from './support';
 import { BillboardSprite, impostorFade } from './billboard';
 import { ACTIVE_ISLAND, VILLAGE_CENTER, VILLAGE_PORT } from './world';
-import { buildVillageSteps, type Village } from './village';
+import {
+  buildVillageSteps, type Village, type VillageSupportHit,
+} from './village';
 
 /**
  * Camada 3 — pontos de exploração low poly procedural:
@@ -1326,6 +1328,16 @@ export class Exploration {
   /** Plataformas da vila/porto (piso, varanda, telhado, píer). */
   villagePlatformHeightAt(x: number, z: number, feetY: number): number | null {
     return this.village?.platformHeightAt(x, z, feetY) ?? null;
+  }
+
+  villageSupportCandidatesAt(x: number, z: number): VillageSupportHit[] {
+    return this.village?.supportCandidatesAt(x, z) ?? [];
+  }
+
+  villageSupportHeightAt(
+    x: number, z: number, feetY: number,
+  ): VillageSupportHit | null {
+    return this.village?.supportHeightAt(x, z, feetY) ?? null;
   }
 
   private buildCave(spot: { x: number; z: number }): void {

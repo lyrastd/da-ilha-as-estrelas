@@ -1481,7 +1481,14 @@ function animate(): void {
 }).__ilhaCamada7 = () => resources.benchLayer7();
 (window as unknown as {
   __ilhaMoradores?: (seconds: number) => unknown;
+  __ilhaMoradoresSuperficies?: () => unknown;
 }).__ilhaMoradores = (seconds) => resources.benchNpcs(seconds);
+(window as unknown as {
+  __ilhaMoradoresSuperficies?: () => unknown;
+}).__ilhaMoradoresSuperficies = () => resources.benchNpcSurfaces();
+(window as unknown as {
+  __ilhaMoradoresSuperficies?: () => unknown;
+}).__ilhaMoradoresSuperficies = () => resources.benchNpcSurfaces();
 (window as unknown as {
   __ilhaNavio?: (mode: 'porto' | 'leme' | 'conves' | 'vela') => unknown;
 }).__ilhaNavio = (mode) => resources.benchShip(mode);

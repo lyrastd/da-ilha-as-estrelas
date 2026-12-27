@@ -116,8 +116,8 @@ import {
   type Campfire, type CampfireKind,
 } from './campfire';
 import { creativeStockValue } from './creative';
-import { VILLAGE_SHIPS, villageSurfaceHeightAt } from './village';
-import { VillageNpcs } from './npcs';
+import { VILLAGE_SHIPS, type VillageSupportHit } from './village';
+import { VillageNpcs, type NpcPerformanceSettings } from './npcs';
 import {
   NPC_DEFINITIONS, askNpcName, normalizeKnownNpcIds,
   type SavedNpc,
@@ -1721,18 +1721,10 @@ export class ResourceSystem {
     // caminho e convés do píer pela plataforma da vila).
     if (this.islandId === 'vila') {
       this.constructLabel = 'moradores';
-      this.npcs = new VillageNpcs((x, z) => {
-        const ground = this.groundHeightAt(x, z);
-        const platform = this.exploration.villagePlatformHeightAt(
-          x, z, z > 60 ? 999 : ground + 0.2,
-        );
-        // v11: praça/caminho têm topo acima do terreno cru — sem
-        // ler essa superfície o pé afundava até meia canela.
-        const surface = villageSurfaceHeightAt(x, z);
-        return Math.max(
-          ground, platform ?? -Infinity, surface ?? -Infinity,
-        );
-      });
+      this.npcs = new VillageNpcs(
+        (x, z, feetY) => this.npcSupportAt(x, z, feetY),
+        this.npcSettingsFrom(this.graphicsSettings),
+      );
       this.group.add(this.npcs.group);
     }
     yield;
@@ -2682,6 +2674,19 @@ export class ResourceSystem {
     return this.benchWaveProvider ?? this.waveHeightProvider ?? undefined;
   }
 
+  private npcSettingsFrom(
+    settings: GraphicsSettings,
+  ): NpcPerformanceSettings {
+    return {
+      population: settings.npcPopulation,
+      drawDistance: settings.npcDrawDistance,
+      animationDistance: settings.npcAnimationDistance,
+      shadowDistance: settings.npcShadowDistance,
+      logicDistance: settings.npcLogicDistance,
+      labelDistance: settings.npcLabelDistance,
+    };
+  }
+
   /**
    * Manual guardado × efetivo aplicado (v7): com o dinâmico
    * ligado quem manda é a adaptação, mas o save guarda os
@@ -2721,6 +2726,7 @@ export class ResourceSystem {
       sprite.setQuality(applied.billboardQuality);
     }
     this.yardBillboard?.setQuality(applied.billboardQuality);
+    this.npcs?.setSettings(this.npcSettingsFrom(applied));
     if (persist) this.save();
   }
 
@@ -2734,15 +2740,30 @@ export class ResourceSystem {
     return this.wildlife.groundHeightAt(x, z);
   }
 
-  /** Plataformas: naufrágio, cabana (piso/degraus/mesa/telhado), mesas e pedras. */
   platformHeightAt(x: number, z: number, feetY: number): number | null {
-    const candidates: number[] = [];
-    const wreck = this.exploration.wreckPlatformHeightAt(x, z, feetY);
-    if (wreck !== null) candidates.push(wreck);
-    const cabin = this.exploration.cabinPlatformHeightAt(x, z, feetY);
-    if (cabin !== null) candidates.push(cabin);
-    const village = this.exploration.villagePlatformHeightAt(x, z, feetY);
-    if (village !== null) candidates.push(village);
+    return this.platformHitAt(x, z, feetY, 'player', true)?.y ?? null;
+  }
+
+  /**
+   * Plataformas com a superfície nomeada (v13): naufrágio, cabana,
+   * vila, pedras, construções do jogador, troncos e — só para o
+   * jogador — convés móvel e dorso de bicho. Morador não ancora
+   * em plataforma móvel: a rotina 2D dele não acompanha o casco.
+   */
+  private platformHitAt(
+    x: number, z: number, feetY: number,
+    audience: 'player' | 'npc', includeVillage: boolean,
+  ): VillageSupportHit | null {
+    const candidates: VillageSupportHit[] = [];
+    const add = (y: number | null, kind: string): void => {
+      if (y !== null) candidates.push({ y, kind });
+    };
+    add(this.exploration.wreckPlatformHeightAt(x, z, feetY), 'naufragio');
+    add(this.exploration.cabinPlatformHeightAt(x, z, feetY), 'cabana');
+    if (includeVillage) {
+      const village = this.exploration.villageSupportHeightAt(x, z, feetY);
+      if (village) candidates.push(village);
+    }
     // Pular sobre pedras: média/grande é plataforma conforme a
     // altura atual (encolhe com a coleta). Só apoia quem já está
     // perto do topo (pousando ou subindo degrau baixo) — andar
@@ -2755,7 +2776,7 @@ export class ResourceSystem {
       const top = rockTopHeight(rock, fraction);
       if (top === null || top > feetY + 0.68) return;
       const radius = 0.68 * rockVisualScale(rock.scale, fraction) + 0.22;
-      if (Math.hypot(x - rock.x, z - rock.z) <= radius) candidates.push(top);
+      if (Math.hypot(x - rock.x, z - rock.z) <= radius) add(top, 'pedra');
     });
     for (const pl of this.placed) {
       if (pl.kind !== 'mesa' && pl.kind !== 'prensa_papel'
@@ -2775,7 +2796,7 @@ export class ResourceSystem {
         const top = baseY + WATCHTOWER.platformY;
         if (Math.abs(lx) <= WATCHTOWER.platformHalf
           && Math.abs(lz) <= WATCHTOWER.platformHalf
-          && top <= feetY + 0.68) candidates.push(top);
+          && top <= feetY + 0.68) add(top, 'torre');
         // Escada da frente (v5 degraus, v6 rampa guiada): o
         // apoio é a rampa contínua pé→plataforma, então subir
         // correndo não pula o degrau alcançável nem atravessa
@@ -2784,13 +2805,13 @@ export class ResourceSystem {
           const ramp = watchtowerLadderSupportY(lz);
           if (ramp !== null) {
             const rampTop = baseY + ramp;
-            if (rampTop <= feetY + 0.68) candidates.push(rampTop);
+            if (rampTop <= feetY + 0.68) add(rampTop, 'escada-torre');
           }
           for (const step of watchtowerLadderSteps()) {
             const stepTop = baseY + step.topY;
             if (Math.abs(lz - step.z) <= 0.24
               && stepTop <= feetY + 0.68) {
-              candidates.push(stepTop);
+              add(stepTop, 'degrau-torre');
             }
           }
         }
@@ -2803,16 +2824,17 @@ export class ResourceSystem {
       const halfZ = pl.kind === 'mesa' || pl.kind === 'prensa_papel'
         || pl.kind === 'destilador' ? 0.55 : 1.3;
       if (Math.abs(lx) <= halfX && Math.abs(lz) <= halfZ && top <= feetY + 0.68) {
-        candidates.push(top);
+        add(top, pl.collapsed ? 'escombro' : pl.kind);
       }
     }
     // Convés de embarcação é plataforma móvel (v4): desembarcar
     // mantém o jogador sobre o barco, andando pelo convés; pular
     // de uma pedra/margem e pousar nele também apoia.
-    for (const pl of this.placed) {
-      if (!isBoatKind(pl.kind) || !pl.boat) continue;
-      const deck = boatDeckHeightAt(pl.kind, pl, x, z, feetY);
-      if (deck !== null) candidates.push(deck);
+    if (audience === 'player') {
+      for (const pl of this.placed) {
+        if (!isBoatKind(pl.kind) || !pl.boat) continue;
+        add(boatDeckHeightAt(pl.kind, pl, x, z, feetY), 'conves');
+      }
     }
     // Tronco deitado é degrau/plataforma: sobe quem pousa em cima,
     // sem teleportar quem anda contra a lateral.
@@ -2822,12 +2844,60 @@ export class ResourceSystem {
       if (Math.hypot(x - log.x, z - log.z) > spec.length / 2 + 0.6) continue;
       if (distanceToLogAxis(log, x, z) > spec.radius + 0.22) continue;
       const top = log.y + spec.radius;
-      if (top <= feetY + 0.68) candidates.push(top);
+      if (top <= feetY + 0.68) add(top, 'tronco');
     }
     // Dorso de bicho maior (v11): plataforma móvel elíptica.
-    const back = this.wildlife.animalPlatformHeightAt(x, z, feetY);
-    if (back !== null) candidates.push(back);
-    return candidates.length > 0 ? Math.max(...candidates) : null;
+    if (audience === 'player') {
+      add(this.wildlife.animalPlatformHeightAt(x, z, feetY), 'dorso-bicho');
+    }
+    let best: VillageSupportHit | null = null;
+    for (const hit of candidates) {
+      if (!best || hit.y > best.y) best = hit;
+    }
+    return best;
+  }
+
+  /**
+   * Apoio do pé do morador (Camada 7 · v13): solo escavado/monte,
+   * toda superfície pisável da vila pelo topo desenhado, pátio do
+   * aparato e plataformas dinâmicas alcançáveis — sempre por
+   * continuidade da altura anterior do pé (degrau até 0,68 m),
+   * nunca teleportando do chão para telhado/balcão/caixa alta.
+   * `feetY` null é nascimento/save: só superfície de nível do
+   * chão conta, para quem nasce no píer/piso não cair no leito
+   * nem acordar no telhado.
+   */
+  private npcSupportAt(
+    x: number, z: number, feetY: number | null,
+  ): VillageSupportHit {
+    const ground = this.groundHeightAt(x, z);
+    const candidates: VillageSupportHit[] = [{ y: ground, kind: 'solo' }];
+    candidates.push(...this.exploration.villageSupportCandidatesAt(x, z));
+    if (this.yard
+      && Math.hypot(x - this.yard.x, z - this.yard.z) <= YARD_RADIUS) {
+      candidates.push({ y: ground + 0.045, kind: 'patio' });
+    }
+    const dynamic = this.platformHitAt(
+      x, z, feetY ?? ground, 'npc', false,
+    );
+    if (dynamic) candidates.push(dynamic);
+    if (feetY === null) {
+      const groundLevel = new Set([
+        'solo', 'praca', 'calcada', 'ponte', 'rampa', 'viga-ponte',
+        'fundacao', 'piso', 'varanda', 'degrau', 'horta', 'patio',
+        'pedra', 'tronco', 'escombro', 'naufragio', 'cabana',
+      ]);
+      let best = candidates[0];
+      for (const hit of candidates) {
+        if (groundLevel.has(hit.kind) && hit.y > best.y) best = hit;
+      }
+      return best;
+    }
+    let best: VillageSupportHit | null = null;
+    for (const hit of candidates) {
+      if (hit.y <= feetY + 0.68 && (!best || hit.y > best.y)) best = hit;
+    }
+    return best ?? { y: ground, kind: 'solo' };
   }
 
   /**
@@ -11887,6 +11957,41 @@ export class ResourceSystem {
     return this.npcs.stats();
   }
 
+  /**
+   * Bancada v13: moradores postos em ponte/rampa, piso/varanda/
+   * degrau e calçada/praça/horta para close do pé nivelado.
+   */
+  benchNpcSurfaces(): Record<string, unknown> | null {
+    if (!this.npcs) return null;
+    const house = VILLAGE_HOUSES[0];
+    const local = (lx: number, lz: number) => {
+      const cos = Math.cos(house.rot);
+      const sin = Math.sin(house.rot);
+      return {
+        x: house.x + (lx * cos + lz * sin) * house.scale,
+        z: house.z + (-lx * sin + lz * cos) * house.scale,
+      };
+    };
+    const floor = local(0, 0);
+    const veranda = local(0, 2.85);
+    const step = local(0, 3.75);
+    const garden = local(-4.3, 0.6);
+    const spots: Array<[number, number, number]> = [
+      [0, 84, Math.PI],        // tábua da ponte/píer
+      [0, 68.5, Math.PI],      // rampa do porto
+      [floor.x, floor.z, house.rot],     // piso da casa
+      [veranda.x, veranda.z, house.rot], // varanda
+      [step.x, step.z, house.rot],       // degrau
+      [0, 52, Math.PI],        // calçada porto→praça
+      [-3, 34, Math.PI / 2],   // praça
+      [garden.x, garden.z, house.rot],   // horta
+    ];
+    spots.forEach(([x, z, yaw], i) => {
+      this.npcs?.placeForBench(i, x, z, yaw);
+    });
+    return this.npcs.stats();
+  }
+
   /** Estado dos hostis/tato para bancada. */
   hostileState(): Array<Record<string, unknown>> {
     return this.wildlife.hostileState();
@@ -18077,6 +18182,13 @@ export class ResourceSystem {
         playerPos, tmpDir, touch ? 0.45 : 0.82,
       )
       : null;
+    // Nome conhecido só mirando e no alcance (v13); no leme/
+    // convés a mira é do barco e o rótulo some junto.
+    this.npcs?.updateLabelAim(
+      playerPos,
+      this.boatAboard || this.deckBoat ? { x: 0, z: 0 } : tmpDir,
+      touch ? 0.45 : 0.82,
+    );
     this.refreshPrompt();
 
     if (this.aimed) {

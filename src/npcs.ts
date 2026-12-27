@@ -11,16 +11,45 @@ import {
   type NpcObstacle, type NpcState, type NpcWorld, type SavedNpc,
 } from './npc-logic';
 import type { CircleCollider } from './island';
+import type { VillageSupportHit } from './village';
 
 /**
- * Moradores da vila (Camada 7 · v10): modelo humano importado
+ * Moradores da vila (Camada 7 · v10–v13): modelo humano importado
  * livre — Quaternius, "Ultimate Animated Character Pack", CC0
  * (licença conferida na página do autor), enxugado por
  * scripts/enxugar-npcs.py como o braço PSX do jogador. Dois corpos
  * (homem/mulher) clonados com paleta, altura e temperamento por
- * morador; rotina e percepção puras em npc-logic.ts. Longe do
- * jogador a lógica espaça e o mixer dorme (tick por distância).
+ * morador; rotina e percepção puras em npc-logic.ts.
+ *
+ * v13 (travamento): as 6 primitivas/materiais de cada corpo viram
+ * 1 malha skinada com cor por vértice (48 → 8 chamadas de desenho
+ * com todos visíveis), frustum culling com esfera generosa volta,
+ * e população/desenho/animação/sombra/pensamento/rótulo têm LOD
+ * por distância ajustável no menu. O pé lê o apoio exato da
+ * superfície pisável (calçada, ponte, piso…) por continuidade.
  */
+
+export interface NpcPerformanceSettings {
+  population: number;
+  drawDistance: number;
+  animationDistance: number;
+  shadowDistance: number;
+  logicDistance: number;
+  labelDistance: number;
+}
+
+export const DEFAULT_NPC_SETTINGS: NpcPerformanceSettings = {
+  population: 8,
+  drawDistance: 120,
+  animationDistance: 42,
+  shadowDistance: 38,
+  logicDistance: 55,
+  labelDistance: NPC_LABEL_RANGE,
+};
+
+export type NpcSupportProvider = (
+  x: number, z: number, feetY: number | null,
+) => VillageSupportHit;
 
 interface NpcTemplate {
   scene: THREE.Group;
@@ -56,12 +85,23 @@ interface NpcVisual {
   mixer: THREE.AnimationMixer;
   actions: Map<string, THREE.AnimationAction>;
   current: string;
-  meshes: THREE.Mesh[];
-  /** Y exibido suavizado (v11): sem degrau ao trocar de superfície. */
+  /** Corpo mesclado: 1 malha, 1 material, cor por vértice. */
+  mesh: THREE.SkinnedMesh;
+  triangles: number;
+  displayX: number;
+  displayZ: number;
+  displayYaw: number;
   displayY: number | null;
-  /** timeScale do andar suavizado, sincronia preservada na média. */
-  walkScale: number;
-  /** Rótulo do nome (v12): só visível depois de conhecer. */
+  fallVy: number;
+  supportY: number;
+  supportKind: string;
+  supportX: number;
+  supportZ: number;
+  supportT: number;
+  logicAccum: number;
+  animAccum: number;
+  visibleNow: boolean;
+  /** Rótulo do nome (v12): conhecido + mirado + no alcance. */
   label: THREE.Sprite;
   labelMaterial: THREE.SpriteMaterial;
 }
@@ -102,24 +142,105 @@ const CLIP_BY_MODE: Record<NpcState['mode'], string> = {
   acenando: 'Victory',
 };
 
+
+function angleDelta(a: number, b: number): number {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/**
+ * Mescla as primitivas skinadas do corpo numa malha só, com a
+ * paleta do morador em cor por vértice. Preserva posição, normal,
+ * skinIndex/skinWeight e índices (remapeados por grupo); o
+ * esqueleto clonado continua mandando na pose.
+ */
+function mergeSkinnedBody(
+  source: THREE.SkinnedMesh,
+  palette: Record<string, number>,
+): { geometry: THREE.BufferGeometry; triangles: number } {
+  const geometry = source.geometry;
+  const position = geometry.getAttribute('position');
+  const normal = geometry.getAttribute('normal');
+  const skinIndex = geometry.getAttribute('skinIndex');
+  const skinWeight = geometry.getAttribute('skinWeight');
+  const index = geometry.getIndex();
+  const materials = Array.isArray(source.material)
+    ? source.material : [source.material];
+  const groups = geometry.groups.length > 0
+    ? geometry.groups
+    : [{ start: 0, count: index ? index.count : position.count, materialIndex: 0 }];
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const skinIndices: number[] = [];
+  const skinWeights: number[] = [];
+  const indices: number[] = [];
+  const color = new THREE.Color();
+  for (const group of groups) {
+    const material = materials[group.materialIndex ?? 0] as
+      THREE.MeshStandardMaterial | undefined;
+    const hex = material ? palette[material.name] : undefined;
+    if (hex !== undefined) color.setHex(hex);
+    else if (material?.color) color.copy(material.color);
+    else color.setHex(0xffffff);
+    const remap = new Map<number, number>();
+    const vertex = (oldIndex: number): number => {
+      const existing = remap.get(oldIndex);
+      if (existing !== undefined) return existing;
+      const next = positions.length / 3;
+      remap.set(oldIndex, next);
+      positions.push(position.getX(oldIndex), position.getY(oldIndex), position.getZ(oldIndex));
+      normals.push(normal.getX(oldIndex), normal.getY(oldIndex), normal.getZ(oldIndex));
+      colors.push(color.r, color.g, color.b);
+      skinIndices.push(
+        skinIndex.getX(oldIndex), skinIndex.getY(oldIndex),
+        skinIndex.getZ(oldIndex), skinIndex.getW(oldIndex),
+      );
+      skinWeights.push(
+        skinWeight.getX(oldIndex), skinWeight.getY(oldIndex),
+        skinWeight.getZ(oldIndex), skinWeight.getW(oldIndex),
+      );
+      return next;
+    };
+    for (let i = group.start; i < group.start + group.count; i++) {
+      indices.push(vertex(index ? index.getX(i) : i));
+    }
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  merged.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  merged.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  merged.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+  merged.setIndex(indices);
+  return { geometry: merged, triangles: indices.length / 3 };
+}
+
 export class VillageNpcs {
   readonly group = new THREE.Group();
   private states: NpcState[] = NPC_DEFINITIONS.map((_, i) => createNpcState(i));
   private visuals: Array<NpcVisual | null> = NPC_DEFINITIONS.map(() => null);
   private loaded = false;
   private loadError = '';
-  private tickAccum = 0;
-  /** dt do mixer suavizado (v11): quadro irregular não trava o gesto. */
-  private mixerDt = 1 / 60;
   private disposed = false;
+  private settings: NpcPerformanceSettings;
   /** Quem o jogador já conhece pelo nome (v12): rótulo só deles. */
   private knownIds = new Set<string>();
+  /** Morador sob a mira para o rótulo (v13): sem mira, sem nome. */
+  private aimedLabelIndex: number | null = null;
+  private otherPositions = this.states.map((state) => ({
+    x: state.x, z: state.z, planKind: state.plan.kind,
+  }));
   /** Custo medido do update (ms, média móvel) para a bancada. */
   updateMs = 0;
 
   constructor(
-    private groundHeightAt: (x: number, z: number) => number,
+    private supportAt: NpcSupportProvider,
+    settings: NpcPerformanceSettings = DEFAULT_NPC_SETTINGS,
   ) {
+    this.settings = { ...settings };
     this.group.name = 'moradores-da-vila';
     void loadTemplates().then((templates) => {
       if (this.disposed) return;
@@ -135,6 +256,34 @@ export class VillageNpcs {
     });
   }
 
+  /** Ajustes efetivos do menu/dinâmico (v13). */
+  setSettings(settings: NpcPerformanceSettings): void {
+    this.settings = {
+      population: Math.max(0, Math.min(
+        NPC_DEFINITIONS.length, Math.round(settings.population),
+      )),
+      drawDistance: Math.max(5, settings.drawDistance),
+      animationDistance: Math.max(2, settings.animationDistance),
+      shadowDistance: Math.max(0, settings.shadowDistance),
+      logicDistance: Math.max(4, settings.logicDistance),
+      labelDistance: Math.max(0, settings.labelDistance),
+    };
+    this.visuals.forEach((visual, i) => {
+      if (!visual) return;
+      if (i >= this.settings.population) {
+        visual.root.visible = false;
+        visual.visibleNow = false;
+        visual.label.visible = false;
+      } else {
+        visual.supportT = 0;
+      }
+    });
+    if (this.aimedLabelIndex !== null
+      && this.aimedLabelIndex >= this.settings.population) {
+      this.aimedLabelIndex = null;
+    }
+  }
+
   private buildVisual(template: NpcTemplate, index: number): NpcVisual {
     const def = NPC_DEFINITIONS[index];
     const model = cloneSkeleton(template.scene) as THREE.Group;
@@ -146,38 +295,41 @@ export class VillageNpcs {
       Pants: def.palette[1], Hair: def.palette[2],
       Skin: def.palette[3], Face: def.palette[3],
     };
+    // Corpo mesclado (v13): 1 chamada de desenho por morador.
+    let source: THREE.SkinnedMesh | null = null;
     model.traverse((object) => {
-      const mesh = object as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      // Esqueleto animado: a esfera da malha crua não cobre a pose.
-      mesh.frustumCulled = false;
-      const materials = Array.isArray(mesh.material)
-        ? mesh.material : [mesh.material];
-      const cloned = materials.map((material) => {
-        const copy = (material as THREE.MeshStandardMaterial).clone();
-        const color = palette[copy.name];
-        if (color !== undefined) copy.color.setHex(color);
-        copy.roughness = 0.92;
-        copy.metalness = 0;
-        return copy;
-      });
-      mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+      const mesh = object as THREE.SkinnedMesh;
+      if (mesh.isSkinnedMesh && !source) source = mesh;
     });
-    const meshes: THREE.Mesh[] = [];
-    model.traverse((object) => {
-      const mesh = object as THREE.Mesh;
-      if (mesh.isMesh) meshes.push(mesh);
-    });
+    if (!source) throw new Error('modelo de morador sem malha skinada');
+    const body = source as THREE.SkinnedMesh;
+    const { geometry, triangles } = mergeSkinnedBody(body, palette);
+    geometry.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(0, template.minY + template.height / 2, 0),
+      template.height * 0.72,
+    );
+    const mesh = new THREE.SkinnedMesh(
+      geometry,
+      new THREE.MeshStandardMaterial({
+        vertexColors: true, roughness: 0.92, metalness: 0,
+      }),
+    );
+    mesh.name = `corpo-${def.id}`;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = true;
+    const parent = body.parent ?? model;
+    parent.add(mesh);
+    mesh.bind(body.skeleton, body.bindMatrix);
+    parent.remove(body);
     const root = new THREE.Group();
     root.name = `morador-${def.id}`;
     root.add(model);
-    // Rótulo do nome (v12): nasce invisível; só aparece depois
-    // que o jogador pergunta e passa a conhecer o morador.
+    // Rótulo do nome (v12/v13): nasce invisível; só aparece para
+    // conhecido, mirado e dentro do alcance ajustado.
     const { sprite: label, material: labelMaterial } = nameLabelSprite(def.name);
     label.position.y = def.height + 0.34;
-    label.visible = this.knownIds.has(def.id);
+    label.visible = false;
     root.add(label);
     const mixer = new THREE.AnimationMixer(model);
     const actions = new Map<string, THREE.AnimationAction>();
@@ -190,9 +342,16 @@ export class VillageNpcs {
       actions.set(clip.name, action);
     }
     actions.get('Idle')?.play();
+    const state = this.states[index];
+    const support = this.supportAt(state.x, state.z, null);
     return {
-      root, mixer, actions, current: 'Idle', meshes,
-      displayY: null, walkScale: 1, label, labelMaterial,
+      root, mixer, actions, current: 'Idle', mesh, triangles,
+      displayX: state.x, displayZ: state.z, displayYaw: state.yaw,
+      displayY: null, fallVy: 0,
+      supportY: support.y, supportKind: support.kind,
+      supportX: state.x, supportZ: state.z, supportT: index * 0.07,
+      logicAccum: index * 0.011, animAccum: index * 0.007,
+      visibleNow: true, label, labelMaterial,
     };
   }
 
@@ -207,69 +366,167 @@ export class VillageNpcs {
     visual.current = name;
   }
 
-  private groundY(index: number): number {
+  /**
+   * Apoio sob o pé exibido, com pegada: centro manda; se o centro
+   * cai numa fresta (entre tábuas da ponte) ou na beira, a amostra
+   * da pegada que alcança a superfície segura o pé nela — sem
+   * flutuar fora da calçada quando o centro já saiu dela.
+   */
+  private refreshSupport(visual: NpcVisual, index: number): void {
+    const feetY = visual.displayY ?? visual.supportY;
+    const center = this.supportAt(visual.displayX, visual.displayZ, feetY);
+    let best = center;
+    if (center.kind === 'solo') {
+      const fx = Math.sin(visual.displayYaw);
+      const fz = Math.cos(visual.displayYaw);
+      for (const [ox, oz] of [
+        [fx * 0.2, fz * 0.2], [-fx * 0.2, -fz * 0.2],
+        [fz * 0.2, -fx * 0.2], [-fz * 0.2, fx * 0.2],
+      ] as const) {
+        const hit = this.supportAt(
+          visual.displayX + ox, visual.displayZ + oz, feetY,
+        );
+        if (hit.kind !== 'solo' && hit.y > best.y + 0.03
+          && hit.y <= feetY + 0.68) best = hit;
+      }
+    }
+    visual.supportY = best.y;
+    visual.supportKind = best.kind;
+    visual.supportX = visual.displayX;
+    visual.supportZ = visual.displayZ;
+    visual.supportT = 0.35 + (index % 4) * 0.06;
+  }
+
+  private syncVisual(
+    index: number,
+    dt: number,
+    player?: { x: number; z: number },
+    mixerDt = 0,
+    logicInterval = 0,
+  ): void {
     const state = this.states[index];
-    return this.groundHeightAt(state.x, state.z);
+    const visual = this.visuals[index];
+    if (!visual) return;
+    if (index >= this.settings.population) {
+      visual.root.visible = false;
+      visual.visibleNow = false;
+      visual.label.visible = false;
+      return;
+    }
+    const dist = player
+      ? Math.hypot(state.x - player.x, state.z - player.z) : 0;
+    const drawn = !player || dist <= this.settings.drawDistance;
+    visual.root.visible = drawn;
+    visual.visibleNow = drawn;
+    if (dt <= 0 || logicInterval <= 0) {
+      visual.displayX = state.x;
+      visual.displayZ = state.z;
+      visual.displayYaw = state.yaw;
+    } else {
+      const k = 1 - Math.exp(-dt * Math.max(7, 0.95 / logicInterval));
+      visual.displayX += (state.x - visual.displayX) * k;
+      visual.displayZ += (state.z - visual.displayZ) * k;
+      visual.displayYaw += angleDelta(state.yaw, visual.displayYaw) * k;
+    }
+    visual.supportT -= dt;
+    if (dt <= 0 || visual.supportT <= 0
+      || Math.hypot(
+        visual.displayX - visual.supportX,
+        visual.displayZ - visual.supportZ,
+      ) > 0.03) {
+      this.refreshSupport(visual, index);
+    }
+    if (visual.displayY === null || dt <= 0) {
+      visual.displayY = visual.supportY;
+      visual.fallVy = 0;
+    } else {
+      const diff = visual.supportY - visual.displayY;
+      if (diff < -0.75) {
+        visual.fallVy = Math.min(7, visual.fallVy + dt * 18);
+        visual.displayY = Math.max(
+          visual.supportY, visual.displayY - visual.fallVy * dt,
+        );
+        if (visual.displayY <= visual.supportY + 0.001) {
+          visual.displayY = visual.supportY;
+          visual.fallVy = 0;
+        }
+      } else {
+        visual.fallVy = 0;
+        const rate = diff > 0 ? 22 : 16;
+        visual.displayY += diff * (1 - Math.exp(-dt * rate));
+        if (Math.abs(visual.supportY - visual.displayY) < 0.002) {
+          visual.displayY = visual.supportY;
+        }
+      }
+    }
+    visual.root.position.set(
+      visual.displayX, visual.displayY, visual.displayZ,
+    );
+    visual.root.rotation.y = visual.displayYaw;
+    const clip = state.mode === 'andando' && state.carrying
+      ? 'Walk_Carry' : CLIP_BY_MODE[state.mode];
+    this.playClip(visual, clip);
+    const walk = visual.actions.get(clip);
+    if (walk && state.mode === 'andando') {
+      // Sincronia pé/raiz: gesto na velocidade do corpo agora, sem
+      // média que dessincronize em quadro irregular.
+      walk.timeScale = Math.max(0.55, state.speedNow / 1.05);
+    }
+    if (player) {
+      const shadow = drawn && dist <= this.settings.shadowDistance;
+      if (visual.mesh.castShadow !== shadow) {
+        visual.mesh.castShadow = shadow;
+      }
+      this.syncLabel(index, dist);
+    }
+    if (drawn && mixerDt > 0) visual.mixer.update(mixerDt);
+  }
+
+  private syncLabel(index: number, dist: number): void {
+    const visual = this.visuals[index];
+    if (!visual) return;
+    const range = this.settings.labelDistance;
+    const visible = index < this.settings.population
+      && visual.visibleNow
+      && this.knownIds.has(NPC_DEFINITIONS[index].id)
+      && this.aimedLabelIndex === index
+      && range > 0 && dist <= range;
+    visual.label.visible = visible;
+    if (visible) {
+      visual.labelMaterial.opacity = Math.max(
+        0, Math.min(1, (range - dist) / Math.min(4, range)),
+      );
+    }
   }
 
   private syncVisuals(dt: number, player?: { x: number; z: number }): void {
-    // dt do mixer suavizado: média móvel curta absorve o quadro
-    // irregular do aparelho sem dessincronizar o andar (a média
-    // continua o dt real).
-    if (dt > 0) {
-      const capped = Math.min(dt, 0.05);
-      this.mixerDt += (capped - this.mixerDt) * 0.35;
+    this.states.forEach((_, i) => this.syncVisual(i, dt, player));
+  }
+
+  private logicInterval(dist: number): number {
+    const full = this.settings.logicDistance;
+    if (dist <= full) return 0;
+    if (dist <= full * 1.8) return 1 / 20;
+    if (dist <= Math.max(this.settings.drawDistance, full * 1.8)) {
+      return 1 / 8;
     }
-    this.states.forEach((state, i) => {
-      const visual = this.visuals[i];
-      if (!visual) return;
-      const ground = this.groundY(i);
-      if (visual.displayY === null || dt <= 0
-        || Math.abs(ground - visual.displayY) > 0.6) {
-        visual.displayY = ground;
-      } else {
-        // Sobe/desce o degrau praça→caminho→grama em ~0,15 s,
-        // sem o tranco de trocar de superfície num quadro só.
-        const k = 1 - Math.exp(-dt * 14);
-        visual.displayY += (ground - visual.displayY) * k;
-      }
-      visual.root.position.set(state.x, visual.displayY, state.z);
-      visual.root.rotation.y = state.yaw;
-      const clip = state.mode === 'andando' && state.carrying
-        ? 'Walk_Carry' : CLIP_BY_MODE[state.mode];
-      this.playClip(visual, clip);
-      const walk = visual.actions.get(clip);
-      if (walk && state.mode === 'andando') {
-        const target = Math.max(0.55, state.speedNow / 1.05);
-        visual.walkScale += (target - visual.walkScale)
-          * (dt > 0 ? 1 - Math.exp(-dt * 8) : 1);
-        walk.timeScale = visual.walkScale;
-      }
-      // Sombra só de perto (v11): esqueleto longe não redesenha
-      // no mapa de sombra a cada quadro.
-      if (player) {
-        const dist = Math.hypot(state.x - player.x, state.z - player.z);
-        const near = dist < 38;
-        for (const mesh of visual.meshes) {
-          if (mesh.castShadow !== near) mesh.castShadow = near;
-        }
-        // Nome conhecido lê de perto e some longe (v12); quem
-        // o jogador não conhece nunca ganha rótulo.
-        const known = this.knownIds.has(NPC_DEFINITIONS[i].id);
-        visual.label.visible = known && dist < NPC_LABEL_RANGE;
-        if (visual.label.visible) {
-          visual.labelMaterial.opacity = Math.max(
-            0, Math.min(1, (NPC_LABEL_RANGE - dist) / 4),
-          );
-        }
-      }
-      if (dt > 0) visual.mixer.update(this.mixerDt);
-    });
+    return 1 / 3;
+  }
+
+  private animationInterval(dist: number): number | null {
+    if (dist > this.settings.drawDistance) return null;
+    const full = this.settings.animationDistance;
+    if (dist <= full) return 0;
+    if (dist <= full * 1.8) return 1 / 30;
+    return 1 / 15;
   }
 
   /**
    * Avança a vila habitada. `playerSpeed` alimenta a percepção
    * (correndo chama atenção antes); `hour` recolhe à noite.
+   * LOD por morador (v13): pensamento e animação espaçam por
+   * distância em faixas desencontradas, com o dt acumulado
+   * conservado — velocidade e rotina não mudam, só a taxa.
    */
   update(
     dt: number,
@@ -280,72 +537,136 @@ export class VillageNpcs {
   ): void {
     const started = performance.now();
     const night = hour >= 19.2 || hour < 5.6;
-    // Tick por distância: jogador longe (outra ponta da ilha ou
-    // mar aberto) espaça a rotina; o mixer só anima quem está
-    // no raio de leitura.
-    const nearest = Math.min(...this.states.map(
-      (s) => Math.hypot(s.x - player.x, s.z - player.z),
-    ));
-    let step = dt;
-    if (nearest > 70) {
-      this.tickAccum += dt;
-      if (this.tickAccum < 0.3) return;
-      step = this.tickAccum;
-      this.tickAccum = 0;
-    }
-    const positions = this.states.map((s) => ({
-      x: s.x, z: s.z, planKind: s.plan.kind,
-    }));
     this.states.forEach((state, i) => {
-      const others = positions.filter((_, j) => j !== i);
-      const events = advanceNpc(
-        state, step, player, obstacles, others, night,
-        Math.random, world,
-      );
+      const entry = this.otherPositions[i];
+      entry.x = state.x;
+      entry.z = state.z;
+      entry.planKind = state.plan.kind;
+    });
+    this.states.forEach((state, i) => {
+      const visual = this.visuals[i];
+      if (i >= this.settings.population) {
+        if (visual) this.syncVisual(i, dt, player);
+        return;
+      }
       const dist = Math.hypot(state.x - player.x, state.z - player.z);
-      if (events.reaction && dist < 30) {
-        sounds.npcGreet(
-          { x: state.x, z: state.z },
-          NPC_DEFINITIONS[i].model === 'mulher',
-        );
+      const interval = this.logicInterval(dist);
+      let step = 0;
+      if (visual) {
+        visual.logicAccum += dt;
+        if (interval <= 0 || visual.logicAccum >= interval) {
+          step = Math.min(visual.logicAccum, 0.25);
+          visual.logicAccum = Math.max(0, visual.logicAccum - step);
+          if (interval <= 0) visual.logicAccum = 0;
+        }
+      } else {
+        step = dt;
       }
-      if (events.greeted && dist < 30) {
-        sounds.npcGreet(
-          { x: state.x, z: state.z },
-          NPC_DEFINITIONS[i].model === 'mulher',
+      if (step > 0) {
+        const others = this.otherPositions.filter(
+          (_, j) => j !== i && j < this.settings.population,
         );
-      }
-      if (events.steps > 0 && dist < 26) {
-        const surface = state.z > 62 ? 'madeira'
-          : Math.hypot(state.x, state.z - 34) < 7.5 ? 'pedra' : 'terra';
-        for (let s = 0; s < events.steps; s++) {
-          sounds.npcStep({ x: state.x, z: state.z }, surface);
+        const nearObstacles = obstacles.filter((obstacle) =>
+          Math.hypot(obstacle.x - state.x, obstacle.z - state.z)
+            < obstacle.radius + 2.4);
+        const events = advanceNpc(
+          state, step, player, nearObstacles, others, night,
+          Math.random, world,
+        );
+        const distNow = Math.hypot(state.x - player.x, state.z - player.z);
+        if (events.reaction && distNow < 30) {
+          sounds.npcGreet(
+            { x: state.x, z: state.z },
+            NPC_DEFINITIONS[i].model === 'mulher',
+          );
+        }
+        if (events.greeted && distNow < 30) {
+          sounds.npcGreet(
+            { x: state.x, z: state.z },
+            NPC_DEFINITIONS[i].model === 'mulher',
+          );
+        }
+        if (events.steps > 0 && distNow < 26) {
+          const kind = visual?.supportKind ?? 'solo';
+          const surface = [
+            'ponte', 'rampa', 'viga-ponte', 'piso', 'varanda',
+            'degrau', 'tronco', 'mesa', 'mesa-casa', 'balcao-banca',
+            'caixa-porto', 'caixa-casa', 'cabana', 'naufragio',
+          ].includes(kind) ? 'madeira'
+            : ['praca', 'calcada', 'fundacao', 'pedra', 'poco']
+              .includes(kind) ? 'pedra' : 'terra';
+          for (let stepIndex = 0; stepIndex < events.steps; stepIndex++) {
+            sounds.npcStep({ x: state.x, z: state.z }, surface);
+          }
         }
       }
+      if (!visual) return;
+      const animInterval = this.animationInterval(dist);
+      let mixerDt = 0;
+      if (animInterval !== null) {
+        visual.animAccum += dt;
+        if (animInterval <= 0 || visual.animAccum >= animInterval) {
+          mixerDt = Math.min(visual.animAccum, 0.25);
+          visual.animAccum = Math.max(0, visual.animAccum - mixerDt);
+          if (animInterval <= 0) visual.animAccum = 0;
+        }
+      } else {
+        visual.animAccum = 0;
+      }
+      this.syncVisual(i, dt, player, mixerDt, interval);
     });
-    this.syncVisuals(nearest <= 70 ? dt : step, player);
     const elapsed = performance.now() - started;
     this.updateMs = this.updateMs === 0
       ? elapsed : this.updateMs * 0.92 + elapsed * 0.08;
   }
 
+  /**
+   * Mira do rótulo (v13): nome conhecido só aparece com o jogador
+   * mirando no morador e dentro do alcance ajustado. Separada da
+   * mira de conversa (3,4 m): olhar de longe lê o nome, conversar
+   * continua de perto.
+   */
+  updateLabelAim(
+    player: { x: number; z: number },
+    dir: { x: number; z: number },
+    minDot = 0.82,
+  ): number | null {
+    this.aimedLabelIndex = this.settings.labelDistance > 0
+      ? findAimedNpc(
+        this.states, player, dir,
+        this.settings.labelDistance, minDot,
+        this.settings.population,
+      )
+      : null;
+    this.states.forEach((state, i) => {
+      this.syncLabel(i, Math.hypot(state.x - player.x, state.z - player.z));
+    });
+    return this.aimedLabelIndex;
+  }
+
   /** Corpos sólidos para o jogador (não atravessa morador). */
   colliders(): CircleCollider[] {
-    return this.states.map((state, i) => ({
-      x: state.x,
-      z: state.z,
-      radius: NPC_RADIUS,
-      topY: this.groundY(i) + NPC_DEFINITIONS[i].height,
-    }));
+    const out: CircleCollider[] = [];
+    this.states.forEach((state, i) => {
+      if (i >= this.settings.population) return;
+      const visual = this.visuals[i];
+      out.push({
+        x: visual?.displayX ?? state.x,
+        z: visual?.displayZ ?? state.z,
+        radius: NPC_RADIUS,
+        topY: (visual?.supportY
+          ?? this.supportAt(state.x, state.z, null).y)
+          + NPC_DEFINITIONS[i].height,
+      });
+    });
+    return out;
   }
 
   /** Conhecidos vindos do save do jogador (v12). */
   setKnown(ids: readonly string[]): void {
     this.knownIds = new Set(normalizeKnownNpcIds([...ids]));
-    this.visuals.forEach((visual, i) => {
-      if (visual) {
-        visual.label.visible = this.knownIds.has(NPC_DEFINITIONS[i].id);
-      }
+    this.visuals.forEach((visual) => {
+      if (visual) visual.label.visible = false;
     });
   }
 
@@ -359,13 +680,16 @@ export class VillageNpcs {
     dir: { x: number; z: number },
     minDot = 0.82,
   ): number | null {
-    return findAimedNpc(this.states, player, dir, NPC_TALK_RANGE, minDot);
+    return findAimedNpc(
+      this.states, player, dir, NPC_TALK_RANGE, minDot,
+      this.settings.population,
+    );
   }
 
   /**
    * Perguntar o nome (v12): ele para, olha e responde — aí o
-   * rótulo passa a aparecer. Fugindo de emergência não responde
-   * (answered=false) e o jogador não aprende o nome assim.
+   * rótulo passa a aparecer quando mirado. Fugindo de emergência
+   * não responde (answered=false) e o jogador não aprende o nome.
    */
   askName(
     index: number,
@@ -373,17 +697,45 @@ export class VillageNpcs {
   ): { answered: boolean; firstTime: boolean; name: string } {
     const def = NPC_DEFINITIONS[index];
     const firstTime = !this.knownIds.has(def.id);
+    if (index >= this.settings.population) {
+      return { answered: false, firstTime, name: def.name };
+    }
     const answered = talkToNpc(this.states[index], player, firstTime);
     if (!answered) return { answered, firstTime, name: def.name };
     this.knownIds.add(def.id);
-    const visual = this.visuals[index];
-    if (visual) visual.label.visible = true;
+    this.aimedLabelIndex = index;
     sounds.npcName(
       { x: this.states[index].x, z: this.states[index].z },
       def.model === 'mulher', firstTime,
     );
     this.syncVisuals(0, player);
     return { answered, firstTime, name: def.name };
+  }
+
+  /** Bancada v13: põe um morador numa superfície para o close. */
+  placeForBench(index: number, x: number, z: number, yaw: number): void {
+    const state = this.states[index];
+    if (!state) return;
+    state.x = x;
+    state.z = z;
+    state.yaw = yaw;
+    state.mode = 'parado';
+    state.timer = 30;
+    state.speedNow = 0;
+    const visual = this.visuals[index];
+    if (visual) {
+      visual.displayX = x;
+      visual.displayZ = z;
+      visual.displayYaw = yaw;
+      visual.displayY = null;
+      const support = this.supportAt(x, z, null);
+      visual.supportY = support.y;
+      visual.supportKind = support.kind;
+      visual.supportX = x;
+      visual.supportZ = z;
+      visual.supportT = 0;
+      this.syncVisual(index, 0);
+    }
   }
 
   saveData(): SavedNpc[] {
@@ -395,52 +747,82 @@ export class VillageNpcs {
     saved.forEach((entry, i) => {
       if (this.states[i]) loadNpc(this.states[i], entry);
     });
+    this.visuals.forEach((visual, i) => {
+      if (!visual) return;
+      visual.displayX = this.states[i].x;
+      visual.displayZ = this.states[i].z;
+      visual.displayYaw = this.states[i].yaw;
+      visual.displayY = null;
+      const support = this.supportAt(
+        this.states[i].x, this.states[i].z, null,
+      );
+      visual.supportY = support.y;
+      visual.supportKind = support.kind;
+      visual.supportT = 0;
+    });
     this.syncVisuals(0);
   }
 
   /** Estado legível para bancada/teste. */
   stats(): Record<string, unknown> {
+    const drawn = this.visuals.filter(
+      (visual, i) => visual && i < this.settings.population
+        && visual.visibleNow,
+    );
     return {
       loaded: this.loaded,
       loadError: this.loadError,
       count: this.states.length,
+      active: Math.min(this.settings.population, this.states.length),
+      settings: { ...this.settings },
+      aimedLabel: this.aimedLabelIndex,
+      bodyDrawCalls: drawn.length,
+      bodyTriangles: drawn.reduce(
+        (sum, visual) => sum + (visual?.triangles ?? 0), 0,
+      ),
       updateMs: Number(this.updateMs.toFixed(3)),
       known: [...this.knownIds],
-      npcs: this.states.map((state, i) => ({
-        name: NPC_DEFINITIONS[i].name,
-        known: this.knownIds.has(NPC_DEFINITIONS[i].id),
-        labelVisible: this.visuals[i]?.label.visible ?? false,
-        model: NPC_DEFINITIONS[i].model,
-        x: Number(state.x.toFixed(1)),
-        y: Number(this.groundY(i).toFixed(2)),
-        z: Number(state.z.toFixed(1)),
-        yaw: Number(state.yaw.toFixed(2)),
-        mode: state.mode,
-        carrying: state.carrying,
-        suspicion: Number(state.suspicion.toFixed(2)),
-        clip: this.visuals[i]?.current ?? null,
-        plan: state.plan.kind,
-        alert: Number(state.alert.toFixed(2)),
-      })),
+      npcs: this.states.map((state, i) => {
+        const visual = this.visuals[i];
+        return {
+          name: NPC_DEFINITIONS[i].name,
+          active: i < this.settings.population,
+          known: this.knownIds.has(NPC_DEFINITIONS[i].id),
+          labelVisible: visual?.label.visible ?? false,
+          model: NPC_DEFINITIONS[i].model,
+          x: Number(state.x.toFixed(1)),
+          y: Number((visual?.supportY
+            ?? this.supportAt(state.x, state.z, null).y).toFixed(2)),
+          displayY: visual?.displayY === null || !visual
+            ? null : Number(visual.displayY.toFixed(2)),
+          supportKind: visual?.supportKind ?? null,
+          visible: visual?.visibleNow ?? false,
+          meshCount: visual ? 1 : 0,
+          triangles: visual?.triangles ?? 0,
+          z: Number(state.z.toFixed(1)),
+          yaw: Number(state.yaw.toFixed(2)),
+          mode: state.mode,
+          carrying: state.carrying,
+          suspicion: Number(state.suspicion.toFixed(2)),
+          clip: visual?.current ?? null,
+          plan: state.plan.kind,
+          alert: Number(state.alert.toFixed(2)),
+        };
+      }),
     };
   }
 
   dispose(): void {
     this.disposed = true;
-    // Geometria é do template compartilhado (cache entre ilhas):
-    // sai da cena sem liberar; só os materiais clonados morrem.
+    // Geometria mesclada e material são do morador (paleta própria);
+    // o template compartilhado fica no cache entre ilhas.
     for (const visual of this.visuals) {
       if (!visual) continue;
       visual.mixer.stopAllAction();
       visual.labelMaterial.map?.dispose();
       visual.labelMaterial.dispose();
-      visual.root.traverse((object) => {
-        const mesh = object as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        const materials = Array.isArray(mesh.material)
-          ? mesh.material : [mesh.material];
-        for (const material of materials) material.dispose();
-      });
+      visual.mesh.geometry.dispose();
+      (visual.mesh.material as THREE.Material).dispose();
       this.group.remove(visual.root);
     }
     this.visuals = NPC_DEFINITIONS.map(() => null);

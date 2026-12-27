@@ -204,12 +204,14 @@ export function findAimedNpc(
   dir: { x: number; z: number },
   range: number = NPC_TALK_RANGE,
   minDot = 0.82,
+  activeCount: number = states.length,
 ): number | null {
   const dirLen = Math.hypot(dir.x, dir.z);
   if (dirLen < 0.001) return null;
   let best: number | null = null;
   let bestScore = Infinity;
   states.forEach((state, i) => {
+    if (i >= activeCount) return;
     const dx = state.x - player.x;
     const dz = state.z - player.z;
     const dist = Math.hypot(dx, dz);

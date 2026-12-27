@@ -2423,3 +2423,63 @@ Escolhas declaradas, não validadas: distância de conversa
 Selo Camada 7 · v12. 250 verificações, build limpo.
 Inconclusivo até o olho do Thiago: leitura do rótulo sobre a
 cabeça e sensação da apresentação no aparelho dele.
+
+## Camada 7 · v13 — pé em todo relevo, moradores leves, nome mirando
+
+Apontado pelo Thiago: morador não pisa só no solo. O apoio do pé
+agora lê o topo exato da geometria desenhada em toda superfície
+pisável do caminho dele (`supportCandidatesAt` em village.ts,
+especificações nascidas junto da geometria): praça com saia,
+caixa exata de cada trecho de calçada/caminho, poço/balde,
+balcão e toldo de banca, poste, fundação/piso/varanda/degrau/
+horta/mobília/telhado/cumeeira/chaminé das casas, tábua a tábua
+da ponte/píer (fresta entre tábuas segura pela pegada), vigas,
+rampa inclinada do porto, postes e cabeços (cabeço virou
+obstáculo), caixas/barris do porto e placa. `npcSupportAt`
+(resources.ts) combina solo escavado/monte, vila, pátio do
+aparato e plataformas dinâmicas alcançáveis (pedra, tronco,
+mesa/prensa/destilador, torre/escada, escombro, naufrágio,
+cabana) por continuidade da altura anterior do pé — degrau até
+0,68 m, sem teleportar do chão para telhado/balcão/caixa alta;
+convés móvel e dorso de bicho continuam só do jogador, porque a
+rotina 2D do morador não ancora neles. Peça queimada sai do
+apoio e peça queimando cede com a pose. Apoio em cache por
+morador, relido ao andar ou em rodízio; degrau assenta rápido e
+beira alta cai de verdade. Som do passo lê a superfície real.
+
+Travamento investigado e atacado em várias frentes, todas
+ajustáveis no menu (grupo "Moradores da vila" em Opções):
+população 0–8 (padrão 8; inativo não pensa, não anima, não
+desenha, não colide nem é mirado, save/conhecidos preservados),
+moradores desenhados até (120 m), animação cheia até (42 m),
+sombra dos moradores até (38 m, 0 desliga), pensamento em tempo
+real até (55 m) e nome conhecido até (20 m). Predefinição
+Desempenho usa população 4 e distâncias curtas; Máxima mantém 8
+e teto alto; dinâmico ligado aperta os seis sob pressão e o
+manual guardado volta ao desligar. Técnicas: as 6
+primitivas/materiais de cada corpo mescladas em 1 malha skinada
+com cor por vértice (48 → 8 chamadas de desenho com todos
+visíveis, paleta preservada), frustum culling de volta com
+esfera generosa, LOD de animação e de lógica/percepção por
+distância em faixas desencontradas entre moradores com dt
+acumulado conservado e posição exibida interpolada, gesto em
+tempo real sem a média que dessincronizava pé/raiz em quadro
+irregular, obstáculos só os próximos, percepção de bichos sem
+alocação por quadro e colisor do morador sem reler o chão.
+
+Refinamento do Thiago: o rótulo com o nome só aparece quando o
+jogador mira no morador e está dentro do alcance ajustado —
+conhecido sem mira não mostra nome; conversar continua a 3,4 m.
+
+Escolhas declaradas, não validadas: valores padrão/faixas dos
+seis ajustes e população 4 no Desempenho/dinâmico apertado.
+Selo Camada 7 · v13. 253 verificações, build limpo.
+Bancada (Chromium/SwiftShader, `preview-mao/v86-*`): oito
+moradores postos em ponte/píer, rampa, piso, varanda, degrau,
+calçada, praça e horta com apoio = Y exibido em todos; closes
+olhados em ponte, piso e calçada com o pé nivelado; menu de
+moradores aberto e população 8→4→8 aplicada; nome do Caio
+apareceu mirando, sumiu desviando a mira e voltou mirando de
+novo. Inconclusivo até o olho do Thiago no aparelho real:
+sensação de fluidez, valores dos ajustes e pé em cada relevo
+andando a rotina inteira.
