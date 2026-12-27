@@ -1749,3 +1749,25 @@ pelo sistema/navegador que nem chegam à página (Alt+Tab,
 tecla do sistema e afins) não são interceptáveis. Sons
 novos amarrados ao evento real: batida de casco, detente da
 alavanca, freio, timão e mudança de clima/hora no painel.
+
+Na Camada 6 · v9, fogo que pega: tocha acesa clicando em
+madeira seca coloca fogo — construções do jogador, embarcações
+(convés, banco, mastro, vela e cabine; a parte do casco
+encostando na água não pega), naufrágio e cabana por
+componente, galho seco, troncos físicos, pátio/aparato,
+madeira da fogueira (a tocha acende a fogueira apagada) e, na
+vila, casas, bancas, telhado do poço, ponte/píer em trechos,
+caixas e barris. O fogo se espalha pela madeira seca vizinha
+(calor acumula; vela e corda pegam antes de tábua grossa),
+consome com consequência real — componente encolhe, estrutura
+perde integridade e desaba, vela/mastro somem, casco consumido
+leva a embarcação e deixa cinza/escombro carbonizado. Não pega
+em galho verde, na parte encostando na água nem em madeira
+molhada: chuva molha a madeira conforme a força e apaga
+incêndio, tocha e fogueira conforme a força (garoa enfraquece,
+chuva forte apaga chiando); madeira que molhou precisa de
+tempo sem contato com a água e sem chuva para secar antes de
+pegar de novo, e fogueira acesa perto da água apaga quando a
+água encosta nela. Umidade, queima e consumo persistem no
+save da ilha. Sons novos amarrados ao evento real: pegar fogo,
+espalhar, crepitar do incêndio, apagar chiando e consumir.

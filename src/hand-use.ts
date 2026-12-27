@@ -22,6 +22,8 @@ export type HandUseAction =
   | 'comer-item'
   /** Pedra na mão mirando fogueira apagada: fricção (v7). */
   | 'friccao-pedra'
+  /** Tocha acesa mirando madeira: colocar fogo (v9). */
+  | 'colocar-fogo'
   /** Item empilhável: golpe com o item, sem consumir nem desgastar. */
   | 'golpear-item'
   /** Ferramenta: golpe/uso no alvo mirado dentro do alcance. */
@@ -49,6 +51,10 @@ export interface HandUseState {
   heldItemFood?: boolean;
   /** Mira numa fogueira apagada com combustível (fricção). */
   aimedUnlitCampfire?: boolean;
+  /** Tocha equipada está acesa (v9). */
+  torchLit?: boolean;
+  /** Mira num nó inflamável dentro do alcance (v9). */
+  aimedFlammable?: boolean;
 }
 
 /**
@@ -72,6 +78,8 @@ export function handUseAction(state: HandUseState): HandUseAction {
       || state.waterAction === 'encher-chuva') return 'encher-concha';
     return 'gesto';
   }
+  if (state.toolKind === 'tocha' && state.torchLit
+    && state.aimedFlammable) return 'colocar-fogo';
   if (state.toolKind) return 'golpear';
   if (state.heldItemId) {
     if (state.heldItemFood) return 'comer-item';

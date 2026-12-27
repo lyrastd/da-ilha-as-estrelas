@@ -338,7 +338,7 @@ export const SHARED_SAVE_FIELDS = [
 export const ISLAND_SAVE_FIELDS = [
   'layoutVersion', 'collected', 'sources', 'wreck', 'wreckComponents',
   'cabinComponents', 'cabinCollapse', 'displaced', 'placed',
-  'trees', 'rocks', 'layer4', 'layer5',
+  'trees', 'rocks', 'layer4', 'layer5', 'fire',
 ] as const;
 
 /**

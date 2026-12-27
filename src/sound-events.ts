@@ -50,6 +50,10 @@ export const SOUND_EVENTS = [
   // Camada 5: troncos físicos e pátio do aparato
   'tronco-pegar', 'tronco-arrastar', 'tronco-pousar',
   'tronco-cortar', 'tronco-empilhar', 'patio-armar',
+  // Camada 6 · v9: fogo que pega — ignição, propagação, crepitar
+  // do incêndio e apagar chiando (água/chuva)
+  'incendio-pegou', 'incendio-espalhou', 'incendio-crepitar',
+  'incendio-apagou-chiando', 'incendio-consumiu',
   // v12: luz portátil, pesca e barco
   'tocha-acender', 'tocha-crepitar', 'tocha-apagar',
   'lampiao-acender', 'lampiao-apagar',

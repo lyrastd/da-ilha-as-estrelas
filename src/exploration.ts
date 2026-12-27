@@ -1097,6 +1097,78 @@ export class Exploration {
   }
 
   /**
+   * Âncoras inflamáveis do naufrágio/cabana (Camada 6 · v9): cada
+   * componente de madeira/tecido/corda vira um nó de fogo; ferragem
+   * (metal) fica fora. Posição é a mesma da mira do componente.
+   */
+  fireAnchors(): Array<{
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+    material: 'madeira-seca' | 'vela' | 'corda';
+    units: number;
+    maxUnits: number;
+  }> {
+    if (this.village) return [];
+    const out: ReturnType<Exploration['fireAnchors']> = [];
+    for (const spec of WRECK_COMPONENTS) {
+      if (spec.id === 'ferragens') continue;
+      const pos = this.wreckToWorld(...spec.local);
+      out.push({
+        id: `naufragio-${spec.id}`,
+        label: spec.label,
+        x: pos.x, y: pos.y, z: pos.z,
+        radius: Math.max(0.7, spec.aimRadius),
+        material: spec.id === 'vela' ? 'vela'
+          : spec.id === 'cordas' ? 'corda' : 'madeira-seca',
+        units: this.wreckRemaining(spec.id),
+        maxUnits: spec.max,
+      });
+    }
+    for (const spec of CABIN_COMPONENTS) {
+      if (spec.id === 'ferragens') continue;
+      const local = spec.aimPoints[0] ?? [0, 1, 0] as [number, number, number];
+      const pos = this.cabinToWorld(...local);
+      out.push({
+        id: `cabana-${spec.id}`,
+        label: spec.label,
+        x: pos.x, y: pos.y, z: pos.z,
+        radius: Math.max(0.9, spec.aimRadius),
+        material: spec.id === 'amarras' ? 'corda' : 'madeira-seca',
+        units: this.cabinRemaining(spec.id),
+        maxUnits: spec.max,
+      });
+    }
+    return out;
+  }
+
+  /** Fogo consumiu unidades de um componente: sem render item. */
+  burnComponent(id: string, unitsLeft: number): void {
+    if (id.startsWith('naufragio-')) {
+      const comp = id.slice('naufragio-'.length) as WreckComponentId;
+      const spec = WRECK_COMPONENTS.find((c) => c.id === comp);
+      if (!spec) return;
+      const next = Math.max(0, Math.min(spec.max, Math.floor(unitsLeft)));
+      if (next !== this.wreckRemaining(comp)) {
+        this.state.wreckComponents[comp] = next;
+        this.refresh();
+      }
+    } else if (id.startsWith('cabana-')) {
+      const comp = id.slice('cabana-'.length) as CabinComponentId;
+      const spec = CABIN_COMPONENTS.find((c) => c.id === comp);
+      if (!spec) return;
+      const next = Math.max(0, Math.min(spec.max, Math.floor(unitsLeft)));
+      if (next !== this.cabinRemaining(comp)) {
+        this.state.cabinComponents[comp] = next;
+        this.refresh();
+      }
+    }
+  }
+
+  /**
    * Plataformas da cabana em (x,z) para pés em `feetY`: piso (só a
    * parte ainda presente), degraus da porta, tampo da mesa e
    * TELHADO inclinado (pousar sobre ele sem atravessar). Só devolve

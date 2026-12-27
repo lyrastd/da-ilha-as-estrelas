@@ -1310,6 +1310,60 @@ class SoundEngine {
     });
   }
 
+  /**
+   * Incêndio (Camada 6 · v9): som do evento real — pegou com a
+   * tocha, espalhou para o vizinho, crepitar enquanto queima,
+   * apagar chiando na água/chuva e desabar consumido.
+   */
+  wildfire(
+    action: 'pegou' | 'espalhou' | 'crepitar' | 'apagou' | 'consumiu',
+    pos?: SoundPos,
+    intensity = 1,
+  ): void {
+    if (action === 'pegou' || action === 'espalhou') {
+      const event = action === 'pegou'
+        ? 'incendio-pegou' : 'incendio-espalhou';
+      this.noise(event, {
+        dur: 0.7, freq: 900, sweepTo: 2600, type: 'bandpass',
+        gain: 0.2, pos, range: 45,
+      });
+      this.noise(event, {
+        dur: 0.35, freq: 2800, sweepTo: 1400, type: 'highpass',
+        gain: 0.1, delay: 0.08, pos, range: 40,
+      });
+    } else if (action === 'crepitar') {
+      const v = this.variant('incendio-crepitar', 7);
+      this.noise('incendio-crepitar', {
+        dur: 0.07 + v * 0.025, freq: 1800 + v * 650, type: 'highpass',
+        gain: 0.035 + Math.min(1.2, intensity) * 0.05, pos, range: 55,
+      });
+      if (v > 4) {
+        this.noise('incendio-crepitar', {
+          dur: 0.16, freq: 420 + v * 40, type: 'lowpass',
+          gain: 0.05, pos, range: 55,
+        });
+      }
+    } else if (action === 'apagou') {
+      this.noise('incendio-apagou-chiando', {
+        dur: 1.1, freq: 5200, sweepTo: 1600, type: 'highpass',
+        gain: 0.18, pos, range: 45,
+      });
+      this.noise('incendio-apagou-chiando', {
+        dur: 0.7, freq: 2400, sweepTo: 900, type: 'bandpass',
+        gain: 0.1, delay: 0.12, pos, range: 45,
+      });
+    } else {
+      this.noise('incendio-consumiu', {
+        dur: 0.9, freq: 300, sweepTo: 90, type: 'lowpass',
+        gain: 0.24, pos, range: 55,
+      });
+      this.noise('incendio-consumiu', {
+        dur: 0.5, freq: 1500, sweepTo: 500, type: 'bandpass',
+        gain: 0.08, delay: 0.05, pos, range: 50,
+      });
+    }
+  }
+
   fishing(
     action: 'lancar' | 'belisca' | 'fisgar' | 'recolher',
     pos?: SoundPos,
