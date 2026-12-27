@@ -342,6 +342,8 @@ export const ISLAND_SAVE_FIELDS = [
   'layoutVersion', 'collected', 'sources', 'wreck', 'wreckComponents',
   'cabinComponents', 'cabinCollapse', 'displaced', 'placed',
   'trees', 'rocks', 'layer4', 'layer5', 'fire',
+  // Camada 7: tanque dos navios fica na vila (não viaja).
+  'layer7',
 ] as const;
 
 /**

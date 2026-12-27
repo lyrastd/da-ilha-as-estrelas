@@ -787,6 +787,33 @@ function* buildPartsSteps(): Generator<void, ViewParts> {
       }
     });
   }
+  // Camada 7: gota de resina e recipiente (vazio de metal,
+  // cheio vermelho) legíveis na mão/barra.
+  mkItem('resina', (g) => {
+    add(g, new THREE.ConeGeometry(0.07, 0.17, 9), itemMat(0xd88a2e, 0.45), 0, 0.14, 0);
+    add(g, new THREE.SphereGeometry(0.068, 10, 8), itemMat(0xe09a3a, 0.45), 0, 0.06, 0, 0, 0, 0, 1, 0.85, 1);
+  });
+  for (const [id, color] of [
+    ['recipiente', 0x9aa4ac], ['combustivel', 0xb8452e],
+  ] as Array<[ItemId, number]>) {
+    mkItem(id, (g) => {
+      add(g, new THREE.CylinderGeometry(0.085, 0.095, 0.24, 11),
+        itemMat(color, 0.55), 0, 0.12, 0);
+      add(g, new THREE.CylinderGeometry(0.09, 0.09, 0.045, 11),
+        itemMat(0x5d6a72, 0.55), 0, 0.26, 0);
+      add(g, new THREE.TorusGeometry(0.055, 0.013, 6, 14, Math.PI),
+        itemMat(0x5d6a72, 0.55), 0, 0.28, 0);
+      if (id === 'combustivel') {
+        add(g, new THREE.ConeGeometry(0.04, 0.11, 7),
+          itemMat(0xf4c46a, 0.5), 0, 0.13, 0.095);
+      }
+    });
+  }
+  mkItem('destilador', (g) => {
+    add(g, new THREE.CylinderGeometry(0.1, 0.085, 0.16, 10), metal, 0, 0.14, 0);
+    add(g, new THREE.ConeGeometry(0.095, 0.09, 10), metal, 0, 0.26, 0);
+    add(g, new THREE.BoxGeometry(0.24, 0.05, 0.18), wood, 0, 0.03, 0, 0, 0.3, 0);
+  });
   mkItem('concha', (g) => add(g, new THREE.SphereGeometry(0.09, 10, 7), shell, 0, 0.1, 0, 0.4, 0, 0, 1.15, 0.55, 1));
   mkItem('concha_agua', (g) => add(g, new THREE.SphereGeometry(0.09, 10, 7), shell, 0, 0.1, 0, 0.4, 0, 0, 1.15, 0.55, 1));
   yield;

@@ -639,7 +639,11 @@ export function advanceMotorSpeed(
   speed: number,
   level: MotorThrottleLevel,
   dt: number,
-  options: { fueled: boolean; braking?: boolean; grounded?: boolean },
+  options: {
+    fueled: boolean; braking?: boolean; grounded?: boolean;
+    /** Potência do combustível (Camada 7: refinado > lenha). */
+    power?: number;
+  },
 ): MotorAdvance {
   if (!(dt > 0)) return { speed, running: false };
   if (options.braking) {
@@ -650,9 +654,10 @@ export function advanceMotorSpeed(
   if (!options.fueled || level === 0) {
     return { speed, running: false };
   }
-  let target = motorTargetSpeed(level);
+  const power = Math.max(0.5, Math.min(1.6, options.power ?? 1));
+  let target = motorTargetSpeed(level) * power;
   if (options.grounded && target > 0) target = Math.min(target, 0.55);
-  const accel = level < 0 ? 1.25 : 0.85 + level * 0.34;
+  const accel = (level < 0 ? 1.25 : 0.85 + level * 0.34) * power;
   const delta = target - speed;
   const step = Math.max(-accel * dt, Math.min(accel * dt, delta));
   return { speed: speed + step, running: true };

@@ -465,6 +465,20 @@ const DIAGRAMS: Record<string, { ingredients: SketchItem[]; result: SketchItem }
     ],
     result: { icon: 'folha_projeto', label: 'folha de projeto' },
   },
+  destilador: {
+    ingredients: [
+      { icon: 'pedra', label: '2× metal + 2× pé' },
+      { icon: 'resina', label: '3× resina + lenha seca' },
+    ],
+    result: { icon: 'combustivel', label: 'combustível refinado' },
+  },
+  recipiente: {
+    ingredients: [
+      { icon: 'pedra', label: '2× metal' },
+      { icon: 'corda', label: '1× corda (alça)' },
+    ],
+    result: { icon: 'recipiente', label: 'recipiente vazio' },
+  },
   caca: {
     ingredients: [
       { icon: 'lanca', label: 'chegar devagar' },
@@ -524,6 +538,12 @@ const SKETCH_PATHS: Record<string, string> = {
     '<path d="M16 6 L50 6 L50 58 L16 58 Z" fill="rgba(122,90,61,.45)"/><path d="M22 6 L22 58 M28 14 L46 14 L46 50 L28 50 Z" fill="none"/>',
   folha_projeto:
     '<path d="M10 8 L54 8 L54 56 L10 56 Z" fill="rgba(239,227,194,.7)"/><path d="M16 44 L30 20 L38 34 L44 26 L50 44" fill="none"/>',
+  resina:
+    '<path d="M32 6 C32 6 15 28 15 41 A17 15 0 0 0 49 41 C49 28 32 6 32 6 Z" fill="rgba(216,138,46,.5)"/><ellipse cx="25" cy="40" rx="4.6" ry="7" fill="rgba(240,180,94,.6)"/>',
+  recipiente:
+    '<path d="M20 22 L44 22 L47 56 L17 56 Z" fill="rgba(154,164,172,.45)"/><path d="M26 22 C26 13 38 13 38 22" fill="none"/>',
+  combustivel:
+    '<path d="M20 22 L44 22 L47 56 L17 56 Z" fill="rgba(184,69,46,.45)"/><path d="M26 22 C26 13 38 13 38 22" fill="none"/><path d="M32 36 C27 42 27 47 32 50 C37 47 37 42 32 36 Z" fill="rgba(244,196,106,.7)"/>',
   pegadas:
     '<ellipse cx="22" cy="20" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><ellipse cx="42" cy="38" rx="6" ry="9" fill="rgba(91,67,38,.35)"/><circle cx="16" cy="9" r="2.4"/><circle cx="22" cy="7" r="2.4"/><circle cx="28" cy="9" r="2.4"/><circle cx="36" cy="27" r="2.4"/><circle cx="42" cy="25" r="2.4"/><circle cx="48" cy="27" r="2.4"/>',
 };

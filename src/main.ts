@@ -1411,6 +1411,9 @@ function animate(): void {
   __ilhaBarco?: () => unknown;
 }).__ilhaBarco = () => resources.boatState();
 (window as unknown as {
+  __ilhaCamada7?: () => unknown;
+}).__ilhaCamada7 = () => resources.benchLayer7();
+(window as unknown as {
   __ilhaBarcoVelocidade?: (speed: number) => unknown;
 }).__ilhaBarcoVelocidade = (speed) => resources.benchBoatSpeed(speed);
 (window as unknown as {

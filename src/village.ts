@@ -70,6 +70,12 @@ type MatKey = keyof typeof MATS;
 const WALLS: MatKey[] = ['wallA', 'wallB', 'wallC', 'wallD'];
 const ROOFS: MatKey[] = ['roofA', 'roofB', 'roofC', 'roofA'];
 
+/** Navios atracados (Camada 7): um de cada lado do píer. */
+export const VILLAGE_SHIPS = [
+  { x: -8.2, z: 90, tankX: -5.4, tankZ: 90 },
+  { x: 8.2, z: 84, tankX: 5.4, tankZ: 84 },
+] as const;
+
 export interface Village {
   group: THREE.Group;
   colliders: CircleCollider[];
@@ -93,6 +99,10 @@ export interface Village {
     lampEmissive: number;
     interiorLightsOn: number;
   };
+  /** Nível do tanque do navio no medidor visual (Camada 7). */
+  setShipTankLevel: (index: number, fraction: number) => void;
+  /** Luzes de alarme dos navios piscando (Camada 7, roubo). */
+  setShipAlarm: (active: boolean, nowMs: number) => void;
   /** Peça consumida pelo fogo some (v10); false restaura. */
   setBurned: (id: string, burned: boolean) => void;
   burnedState: () => string[];
@@ -578,6 +588,115 @@ export function* buildVillageSteps(): Generator<void, Village> {
     colliders.push(barrelCollider);
     registerColliders(`vila:barril:${barrelIndex}`, [barrelCollider]);
   }
+  // Navios atracados (Camada 7): casco grande de madeira de
+  // cada lado do píer, cabine, mastro com vela enrolada,
+  // chaminé e tanque de combustível do lado do píer, com
+  // mangueira/válvula alcançável de quem está no píer — é de
+  // lá que o oportunista enche o recipiente. Peça inflamável
+  // como o resto da vila: queimou, some (tanque junto).
+  const shipGauges: THREE.Mesh[] = [];
+  const shipDynamicGroups: THREE.Group[] = [];
+  const shipAlarmLamps: THREE.Mesh[] = [];
+  const shipAlarmLights: THREE.PointLight[] = [];
+  for (const [shipIndex, ship] of VILLAGE_SHIPS.entries()) {
+    const id = `vila:navio:${shipIndex}`;
+    startEntity(id);
+    const side = ship.x < 0 ? 1 : -1; // lado do píer
+    const deckShipY = 1.15;
+    // Casco: fundo, bordas e proa/popa estreitando.
+    batch.box('woodDark', 4.4, 0.5, 13.5, ship.x, 0.28, ship.z);
+    for (const sx of [-1, 1]) {
+      batch.box('wood', 0.35, 1.15, 13.0, ship.x + sx * 2.05, 0.85, ship.z);
+      batch.box('woodPale', 0.5, 0.18, 13.2, ship.x + sx * 2.05, 1.48, ship.z);
+    }
+    for (const end of [-1, 1]) {
+      batch.cone(
+        'woodDark', 2.15, 3.2, ship.x, 0.72, ship.z + end * 8.1,
+        end * Math.PI / 2, Math.PI / 4, 0, 4,
+      );
+    }
+    batch.box('woodPale', 3.9, 0.16, 12.6, ship.x, deckShipY, ship.z);
+    // Cabine com telhado e janelas escuras (sem luz interna).
+    batch.box('wallB', 2.9, 1.9, 3.4, ship.x, deckShipY + 1.0, ship.z - 3.4);
+    batch.box('roofA', 3.3, 0.18, 3.9, ship.x, deckShipY + 2.05, ship.z - 3.4);
+    batch.box('windowDark', 0.06, 0.7, 0.9, ship.x + side * 1.48, deckShipY + 1.25, ship.z - 3.4);
+    batch.box('windowDark', 0.9, 0.7, 0.06, ship.x, deckShipY + 1.25, ship.z - 1.68);
+    // Mastro com vela enrolada e chaminé do motor.
+    batch.cyl('woodDark', 0.09, 0.13, 6.4, ship.x, deckShipY + 3.2, ship.z + 1.6);
+    batch.cyl('woodDark', 0.05, 0.05, 3.6, ship.x, deckShipY + 5.4, ship.z + 1.6, 0, 0, Math.PI / 2);
+    batch.cyl('clothB', 0.17, 0.17, 3.3, ship.x, deckShipY + 5.12, ship.z + 1.6, 0, 0, Math.PI / 2, 8);
+    batch.cyl('metal', 0.3, 0.36, 1.7, ship.x - side * 1.1, deckShipY + 0.85, ship.z - 0.6, 0, 0, 0, 10);
+    // Caixas e barris no convés.
+    batch.box('woodPale', 0.95, 0.95, 0.95, ship.x - side * 1.2, deckShipY + 0.55, ship.z + 4.4, 0, 0.4, 0);
+    batch.cyl('wood', 0.42, 0.42, 0.95, ship.x + side * 0.4, deckShipY + 0.55, ship.z + 5.2, 0, 0, 0, 9);
+    // Tanque de combustível do lado do píer: cilindro de metal
+    // com tampa, válvula e mangueira até perto da borda do píer.
+    batch.cyl('metal', 0.88, 0.88, 1.9, ship.tankX, deckShipY + 0.98, ship.tankZ, 0, 0, 0, 14);
+    batch.cyl('woodDark', 0.92, 0.92, 0.16, ship.tankX, deckShipY + 1.98, ship.tankZ, 0, 0, 0, 14);
+    batch.cyl('woodDark', 0.94, 0.94, 0.14, ship.tankX, deckShipY + 0.35, ship.tankZ, 0, 0, 0, 14);
+    const hoseEndX = side > 0 ? -3.25 : 3.25;
+    const hoseLen = Math.abs(hoseEndX - ship.tankX);
+    batch.cyl(
+      'woodDark', 0.07, 0.07, hoseLen,
+      (ship.tankX + hoseEndX) / 2, deckShipY + 0.55, ship.tankZ,
+      0, 0, Math.PI / 2, 7,
+    );
+    batch.cyl('metal', 0.13, 0.13, 0.5, hoseEndX, deckShipY + 0.32, ship.tankZ, 0, 0, 0, 8);
+    finishEntity(id);
+    // Medidor do tanque (dinâmico): tubo de vidro voltado para
+    // o píer com o nível do combustível dentro.
+    const gaugeGroup = new THREE.Group();
+    gaugeGroup.name = `medidor-navio-${shipIndex}`;
+    const gaugeX = ship.tankX + side * 0.95;
+    const tube = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.09, 1.5, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xbfe0ea, transparent: true, opacity: 0.45, roughness: 0.2,
+      }),
+    );
+    tube.position.set(gaugeX, deckShipY + 0.98, ship.tankZ);
+    gaugeGroup.add(tube);
+    const fill = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.062, 0.062, 1.42, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xd88a2e, emissive: 0x6e3d08, emissiveIntensity: 0.55,
+        flatShading: true, roughness: 0.5,
+      }),
+    );
+    fill.position.set(gaugeX, deckShipY + 0.98, ship.tankZ);
+    gaugeGroup.add(fill);
+    shipGauges.push(fill);
+    // Lâmpada de alarme no topo do mastro (dinâmica).
+    const lamp = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.21, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0x8a2e22, emissive: 0xff3b26, emissiveIntensity: 0,
+        flatShading: true, roughness: 0.4,
+      }),
+    );
+    lamp.position.set(ship.x, deckShipY + 6.55, ship.z + 1.6);
+    gaugeGroup.add(lamp);
+    shipAlarmLamps.push(lamp);
+    const alarmLight = new THREE.PointLight(0xff4a32, 0, 26, 1.7);
+    alarmLight.position.copy(lamp.position);
+    alarmLight.visible = false;
+    gaugeGroup.add(alarmLight);
+    shipAlarmLights.push(alarmLight);
+    group.add(gaugeGroup);
+    shipDynamicGroups.push(gaugeGroup);
+    // Casco e tanque sólidos para jogador e bicho.
+    const shipColliders: CircleCollider[] = [];
+    for (let dz = -6; dz <= 6; dz += 3) {
+      shipColliders.push({
+        x: ship.x, z: ship.z + dz, radius: 2.35, topY: deckShipY + 0.6,
+      });
+    }
+    shipColliders.push({
+      x: ship.tankX, z: ship.tankZ, radius: 1.0, topY: deckShipY + 2.1,
+    });
+    colliders.push(...shipColliders);
+    registerColliders(id, shipColliders);
+  }
   // Convés/rampa fechados para bicho (jogador usa o porto).
   colliders.push(...villagePortAnimalColliders());
   // Placa do porto.
@@ -723,6 +842,11 @@ export function* buildVillageSteps(): Generator<void, Village> {
       entry.collider.radius = burned ? 0 : entry.radius;
       entry.collider.topY = burned ? -999 : entry.topY;
     }
+    if (id.startsWith('vila:navio:')) {
+      const shipIndex = Number(id.slice('vila:navio:'.length));
+      const dynamic = shipDynamicGroups[shipIndex];
+      if (dynamic) dynamic.visible = !burned;
+    }
     if (id.startsWith('vila:casa:')) {
       const houseIndex = Number(id.slice('vila:casa:'.length));
       for (const item of interiorLights) {
@@ -746,6 +870,27 @@ export function* buildVillageSteps(): Generator<void, Village> {
     updateLighting,
     setBurned,
     setBurnPose,
+    setShipTankLevel: (index: number, fraction: number): void => {
+      const fill = shipGauges[index];
+      if (!fill) return;
+      const t = Math.min(1, Math.max(0, fraction));
+      fill.scale.y = Math.max(0.001, t);
+      // Base do medidor fixa: o nível sobe de baixo para cima.
+      fill.position.y = 1.15 + 0.27 + (1.42 * t) / 2;
+      fill.visible = t > 0.005
+        && !burnedEntities.has(`vila:navio:${index}`);
+    },
+    setShipAlarm: (active: boolean, nowMs: number): void => {
+      const blink = active && Math.floor(nowMs / 420) % 2 === 0;
+      shipAlarmLamps.forEach((lamp, i) => {
+        const burned = burnedEntities.has(`vila:navio:${i}`);
+        const material = lamp.material as THREE.MeshStandardMaterial;
+        material.emissiveIntensity = blink && !burned ? 2.6 : 0;
+        const light = shipAlarmLights[i];
+        light.visible = blink && !burned;
+        light.intensity = blink && !burned ? 22 : 0;
+      });
+    },
     burnedState: () => [...burnedEntities],
     lightingState: () => ({
       nightFactor,

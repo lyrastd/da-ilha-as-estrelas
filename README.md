@@ -1,4 +1,4 @@
-# Da Ilha às Estrelas — Camada 6
+# Da Ilha às Estrelas — Camada 7
 
 Ilha procedural determinística (seed fixa) em primeira pessoa, com oceano,
 céu com dia e noite pela hora do jogo, vegetação instanciada, nado, coleta de recursos e —
@@ -1945,3 +1945,78 @@ apagado, inicial e final dele. A base e as iniciais das
 demais ferramentas vieram resetadas aos padrões no JSON
 exportado e não foram aplicadas: os encaixes já validados
 foram preservados, só tocha acesa e lampião mudaram.
+
+
+## Camada 7 · v1 — combustível refinado (Parte 1)
+
+Desenho do Thiago: embarcações (e, nas próximas partes,
+veículos e o foguete) usam combustível, e há dois caminhos
+para ele — o construtor produz/refina na ilha de origem, o
+oportunista pega da outra ilha. Esta parte entrega os dois
+caminhos até o tanque do barco a motor; foguete/veículos
+ficam para as partes seguintes. Taxas, capacidades e tempos
+abaixo são **escolhas de implementação desta parte, não
+validadas** — o olho e o teste do Thiago decidem o ajuste.
+
+**Caminho do construtor.** A resina se raspa do tronco das
+árvores vivas com ferramenta de corte (E mirando a árvore; o
+clique continua cortando galho fresco ou tronco). Fonte ≠
+rendimento: cada árvore dá 3 porções e repõe em 8 minutos,
+só com o jogador longe. O destilador primitivo é estrutura
+processadora colocável como a prensa de papel, obtível por
+experimento (falha sem dica: “Não deu certo.”) e explicado no
+livro/diário: 2× metal (cuba e serpentina) + 2× tábua/madeira
+(pés) + 1× pedra (fornalha) + 1× amarra, com auxílio de corte
+ou mesa. Colocado no chão, ele guarda até 9 resinas, 3 lenhas
+secas de aquecimento e 3 fornadas prontas; cada fornada
+consome 3 resinas + 1 galho seco e destila em 60 segundos,
+borbulhando, até encher um recipiente. O recipiente (2× metal
++ 1× corda de alça, também por experimento/livro) é
+reutilizável: vazio volta da mochila depois de despejar, e
+cheio/vazio são o mesmo recipiente na barra de segurar, com
+ícone e modelo na mão próprios (sem emoji).
+
+**Tanque do barco a motor.** Além da caldeira a lenha, que
+continua funcionando exatamente como antes, o barco a motor
+ganha tanque de refinado de 40 unidades; um recipiente cheio
+carrega 10 e despeja inteiro pela mochila, embarcado no leme
+(botão “Abastecer o tanque”, ao lado do “Abastecer a
+caldeira” — desktop e touch equivalentes). Tanque quase cheio
+recusa o despejo sem consumir nada. O nível aparece nos
+controles do motor e nos prompts (percentual, unidades e
+lenha da caldeira). O motor bebe o refinado primeiro e cai
+para a lenha quando ele acaba, avisando na troca. Refinado
+rende mais e anda melhor, de forma declarada: na mesma
+alavanca consome 0,022 unidade/s por unidade da taxa da
+caldeira (um recipiente dura cerca de 3× uma madeira na mesma
+alavanca) e a velocidade-alvo sobe 18% (máxima de 9,5 para
+~11,2 m/s).
+
+**Caminho do oportunista.** Dois navios ficam atracados no
+porto da vila, um de cada lado do píer, com tanque de
+combustível de 60 unidades, medidor de nível visível e
+válvula/mangueira alcançável do píer. Encher o recipiente
+nele (E ou botão touch) é rápido — e dispara a consequência,
+sem NPC ainda: o sino do porto toca, as luzes de alarme dos
+navios piscam por 45 segundos, o tanque baixa um recipiente
+por roubo, a marca do roubo fica persistida e a reposição é
+lenta (tanque cheio de volta em ~20 minutos reais, pausada
+durante o alarme, contando também fora do jogo). Tanque abaixo
+de um recipiente não enche: está quase vazio e repondo. Os
+navios são inflamáveis como o resto da vila; queimados, o
+tanque roubável some junto.
+
+**Sons, save e criativo.** Sons novos no catálogo fechado,
+amarrados ao evento real: raspar resina, destilador
+borbulhando e fornada pronta, despejar no tanque, encher no
+tanque do navio e sino do alarme do porto. O save migra
+preservando tudo: save antigo nasce sem resina raspada,
+tanque refinado vazio e navios cheios; o destilador e o
+processo ficam na ilha onde foram colocados, o tanque do
+barco viaja entre ilhas (inclusive na travessia) e o tanque
+dos navios fica na vila. O modo criativo recebe os itens
+novos, enche o tanque refinado dos barcos a motor e não
+consome nada ao destilar, roubar ou abastecer (roubar no
+criativo nem baixa o tanque nem dispara o alarme). A lógica
+pura vive em `src/fuel.ts`, com testes de refino, tanque,
+consumo refinado × lenha, roubo/consequência e migração.

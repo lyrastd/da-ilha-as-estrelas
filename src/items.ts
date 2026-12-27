@@ -105,7 +105,12 @@ export type ItemId =
   | 'barco_motor'
   // Camada 6: peixe assado e torre de vigia do aparato coberto.
   | 'peixe_assado'
-  | 'torre_vigia';
+  | 'torre_vigia'
+  // Camada 7: resina, destilador e recipiente de combustível.
+  | 'resina'
+  | 'destilador'
+  | 'recipiente'
+  | 'combustivel';
 
 export const ITEM_IDS: ItemId[] = [
   'galho', 'pedra', 'fibra', 'fruta', 'concha',
@@ -117,6 +122,7 @@ export const ITEM_IDS: ItemId[] = [
   'galho_seco', 'tripe', 'carne_queimada', 'patio', 'barco', 'peixe',
   'papel', 'caderno', 'folha_projeto', 'prensa_papel', 'jangada', 'barco_motor',
   'peixe_assado', 'torre_vigia',
+  'resina', 'destilador', 'recipiente', 'combustivel',
 ];
 
 export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
@@ -161,6 +167,10 @@ export const ITEM_META: Record<ItemId, { label: string; plural: string }> = {
   barco_motor: { label: 'Barco a motor', plural: 'Barcos a motor' },
   peixe_assado: { label: 'Peixe assado', plural: 'Peixes assados' },
   torre_vigia: { label: 'Torre de vigia', plural: 'Torres de vigia' },
+  resina: { label: 'Resina', plural: 'Resinas' },
+  destilador: { label: 'Destilador primitivo', plural: 'Destiladores primitivos' },
+  recipiente: { label: 'Recipiente vazio', plural: 'Recipientes vazios' },
+  combustivel: { label: 'Recipiente com combustível', plural: 'Recipientes com combustível' },
 };
 
 /** Propriedades físicas que a construção enxerga. */
@@ -217,6 +227,12 @@ export const ITEM_PROPERTIES: Record<ItemId, Property[]> = {
   barco_motor: [],
   peixe_assado: ['comida'],
   torre_vigia: [],
+  // Resina é matéria-prima inflamável; destilador/recipiente são
+  // equipamento, não material de construção.
+  resina: ['combustivel'],
+  destilador: [],
+  recipiente: [],
+  combustivel: [],
 };
 
 /** Qualidade do material (0..2): entra no item criado, sem complicar. */
@@ -367,6 +383,7 @@ export function emptyInventory(): Inventory {
     galho_seco: 0, tripe: 0, carne_queimada: 0, patio: 0, barco: 0, peixe: 0,
     papel: 0, caderno: 0, folha_projeto: 0, prensa_papel: 0, jangada: 0, barco_motor: 0,
     peixe_assado: 0, torre_vigia: 0,
+    resina: 0, destilador: 0, recipiente: 0, combustivel: 0,
   };
 }
 
@@ -851,6 +868,30 @@ export const RECIPES: RecipeDef[] = [
       { role: 'amarra', materials: ['fibra'], qty: 1, origin: 'cola de fibra' },
     ],
     message: 'Você fez uma folha de projeto! Desenhe nela, na aba Construir, o que é grande demais para receita simples.',
+  },
+  // --- Camada 7: destilador primitivo e recipiente ---
+  {
+    // Estrutura processadora colocável, como a prensa: cuba e
+    // serpentina de metal sobre pés de madeira, fornalha de
+    // pedra embaixo. Resina destilada vira combustível refinado.
+    key: 'destilador', item: 'destilador', allowSurplus: false, aid: 'corte',
+    recipe: '2× metal (cuba e serpentina) + 2× tábua/madeira (pés) + 1× pedra (fornalha) + 1× amarra',
+    slots: [
+      { role: 'cabeca', materials: ['metal'], qty: 2, origin: 'cuba e serpentina do destilador' },
+      { role: 'reforco', materials: TAMPO, qty: 2, origin: 'pés do destilador' },
+      { role: 'cunha', materials: ['pedra'], qty: 1, origin: 'fornalha do destilador' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'amarra do destilador' },
+    ],
+    message: 'Você construiu um destilador primitivo! Coloque no chão pela mochila, alimente com resina raspada das árvores e lenha seca, e destile.',
+  },
+  {
+    key: 'recipiente', item: 'recipiente', allowSurplus: false, aid: 'corte',
+    recipe: '2× metal (corpo e tampa) + 1× corda (alça)',
+    slots: [
+      { role: 'cabeca', materials: ['metal'], qty: 2, origin: 'corpo e tampa do recipiente' },
+      { role: 'amarra', materials: AMARRA, qty: 1, origin: 'alça do recipiente', minTier: 1 },
+    ],
+    message: 'Você fez um recipiente vazio! Enche no destilador — ou, se tiver coragem, no tanque dos navios do porto da vila. Vazio, ele é reutilizável.',
   },
 ];
 
@@ -2258,6 +2299,8 @@ export const BOOK_RECIPES = [
   'prensa_papel', 'caderno', 'folha_projeto',
   // Camada 6: fome/sede e aparato evolutivo.
   'fome_sede', 'aparato',
+  // Camada 7: combustível refinado (destilar ou roubar).
+  'destilador', 'recipiente',
 ] as const;
 /**
  * Cada página solta traz a construção dela E uma variação. As
@@ -2402,6 +2445,14 @@ export const RECIPE_TEXT: Record<string, { title: string; body: string }> = {
   aparato: {
     title: 'Aparato evolutivo e experimento',
     body: 'No pátio, o aparato cresce em sequência: primeiro a estrutura de elevação, depois a roldana com guincho, por fim a cobertura. Cada melhoria libera construção maior — jangada com vela, barco a motor e torre de vigia — e andares mais altos do experimento. No experimento, troncos reais da pilha ou do pátio são posicionados livres: centro, giro, andar e junta de cada um. Apoio espalhado, centro de massa sobre a base, amarra boa e tronco são seguram; apoio curto, junta fraca ou peso fora da base cedem, entortam ou desabam no teste, e o tronco guarda o dano. Cobertura protege o experimento da chuva.',
+  },
+  destilador: {
+    title: 'Destilador e combustível',
+    body: 'O motor do barco anda a lenha, mas lenha é o caminho curto. O caminho longo é o combustível refinado: raspe a resina do tronco das árvores com ferramenta de corte (E mirando a árvore; cada árvore dá poucas porções e repõe devagar, longe de você), e destile no destilador primitivo — dois metais de cuba e serpentina, dois pés de tábua ou madeira, uma pedra de fornalha e uma amarra, talhando com corte ou numa mesa. Coloque no chão, ponha três resinas e uma lenha seca de aquecimento, e espere a fornada borbulhar até o recipiente encher. Refinado rende bem mais que lenha na mesma alavanca e o barco anda mais rápido; o tanque guarda quatro recipientes e o motor bebe o refinado primeiro, guardando a lenha de reserva.',
+  },
+  recipiente: {
+    title: 'Recipiente de combustível',
+    body: 'Dois metais de corpo e tampa com uma corda de alça fazem o recipiente: vazio ele é reutilizável, cheio ele despeja inteiro no tanque do barco a motor — pela mochila, embarcado no leme, como a lenha da caldeira. Encher é no destilador, com resina da própria ilha. Ou nos navios atracados no porto da vila: o tanque deles está cheio de combustível pronto, e encher de lá é rápido — mas o sino do porto toca, as luzes do navio acendem e o tanque esvaziado demora a repor. Quem mora lá vai perceber a falta. A escolha do caminho é sua.',
   },
   abrigo_reforcado: {
     title: 'Abrigo reforçado',

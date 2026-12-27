@@ -1907,6 +1907,84 @@ class SoundEngine {
     });
   }
 
+  // --- Camada 7 · v1: combustível refinado ---------------------
+  /** Raspar resina do tronco: raspagem pegajosa curta. */
+  resin(pos?: SoundPos): void {
+    const v = this.variant('coleta-resina', 4);
+    this.noise('coleta-resina', {
+      dur: 0.22, freq: 900 + v * 120, sweepTo: 420, type: 'bandpass',
+      gain: 0.14, pos, range: 24,
+    });
+    this.tone('coleta-resina', {
+      freq: 340 + v * 30, dur: 0.14, gain: 0.05, type: 'triangle',
+      delay: 0.05, pos, range: 24,
+    });
+  }
+
+  /** Destilador: borbulhar da fornada em curso e pronto ao fim. */
+  distiller(action: 'borbulhando' | 'pronto', pos?: SoundPos): void {
+    if (action === 'borbulhando') {
+      const v = this.variant('destilador-borbulhando', 5);
+      this.noise('destilador-borbulhando', {
+        dur: 0.5, freq: 480 + v * 90, sweepTo: 760 + v * 60,
+        type: 'bandpass', gain: 0.09, pos, range: 26,
+      });
+      this.tone('destilador-borbulhando', {
+        freq: 210 + v * 36, dur: 0.2, gain: 0.045, type: 'sine',
+        slideTo: 300 + v * 40, delay: 0.08, pos, range: 26,
+      });
+    } else {
+      this.noise('destilador-pronto', {
+        dur: 0.35, freq: 1500, sweepTo: 900, type: 'bandpass',
+        gain: 0.1, pos, range: 30,
+      });
+      for (const [freq, delay] of [[784, 0.05], [1047, 0.18]] as const) {
+        this.tone('destilador-pronto', {
+          freq, dur: 0.3, gain: 0.06, type: 'sine', delay, pos, range: 30,
+        });
+      }
+    }
+  }
+
+  /** Despejar o recipiente no tanque: líquido gluglugando. */
+  tankPour(pos?: SoundPos): void {
+    this.noise('tanque-abastecer', {
+      dur: 0.7, freq: 620, sweepTo: 300, type: 'bandpass',
+      gain: 0.16, pos, range: 26,
+    });
+    for (const [freq, delay] of [[260, 0.05], [210, 0.24], [170, 0.43]] as const) {
+      this.tone('tanque-abastecer', {
+        freq, dur: 0.16, gain: 0.07, type: 'sine',
+        slideTo: freq * 0.72, delay, pos, range: 26,
+      });
+    }
+  }
+
+  /** Encher no tanque do navio: válvula rangendo e líquido. */
+  shipSteal(pos?: SoundPos): void {
+    this.noise('navio-roubar', {
+      dur: 0.45, freq: 1100, sweepTo: 640, type: 'bandpass',
+      gain: 0.13, pos, range: 30,
+    });
+    this.noise('navio-roubar', {
+      dur: 0.65, freq: 540, sweepTo: 280, type: 'bandpass',
+      gain: 0.14, delay: 0.18, pos, range: 30,
+    });
+  }
+
+  /** Alarme do porto: sino insistente, mais agudo que o da vila. */
+  portAlarm(pos?: SoundPos): void {
+    for (const [freq, delay] of [[988, 0], [988, 0.34], [988, 0.68]] as const) {
+      this.tone('porto-alarme', {
+        freq, dur: 0.55, gain: 0.09, type: 'sine', delay, pos, range: 110,
+      });
+      this.tone('porto-alarme', {
+        freq: freq * 2.02, dur: 0.32, gain: 0.035, type: 'sine',
+        delay, pos, range: 110,
+      });
+    }
+  }
+
   ui(kind: 'confirmar' | 'voltar'): void {
     this.tone(kind === 'confirmar' ? 'interface-confirmar' : 'interface-voltar', {
       freq: kind === 'confirmar' ? 700 : 480,

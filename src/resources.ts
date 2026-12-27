@@ -112,6 +112,17 @@ import {
   type Campfire, type CampfireKind,
 } from './campfire';
 import { creativeStockValue } from './creative';
+import { VILLAGE_SHIPS } from './village';
+import {
+  BOAT_TANK_CAPACITY, CONTAINER_FUEL_UNITS, DISTILLER_HEAT_CAP,
+  DISTILLER_READY_CAP, DISTILLER_RESIN_CAP, RESIN_PER_BATCH,
+  SHIP_TANK_CAPACITY, advanceDistiller, advanceShipTanks,
+  consumeMotorFuel, harvestResin, initialDistiller, initialShipTanks,
+  motorFuelSource, motorPower, normalizeDistiller, normalizeRefined,
+  normalizeResinTree, normalizeShipTanks, pourContainerIntoTank,
+  resinAvailable, shipAlarmActive, startDistilling, stealShipFuel,
+  tankPercent, type DistillerState, type ShipTanksState,
+} from './fuel';
 import {
   BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
@@ -272,7 +283,9 @@ export type PlacedKind =
   | 'fogueira' | 'fogueira_grande' | 'abrigo' | 'abrigo_reforcado' | 'mesa'
   | 'lampiao' | 'barco'
   // v13: prensa de papel e veículos de projeto.
-  | 'prensa_papel' | 'jangada' | 'barco_motor' | 'torre_vigia';
+  | 'prensa_papel' | 'jangada' | 'barco_motor' | 'torre_vigia'
+  // Camada 7: destilador primitivo (estrutura processadora).
+  | 'destilador';
 
 /** Mesa guardando itens de verdade (v13): unidades com desgaste. */
 export interface WorkbenchState {
@@ -321,6 +334,8 @@ export interface PlacedStructure {
     cargoLogId: string | null;
     /** Segundos de lenha na caldeira (só barco a motor). */
     fuel?: number;
+    /** Refinado no tanque (Camada 7), em unidades; viaja. */
+    refined?: number;
     /** Alavanca deixável do motor (v8): -1 ré … 4 máxima. */
     throttle?: MotorThrottleLevel;
     /** Timão/leme do motor (v8): -1 bombordo … 1 estibordo. */
@@ -332,10 +347,13 @@ export interface PlacedStructure {
   workbench?: WorkbenchState;
   /** Prensa de papel: fibra, água, folhas prontas, prensando. */
   press?: PaperPressState;
+  /** Destilador (Camada 7): resina, calor, prontos, fornada. */
+  distiller?: DistillerState;
 }
 const PLACED_KINDS: PlacedKind[] = [
   'fogueira', 'fogueira_grande', 'abrigo', 'abrigo_reforcado', 'mesa',
   'lampiao', 'barco', 'prensa_papel', 'jangada', 'barco_motor', 'torre_vigia',
+  'destilador',
 ];
 const BOAT_KINDS: BoatKind[] = ['barco', 'jangada', 'barco_motor'];
 function isBoatKind(kind: PlacedKind): kind is BoatKind {
@@ -381,7 +399,11 @@ interface SaveData {
   placed?: PlacedStructure[];
   /** Carne espetada no espeto (v11), com o assado por lados. */
   skewerMeat?: { toolId: string; roast: RoastState } | null;
-  trees?: Record<string, { hits: number; felledUntil: number }>;
+  trees?: Record<string, {
+    hits: number; felledUntil: number;
+    /** Resina raspada (Camada 7); save antigo nasce sem raspar. */
+    resinTaken?: number; resinUntil?: number;
+  }>;
   /** Pedras do cenário já coletadas: resto e renascimento por índice. */
   rocks?: Record<string, { remaining: number; respawnAt: number }>;
   /** Camada 4: buracos, soterrados pegos e carcaças. */
@@ -408,6 +430,8 @@ interface SaveData {
   survival?: SurvivalState;
   /** Camada 6 · v9: incêndio/umidade por nó inflamável (fica na ilha). */
   fire?: Record<string, SavedFireNode>;
+  /** Camada 7: tanque dos navios do porto (fica na vila). */
+  layer7?: ShipTanksState;
 }
 
 /** Travessia entre ilhas (save do jogador): embarcado ou a nado. */
@@ -985,6 +1009,15 @@ export class ResourceSystem {
   private projects: ActiveProject[] = [];
   private completedSelections: Record<string, ConstructionSelection> = {};
   private aimedPress: PlacedStructure | null = null;
+  /** Destilador mirado/perto (Camada 7). */
+  private aimedDistiller: PlacedStructure | null = null;
+  /** Tanque de navio mirado/perto no porto (Camada 7): índice. */
+  private aimedShip: number | null = null;
+  /** Tanques dos navios do porto: ficam na vila, persistem. */
+  private shipTanks: ShipTanksState = initialShipTanks(Date.now());
+  /** Resfriamento do borbulhar audível e do sino do alarme. */
+  private distillerBubbleT = 0;
+  private portAlarmSoundT = 0;
   private motorSoundT = 0;
   private motorWasRunning = false;
   private motorNoFuelWarned = false;
@@ -1015,6 +1048,8 @@ export class ResourceSystem {
     hits: number; felledUntil: number;
     /** Galhos frescos cortados dela + quando rebrotam. */
     green: number; greenUntil: number;
+    /** Resina raspada dela + quando repõe (Camada 7). */
+    resinTaken: number; resinUntil: number;
   }>();
   private treeShake = new Map<number, number>();
   /** Pedras do cenário: resto coletável e renascimento por índice. */
@@ -1813,6 +1848,7 @@ export class ResourceSystem {
       speed: pl?.boat?.speed ?? 0,
       grounded: pl?.boat?.grounded ?? false,
       fuel: pl?.boat?.fuel ?? null,
+      refined: pl?.boat ? normalizeRefined(pl.boat.refined) : null,
       throttle: pl?.kind === 'barco_motor'
         ? normalizeMotorThrottle(pl.boat?.throttle) : null,
       throttleLabel: pl?.kind === 'barco_motor'
@@ -2044,6 +2080,12 @@ export class ResourceSystem {
         pl.boat.fuel = MOTOR_INITIAL_FUEL;
         changed = true;
       }
+      // Criativo: tanque refinado cheio para testar (Camada 7).
+      if (pl.kind === 'barco_motor' && pl.boat
+        && normalizeRefined(pl.boat.refined) < BOAT_TANK_CAPACITY) {
+        pl.boat.refined = BOAT_TANK_CAPACITY;
+        changed = true;
+      }
     }
     this.survival = {
       hunger: 100,
@@ -2161,6 +2203,7 @@ export class ResourceSystem {
     });
     for (const pl of this.placed) {
       if (pl.kind !== 'mesa' && pl.kind !== 'prensa_papel'
+        && pl.kind !== 'destilador'
         && pl.kind !== 'torre_vigia' && !(pl.collapsed
         && (pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'))) continue;
       const dx = x - pl.x;
@@ -2197,9 +2240,12 @@ export class ResourceSystem {
         }
         continue;
       }
-      const top = pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.38 : pl.y + 0.84;
-      const halfX = pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 0.95 : 1.7;
-      const halfZ = pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 0.55 : 1.3;
+      const top = pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.38
+        : pl.y + (pl.kind === 'destilador' ? 1.32 : 0.84);
+      const halfX = pl.kind === 'mesa' || pl.kind === 'prensa_papel'
+        || pl.kind === 'destilador' ? 0.95 : 1.7;
+      const halfZ = pl.kind === 'mesa' || pl.kind === 'prensa_papel'
+        || pl.kind === 'destilador' ? 0.55 : 1.3;
       if (Math.abs(lx) <= halfX && Math.abs(lz) <= halfZ && top <= feetY + 0.68) {
         candidates.push(top);
       }
@@ -2252,10 +2298,12 @@ export class ResourceSystem {
   ): CircleCollider[] {
     const out = this.exploration.dynamicColliders();
     for (const pl of this.placed) {
-      if (pl.kind === 'mesa' || pl.kind === 'prensa_papel') {
+      if (pl.kind === 'mesa' || pl.kind === 'prensa_papel'
+        || pl.kind === 'destilador') {
         out.push({
           x: pl.x, z: pl.z, radius: 0.8,
-          topY: pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.5 : pl.y + 0.8,
+          topY: pl.collapsed ? pl.y - (pl.drop ?? 0) + 0.5
+            : pl.y + (pl.kind === 'destilador' ? 1.3 : 0.8),
         });
       }
       if (pl.kind === 'torre_vigia' && !pl.collapsed) {
@@ -2792,7 +2840,8 @@ export class ResourceSystem {
     const local = (lx: number, lz: number) => rotatedPoint(
       pl.x, pl.z, lx, lz, pl.rot,
     );
-    if (pl.kind === 'mesa' || pl.kind === 'prensa_papel') {
+    if (pl.kind === 'mesa' || pl.kind === 'prensa_papel'
+      || pl.kind === 'destilador') {
       return {
         tips: [local(-0.8, -0.42), local(0.8, -0.42),
           local(-0.8, 0.42), local(0.8, 0.42)],
@@ -2915,7 +2964,7 @@ export class ResourceSystem {
     const dir = collapseDirection(support, pl.x, pl.z, pl.rot + 1.3);
     const depCenter = this.wildlife.depressionAt(pl.x, pl.z);
     const tiltAmount = isCampfireKind(pl.kind) ? 0.3
-      : pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 0.52 : 0.56;
+      : pl.kind === 'mesa' || pl.kind === 'prensa_papel' || pl.kind === 'destilador' ? 0.52 : 0.56;
     const tilt = this.tiltForDirection(pl.rot, dir, tiltAmount);
     pl.collapsed = true;
     pl.collapseDirX = dir.x;
@@ -2934,7 +2983,7 @@ export class ResourceSystem {
       pl.tiltZ = target.tiltZ;
       this.applyPlacedPose(pl);
     } else {
-      this.pushPlayerOut(pl.x, pl.z, pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 1.3 : 2.1);
+      this.pushPlayerOut(pl.x, pl.z, pl.kind === 'mesa' || pl.kind === 'prensa_papel' || pl.kind === 'destilador' ? 1.3 : 2.1);
       this.wildlife.spawnDust(
         new THREE.Vector3(pl.x, pl.y + 0.4, pl.z), 46,
       );
@@ -2943,6 +2992,8 @@ export class ResourceSystem {
           ? 'A mesa desabou sem base — escombros coletáveis'
           : pl.kind === 'prensa_papel'
             ? 'A prensa desabou sem base — escombros coletáveis'
+            : pl.kind === 'destilador'
+              ? 'O destilador desabou sem base — escombros coletáveis'
           : pl.kind === 'torre_vigia'
             ? 'A torre desabou sem base — escombros coletáveis'
             : pl.kind === 'abrigo' || pl.kind === 'abrigo_reforcado'
@@ -3115,6 +3166,8 @@ export class ResourceSystem {
       ? [['tabua', 1], ['madeira', 2], ['corda', 1]]
       : pl.kind === 'prensa_papel'
         ? [['tabua', 1], ['madeira', 2], ['pedra', 1], ['corda', 1]]
+        : pl.kind === 'destilador'
+          ? [['metal', 1], ['tabua', 1], ['madeira', 1], ['pedra', 1], ['corda', 1]]
         : pl.kind === 'torre_vigia'
           ? [['tabua', 3], ['madeira', 7], ['corda_grossa', 2], ['pedra', 2]]
           : pl.kind === 'abrigo_reforcado'
@@ -3134,6 +3187,12 @@ export class ResourceSystem {
     if (pl.press) {
       if (pl.press.fiber > 0) this.gainItem('fibra', pl.press.fiber, true);
       if (pl.press.ready > 0) this.gainItem('papel', pl.press.ready, true);
+    }
+    if (pl.distiller) {
+      // Resina/lenha guardadas e destilado pronto voltam também.
+      if (pl.distiller.resin > 0) this.gainItem('resina', pl.distiller.resin, true);
+      if (pl.distiller.heat > 0) this.gainItem('galho_seco', pl.distiller.heat, true);
+      if (pl.distiller.ready > 0) this.gainItem('combustivel', pl.distiller.ready, true);
     }
     this.placed = this.placed.filter((other) => other !== pl);
     this.placedGroups.delete(pl);
@@ -3891,6 +3950,9 @@ export class ResourceSystem {
                     && Number.isFinite(pl.boat.fuel)
                     ? Math.max(0, pl.boat.fuel) : MOTOR_INITIAL_FUEL)
                   : undefined,
+                // Camada 7: save antigo nasce tanque vazio.
+                refined: pl.kind === 'barco_motor'
+                  ? normalizeRefined(pl.boat?.refined) : undefined,
                 throttle: pl.kind === 'barco_motor'
                   ? normalizeMotorThrottle(pl.boat?.throttle) : undefined,
                 rudder: pl.kind === 'barco_motor'
@@ -3915,6 +3977,11 @@ export class ResourceSystem {
             if (pl.kind === 'prensa_papel') {
               placed.press = normalizePaperPress(
                 (pl as PlacedStructure).press,
+              );
+            }
+            if (pl.kind === 'destilador') {
+              placed.distiller = normalizeDistiller(
+                (pl as PlacedStructure).distiller,
               );
             }
             if (isCampfireKind(pl.kind)) {
@@ -3967,6 +4034,12 @@ export class ResourceSystem {
       // Camada 6: save antigo nasce alimentado/hidratado; save novo
       // volta exatamente como estava (inclusive mal-estar).
       this.survival = normalizeSurvival(data.survival);
+      // Camada 7: navios cheios no save antigo; reposição pelo
+      // tempo real passado, inclusive longe da vila.
+      this.shipTanks = advanceShipTanks(
+        normalizeShipTanks(data.layer7, Date.now()), Date.now(),
+      );
+      this.refreshShipVisuals();
       if (!data.survival) {
         // Conchas com água de save antigo contam como água doce.
         this.survival.freshShellWater = this.inventory.concha_agua;
@@ -4005,12 +4078,18 @@ export class ResourceSystem {
             const v = value as {
               hits?: number; felledUntil?: number;
               green?: number; greenUntil?: number;
+              resinTaken?: number; resinUntil?: number;
             };
+            const resin = normalizeResinTree({
+              taken: v.resinTaken, until: v.resinUntil,
+            });
             this.treeState.set(index, {
               hits: Math.max(0, Math.floor(v.hits ?? 0)),
               felledUntil: Math.max(0, v.felledUntil ?? 0),
               green: Math.max(0, Math.floor(v.green ?? 0)),
               greenUntil: Math.max(0, v.greenUntil ?? 0),
+              resinTaken: resin.taken,
+              resinUntil: resin.until,
             });
           }
         }
@@ -4099,6 +4178,8 @@ export class ResourceSystem {
               grounded: false,
               cargoLogId: voyage.cargoLog?.id ?? null,
               fuel: voyage.boat.boat?.fuel,
+              refined: voyage.boat.kind === 'barco_motor'
+                ? normalizeRefined(voyage.boat.boat?.refined) : undefined,
               throttle: voyage.boat.kind === 'barco_motor'
                 ? normalizeMotorThrottle(voyage.boat.boat?.throttle)
                 : undefined,
@@ -4159,7 +4240,8 @@ export class ResourceSystem {
       const trees: NonNullable<SaveData['trees']> = {};
       for (const [index, state] of this.treeState) {
         if (state.hits > 0 || state.felledUntil > Date.now()
-          || state.green > 0 || state.greenUntil > Date.now()) {
+          || state.green > 0 || state.greenUntil > Date.now()
+          || state.resinTaken > 0 || state.resinUntil > Date.now()) {
           trees[String(index)] = { ...state };
         }
       }
@@ -4228,6 +4310,8 @@ export class ResourceSystem {
               .map((node) => [node.id, saveFireNode(node)]),
           ),
         },
+        // Camada 7: tanque dos navios fica na vila (partição).
+        layer7: advanceShipTanks(this.shipTanks, Date.now()),
         layer5: {
           seeded: this.logsSeeded,
           logs: this.logs.map((l) => ({ ...l })),
@@ -4855,6 +4939,15 @@ export class ResourceSystem {
           fuelBtn.addEventListener('click', () => this.refuelMotor(id));
           actions.appendChild(fuelBtn);
         }
+        // Camada 7: recipiente cheio despeja no tanque refinado.
+        if (this.boatAboard?.kind === 'barco_motor'
+          && id === 'combustivel' && this.inventory[id] > 0) {
+          const tankBtn = document.createElement('button');
+          tankBtn.type = 'button';
+          tankBtn.textContent = 'Abastecer o tanque';
+          tankBtn.addEventListener('click', () => this.pourRefinedIntoTank());
+          actions.appendChild(tankBtn);
+        }
         if ((id === 'concha' || id === 'concha_agua')
           && this.inventory.concha + this.inventory.concha_agua > 0) {
           const holdBtn = document.createElement('button');
@@ -5166,6 +5259,12 @@ export class ResourceSystem {
         }
         if (result.product.item === 'prensa_papel') {
           this.discoveries.add('prensa_papel');
+        }
+        if (result.product.item === 'destilador') {
+          this.discoveries.add('destilador');
+        }
+        if (result.product.item === 'recipiente') {
+          this.discoveries.add('recipiente');
         }
         this.showTextPopup(`${ITEM_META[result.product.item].label}!`, result.product.item);
       }
@@ -6141,7 +6240,7 @@ export class ResourceSystem {
     } else if (this.survival.hunger < 35) {
       text = 'A fome apertou: colha fruta, pesque ou cace e asse';
     } else if (this.islandId === 'vila') {
-      text = 'Vila: casas, praça e porto — atracar no píer e explorar a ilha';
+      text = 'Vila: casas, praça e porto com navios atracados — o tanque deles guarda combustível pronto';
     } else if (this.discoveries.size === 0) {
       text = total >= 3
         ? 'Experimente construir com os itens na mochila (M)'
@@ -7164,7 +7263,7 @@ export class ResourceSystem {
     else if (this.boatAboard) {
       action = 'nenhum';
       label = this.boatAboard.kind === 'barco_motor'
-        ? `Motor a lenha (${formatBurnTime(this.boatAboard.boat?.fuel ?? 0)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme`
+        ? `Motor (${this.motorTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme`
         : this.boatAboard.kind === 'jangada'
           ? 'Jangada a vela — W avança, A/D vira, S freia, E larga o leme'
           : this.boatAboard.boat?.grounded
@@ -7192,11 +7291,13 @@ export class ResourceSystem {
             (this.aimedBoat.boat!.sinking!.flood) * 100,
           )}%)`
           : this.aimedBoat.kind === 'barco_motor'
-        ? `Embarcar no barco a motor (lenha: ${formatBurnTime(this.aimedBoat.boat?.fuel ?? 0)})`
+        ? `Embarcar no barco a motor (${this.motorTankLabel(this.aimedBoat)})`
         : this.aimedBoat.kind === 'jangada'
           ? 'Embarcar na jangada com vela' : 'Embarcar no barco';
     }
     else if (this.aimedPress) label = this.pressPrompt(this.aimedPress).label;
+    else if (this.aimedDistiller) label = this.distillerPrompt(this.aimedDistiller).label;
+    else if (this.aimedShip !== null) label = this.shipPrompt(this.aimedShip).label;
     else if (this.aimedLamp) {
       label = this.aimedLamp.lamp?.hung
         ? 'Recolher o lampião pendurado' : 'Recolher o lampião';
@@ -7209,6 +7310,8 @@ export class ResourceSystem {
         ? 'Coletar escombros da mesa desabada'
         : this.aimedRubble.kind === 'prensa_papel'
           ? 'Coletar escombros da prensa desabada'
+          : this.aimedRubble.kind === 'destilador'
+            ? 'Coletar escombros do destilador desabado'
           : this.aimedRubble.kind === 'torre_vigia'
             ? 'Coletar escombros da torre desabada'
             : 'Coletar escombros do abrigo desabado';
@@ -7252,13 +7355,15 @@ export class ResourceSystem {
       label = this.rockRequirement(this.aimedRock).hint;
     }
     else if (this.aimedTree !== null) {
-      action = 'Clique';
-      interactable = false;
+      const cut = CUT_KINDS.includes(this.equipped()?.kind ?? 'pa');
+      // Clique corta; E raspa a resina do tronco (Camada 7).
+      action = cut ? 'Clique ou E' : 'Clique';
+      interactable = cut;
       label = AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
-        ? 'Cortar árvore com o machado'
-        : CUT_KINDS.includes(this.equipped()?.kind ?? 'pa')
-          ? 'Cortar galho fresco da árvore'
-          : 'Árvore — machado corta o tronco, corte tira o galho fresco';
+        ? 'Cortar árvore com o machado — E raspa resina do tronco'
+        : cut
+          ? 'Cortar galho fresco da árvore — E raspa resina do tronco'
+          : 'Árvore — machado corta o tronco, corte tira o galho fresco e raspa resina';
     }
     else if (this.aimedCampfire) label = this.campfirePrompt(this.aimedCampfire).label;
     else if (this.aimedWell && !this.aimedAnimalLabel) {
@@ -7338,6 +7443,10 @@ export class ResourceSystem {
               ? 'RECOLHER'
               : this.aimedPress
                 ? this.pressPrompt(this.aimedPress).button
+              : this.aimedDistiller
+                ? this.distillerPrompt(this.aimedDistiller).button
+              : this.aimedShip !== null
+                ? this.shipPrompt(this.aimedShip).button
               : this.yardPlacementMode
         ? 'COLOCAR'
         : this.heldLog()
@@ -7362,7 +7471,8 @@ export class ResourceSystem {
             ? (this.inventory.concha > 0 && this.survival.thirst >= 72
               ? 'ENCHER' : 'BEBER')
           : this.aimedTree !== null
-              ? 'OLHAR'
+              ? (CUT_KINDS.includes(this.equipped()?.kind ?? 'pa')
+                ? 'RESINA' : 'OLHAR')
         : rockCls && rockCls !== 'pequena'
           ? 'OLHAR'
           : this.waterAction
@@ -7558,6 +7668,8 @@ export class ResourceSystem {
     else if (this.aimedBoat) this.boardBoat(this.aimedBoat);
     else if (this.aimedLamp) this.pickUpLamp(this.aimedLamp);
     else if (this.aimedPress) this.interactPress(this.aimedPress);
+    else if (this.aimedDistiller) this.interactDistiller(this.aimedDistiller);
+    else if (this.aimedShip !== null) this.interactShip(this.aimedShip);
     else if (this.yardPlacementMode) this.confirmYardPlacement();
     else if (this.heldLog()) this.dropHeldLog();
     else if (this.aimedLog) this.pickUpLog(this.aimedLog);
@@ -7591,11 +7703,13 @@ export class ResourceSystem {
       }
     }
     else if (this.aimedTree !== null) {
-      this.showTextPopup(AXE_KINDS.includes(this.equipped()?.kind ?? 'adaga')
-        ? 'Clique — cortar a árvore'
-        : CUT_KINDS.includes(this.equipped()?.kind ?? 'pa')
-          ? 'Clique — cortar galho fresco da árvore'
-          : 'Árvore — machado corta o tronco, corte tira o galho fresco');
+      if (CUT_KINDS.includes(this.equipped()?.kind ?? 'pa')) {
+        this.harvestResinFromTree(this.aimedTree);
+      } else {
+        this.showTextPopup(
+          'Árvore — machado corta o tronco, corte tira o galho fresco e raspa resina',
+        );
+      }
     }
     else if (this.aimedCampfire) this.interactCampfire(this.aimedCampfire);
     else if (this.aimedWell) this.useWell();
@@ -7650,7 +7764,7 @@ export class ResourceSystem {
     const tool = this.equipped();
     if (!tool || !CUT_KINDS.includes(tool.kind)) return;
     const state = this.treeState.get(index)
-      ?? { hits: 0, felledUntil: 0, green: 0, greenUntil: 0 };
+      ?? { hits: 0, felledUntil: 0, green: 0, greenUntil: 0, resinTaken: 0, resinUntil: 0 };
     if (state.felledUntil > Date.now()) return;
     if (state.greenUntil > 0 && state.greenUntil <= Date.now()) {
       state.green = 0;
@@ -7761,6 +7875,11 @@ export class ResourceSystem {
     } else if (entry.id === 'concha' || entry.id === 'concha_agua') {
       this.shellEquipped = this.inventory.concha > 0
         || this.inventory.concha_agua > 0;
+    } else if (entry.id === 'recipiente' || entry.id === 'combustivel') {
+      // Mesmo recipiente na barra: cheio lê vermelho na mão.
+      this.heldItemId = this.inventory.combustivel > 0
+        ? 'combustivel'
+        : this.inventory.recipiente > 0 ? 'recipiente' : null;
     } else if (this.total(entry.id) > 0) {
       this.heldItemId = entry.id;
     }
@@ -8521,7 +8640,7 @@ export class ResourceSystem {
 
   private chopTree(index: number, tool: CraftedItem): void {
     const state = this.treeState.get(index)
-      ?? { hits: 0, felledUntil: 0, green: 0, greenUntil: 0 };
+      ?? { hits: 0, felledUntil: 0, green: 0, greenUntil: 0, resinTaken: 0, resinUntil: 0 };
     if (state.felledUntil > Date.now()) return;
     // Machado grande corta mais rápido: cada golpe vale por ~dois.
     state.hits += tool.kind === 'machado_grande' ? 2 : 1;
@@ -8753,6 +8872,60 @@ export class ResourceSystem {
     const pl = this.boatAboard ?? this.deckBoat;
     if (pl?.boat) pl.boat.speed = speed;
     return this.boatState();
+  }
+
+  /**
+   * Bancada Camada 7 · v1: destilador destilando com fornada
+   * pronta na frente do jogador, itens novos na mochila e o
+   * estado dos tanques/alarme dos navios (na vila). Só monta a
+   * cena do close — visual continua aguardando o olho dele.
+   */
+  benchLayer7(): Record<string, unknown> {
+    const p = this.lastPlayerPos;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    this.placed = this.placed.filter((pl) => pl.kind !== 'destilador');
+    const x = p.x + dir.x * 4.2;
+    const z = p.z + dir.z * 4.2;
+    const distiller: PlacedStructure = {
+      kind: 'destilador',
+      x, y: this.groundHeightAt(x, z), z,
+      rot: Math.atan2(-dir.x, -dir.z),
+      integrity: 1,
+      distiller: { resin: 6, heat: 1, ready: 1, distilling: 42 },
+    };
+    this.placed.push(distiller);
+    this.inventory.resina = Math.max(this.inventory.resina, 6);
+    this.inventory.recipiente = Math.max(this.inventory.recipiente, 2);
+    this.inventory.combustivel = Math.max(this.inventory.combustivel, 1);
+    this.boatAboard = null;
+    this.deckBoat = null;
+    this.onBoatMode?.(false);
+    this.rebuildPlaced();
+    this.refreshCounts();
+    this.refreshPrompt();
+    this.refreshShipVisuals();
+    this.save();
+    return {
+      island: this.islandId,
+      distiller: {
+        x: distiller.x, y: distiller.y, z: distiller.z,
+        rot: distiller.rot, state: { ...distiller.distiller },
+        prompt: this.distillerPrompt(distiller),
+      },
+      ships: this.shipTanks.ships.map((ship, i) => ({
+        index: i, ...ship,
+        tankX: VILLAGE_SHIPS[i].tankX, tankZ: VILLAGE_SHIPS[i].tankZ,
+        prompt: this.shipPrompt(i),
+      })),
+      alarmActive: shipAlarmActive(this.shipTanks, Date.now()),
+      inventory: {
+        resina: this.inventory.resina,
+        recipiente: this.inventory.recipiente,
+        combustivel: this.inventory.combustivel,
+      },
+    };
   }
 
   /** Bancada v4: desembarca sobre o convés na posição real. */
@@ -9346,6 +9519,8 @@ export class ResourceSystem {
           'madeira-seca', false, shape(0.95, 0.45, 0.55, pl.rot, 0.13, 0.82, 'x'));
         else if (pl.kind === 'prensa_papel') add('estrutura', 'Prensa de papel', 0.7, 1.0, 120,
           'madeira-seca', false, shape(0.85, 0.5, 0.6, pl.rot, 0.15, 0.8, 'x'));
+        else if (pl.kind === 'destilador') add('estrutura', 'Destilador primitivo', 0.8, 1.0, 150,
+          'madeira-seca', false, shape(0.85, 0.65, 0.6, pl.rot, 0.15, 0.8, 'x'));
         else if (pl.kind === 'torre_vigia') add('estrutura', 'Torre de vigia', 2.2, 1.6, 260,
           'madeira-seca', false, shape(0.95, 2.6, 0.95, pl.rot, 0.22, 0.88, 'y'));
         else if (pl.kind === 'lampiao') add('estrutura', 'Lampião', 0.5, 0.45, 45,
@@ -9544,6 +9719,19 @@ export class ResourceSystem {
           x, y: this.groundHeightAt(x, z) + 1.5, z, radius: 1.7,
           material: 'vela', fuelSeconds: 95, waterContact: false,
           shape: shape(1.45, 0.75, 0.95, 0, 0.04, 0.96, 'x'),
+          meta: { kind: 'village' },
+        });
+      });
+      // Navios atracados (Camada 7): casco de madeira com
+      // tanque de combustível — queima como o resto da vila e
+      // o tanque roubável some junto.
+      VILLAGE_SHIPS.forEach((ship, i) => {
+        desired.push({
+          id: `vila:navio:${i}`, label: 'Navio atracado',
+          x: ship.x, y: 1.6, z: ship.z, radius: 4.6,
+          material: 'madeira-seca', fuelSeconds: 420,
+          waterContact: false,
+          shape: shape(2.2, 1.1, 6.8, 0, 0.2, 0.78, 'z'),
           meta: { kind: 'village' },
         });
       });
@@ -11720,6 +11908,317 @@ export class ResourceSystem {
     }
   }
 
+  // --- Destilador e combustível refinado (Camada 7 · v1) ----------
+  // Caminho do construtor: resina raspada das árvores destila
+  // com calor de lenha seca e enche o recipiente. Caminho do
+  // oportunista: encher o recipiente no tanque dos navios do
+  // porto da vila, com sino/luzes e reposição lenta de
+  // consequência — sem NPC ainda.
+
+  private distillerPrompt(pl: PlacedStructure): { label: string; button: string } {
+    const d = pl.distiller ?? initialDistiller();
+    if (d.ready > 0 && this.inventory.recipiente > 0) {
+      return {
+        label: `Encher recipiente com o destilado pronto (${d.ready} fornada(s))`,
+        button: 'ENCHER',
+      };
+    }
+    if (d.distilling !== null) {
+      return {
+        label: `Destilando a resina — borbulhando, faltam ${Math.ceil(d.distilling)}s`,
+        button: 'DESTILADOR',
+      };
+    }
+    if (d.ready > 0) {
+      return {
+        label: 'Destilado pronto — falta um recipiente vazio para encher',
+        button: 'DESTILADOR',
+      };
+    }
+    if (d.resin >= RESIN_PER_BATCH && d.heat >= 1) {
+      return { label: 'Acender a fornalha e destilar a resina', button: 'DESTILAR' };
+    }
+    if (d.resin >= RESIN_PER_BATCH && this.inventory.galho_seco > 0) {
+      return { label: 'Pôr lenha seca na fornalha do destilador', button: 'LENHA' };
+    }
+    if (d.resin < DISTILLER_RESIN_CAP && this.inventory.resina > 0) {
+      return {
+        label: `Pôr resina na cuba (${d.resin}/${RESIN_PER_BATCH} por fornada)`,
+        button: 'RESINA',
+      };
+    }
+    return {
+      label: `Destilador primitivo — ${d.resin} resina, ${d.heat} lenha guardadas`,
+      button: 'DESTILADOR',
+    };
+  }
+
+  private interactDistiller(pl: PlacedStructure): void {
+    if (!pl.distiller) pl.distiller = initialDistiller();
+    const d = pl.distiller;
+    const creative = CREATIVE_MODE;
+    if (d.ready > 0 && this.inventory.recipiente > 0) {
+      d.ready--;
+      if (!creative) this.inventory.recipiente--;
+      sounds.tankPour(pl);
+      this.gainItem('combustivel', 1);
+      this.showTextPopup(
+        'Recipiente cheio de combustível refinado — despeje no tanque do barco a motor pela mochila, no leme',
+        'combustivel',
+      );
+      this.refreshCounts();
+      this.rebuildPlaced();
+      this.refreshPrompt();
+      this.save();
+      return;
+    }
+    if (d.distilling !== null) {
+      this.showTextPopup(
+        `A resina está destilando — faltam ${Math.ceil(d.distilling)}s de borbulha`,
+        'destilador',
+      );
+      return;
+    }
+    if (creative && d.ready < DISTILLER_READY_CAP) {
+      d.resin = Math.max(d.resin, RESIN_PER_BATCH);
+      d.heat = Math.max(d.heat, 1);
+    }
+    if (startDistilling(d)) {
+      sounds.distiller('borbulhando', pl);
+      this.showTextPopup('Fornalha acesa: a resina começou a destilar', 'destilador');
+      this.rebuildPlaced();
+      this.refreshPrompt();
+      this.save();
+      return;
+    }
+    if (d.resin >= RESIN_PER_BATCH && d.heat < DISTILLER_HEAT_CAP
+      && this.inventory.galho_seco > 0) {
+      if (!creative) this.inventory.galho_seco--;
+      d.heat++;
+      sounds.fuel(pl);
+      this.showTextPopup('Lenha seca na fornalha — agora destile', 'galho_seco');
+      this.refreshCounts();
+      this.rebuildPlaced();
+      this.refreshPrompt();
+      this.save();
+      return;
+    }
+    if (d.resin < DISTILLER_RESIN_CAP && this.inventory.resina > 0) {
+      if (!creative) this.inventory.resina--;
+      d.resin++;
+      sounds.collect('geral', pl);
+      this.showTextPopup(
+        `Resina na cuba (${d.resin}/${RESIN_PER_BATCH} por fornada)`,
+        'resina',
+      );
+      this.refreshCounts();
+      this.rebuildPlaced();
+      this.refreshPrompt();
+      this.save();
+      return;
+    }
+    this.showTextPopup(
+      d.ready > 0
+        ? 'O destilado está pronto — falta um recipiente vazio para encher'
+        : d.resin < RESIN_PER_BATCH
+          ? 'A cuba pede resina raspada das árvores (E mirando o tronco, com ferramenta de corte)'
+          : 'A fornalha pede lenha seca para aquecer a cuba',
+      'destilador',
+    );
+  }
+
+  /** Tempo passa nos destiladores: borbulha e fornada pronta. */
+  private updateDistillers(dt: number): void {
+    this.distillerBubbleT -= dt;
+    for (const pl of this.placed) {
+      if (pl.kind !== 'destilador' || !pl.distiller) continue;
+      if (pl.distiller.distilling === null) continue;
+      const result = advanceDistiller(pl.distiller, dt);
+      if (result.bubbling && this.distillerBubbleT <= 0) {
+        // Borbulhar nasce da fornada em curso, com resfriamento.
+        sounds.distiller('borbulhando', pl);
+        this.distillerBubbleT = 2.6;
+      }
+      if (result.finished) {
+        sounds.distiller('pronto', pl);
+        this.showTextPopup('Combustível destilado pronto no destilador!', 'combustivel');
+        this.rebuildPlaced();
+        this.refreshPrompt();
+        this.save();
+      }
+    }
+  }
+
+  /** Nível legível dos dois combustíveis do barco a motor. */
+  private motorTankLabel(pl: PlacedStructure): string {
+    const refined = normalizeRefined(pl.boat?.refined);
+    const wood = pl.boat?.fuel ?? 0;
+    return `tanque refinado ${tankPercent(refined)}%`
+      + ` (${Math.floor(refined)}/${BOAT_TANK_CAPACITY})`
+      + ` · lenha da caldeira ${formatBurnTime(wood)}`;
+  }
+
+  /** Despeja um recipiente cheio no tanque refinado (no leme). */
+  private pourRefinedIntoTank(): void {
+    const pl = this.boatAboard;
+    if (!pl?.boat || pl.kind !== 'barco_motor') return;
+    if (this.inventory.combustivel <= 0) return;
+    const result = pourContainerIntoTank(pl.boat.refined ?? 0);
+    if (!result.emptied) {
+      this.showTextPopup(
+        'O tanque está quase cheio — o recipiente despeja inteiro, sem desperdiçar',
+        'combustivel',
+      );
+      return;
+    }
+    pl.boat.refined = result.refined;
+    if (!CREATIVE_MODE) {
+      this.inventory.combustivel--;
+      this.inventory.recipiente++;
+    }
+    sounds.tankPour(pl);
+    this.showTextPopup(
+      `Tanque abastecido — ${this.motorTankLabel(pl)}`,
+      'combustivel',
+    );
+    this.refreshCounts();
+    this.refreshPanel();
+    this.refreshMotorControls();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Medidores dos navios e luzes do alarme conforme o estado. */
+  private refreshShipVisuals(): void {
+    const village = this.exploration.village;
+    if (!village) return;
+    advanceShipTanks(this.shipTanks, Date.now());
+    this.shipTanks.ships.forEach((ship, i) => {
+      village.setShipTankLevel(i, ship.level / SHIP_TANK_CAPACITY);
+    });
+    village.setShipAlarm(
+      shipAlarmActive(this.shipTanks, Date.now()), Date.now(),
+    );
+  }
+
+  private shipPrompt(index: number): { label: string; button: string } {
+    advanceShipTanks(this.shipTanks, Date.now());
+    const ship = this.shipTanks.ships[index];
+    const level = ship ? Math.floor(ship.level) : 0;
+    if (this.inventory.recipiente <= 0) {
+      return {
+        label: `Tanque do navio (${level}/${SHIP_TANK_CAPACITY}) — sem recipiente vazio para encher`,
+        button: 'NAVIO',
+      };
+    }
+    if (level < CONTAINER_FUEL_UNITS) {
+      return {
+        label: `Tanque do navio quase vazio (${level}/${SHIP_TANK_CAPACITY}) — repondo devagar`,
+        button: 'NAVIO',
+      };
+    }
+    return {
+      label: `Encher o recipiente no tanque do navio (${level}/${SHIP_TANK_CAPACITY}) — o sino do porto vai tocar`,
+      button: 'ENCHER',
+    };
+  }
+
+  /** Rouba combustível do navio: sino, luzes e tanque que baixa. */
+  private interactShip(index: number): void {
+    const ship = VILLAGE_SHIPS[index];
+    if (!ship) return;
+    const pos = { x: ship.tankX, y: 1.6, z: ship.tankZ };
+    if (this.inventory.recipiente <= 0) {
+      this.showTextPopup(
+        'O tanque do navio está cheio de combustível pronto — falta um recipiente vazio para encher',
+        'recipiente',
+      );
+      return;
+    }
+    const result = stealShipFuel(
+      this.shipTanks, index, Date.now(), CREATIVE_MODE,
+    );
+    if (!result.ok) {
+      this.showTextPopup(
+        'O tanque do navio está quase vazio — a reposição é lenta depois que mexem nele',
+        'combustivel',
+      );
+      this.refreshShipVisuals();
+      this.refreshPrompt();
+      return;
+    }
+    if (!CREATIVE_MODE) this.inventory.recipiente--;
+    sounds.shipSteal(pos);
+    this.gainItem('combustivel', 1);
+    if (result.alarm) {
+      sounds.portAlarm({ x: VILLAGE_PORT.x, y: 3, z: VILLAGE_PORT.z });
+      this.portAlarmSoundT = 3.2;
+      this.showTextPopup(
+        'Recipiente cheio — e o sino do porto disparou! As luzes do navio acenderam; o tanque vai demorar a repor',
+        'combustivel',
+      );
+    } else {
+      this.showTextPopup('Recipiente cheio de combustível do navio', 'combustivel');
+    }
+    this.refreshCounts();
+    this.refreshShipVisuals();
+    this.refreshPrompt();
+    this.save();
+  }
+
+  /** Alarme do porto em curso: sino repetindo e luzes piscando. */
+  private updatePortAlarm(dt: number): void {
+    if (this.islandId !== 'vila') return;
+    const now = Date.now();
+    const active = shipAlarmActive(this.shipTanks, now);
+    this.exploration.village?.setShipAlarm(active, now);
+    if (!active) return;
+    this.portAlarmSoundT -= dt;
+    if (this.portAlarmSoundT <= 0) {
+      sounds.portAlarm({ x: VILLAGE_PORT.x, y: 3, z: VILLAGE_PORT.z });
+      this.portAlarmSoundT = 3.2;
+    }
+  }
+
+  /**
+   * Raspar resina do tronco com ferramenta de corte (E mirando
+   * a árvore; clique continua cortando galho/tronco). Poucas
+   * porções por árvore e reposição lenta só longe — fonte ≠
+   * rendimento, como o galho fresco.
+   */
+  private harvestResinFromTree(index: number): void {
+    const tool = this.equipped();
+    if (!tool || !CUT_KINDS.includes(tool.kind)) return;
+    const spot = this.vegetation.treeSpots[index];
+    if (!spot) return;
+    const state = this.treeState.get(index)
+      ?? { hits: 0, felledUntil: 0, green: 0, greenUntil: 0, resinTaken: 0, resinUntil: 0 };
+    if (state.felledUntil > Date.now()) return;
+    const dist = Math.hypot(
+      this.lastPlayerPos.x - spot.x, this.lastPlayerPos.z - spot.z,
+    );
+    const resin = { taken: state.resinTaken, until: state.resinUntil };
+    if (resinAvailable(resin, Date.now(), dist) <= 0) {
+      this.showTextPopup(
+        'A resina desta árvore acabou — ela repõe devagar, com você longe',
+        'resina',
+      );
+      this.treeState.set(index, state);
+      return;
+    }
+    if (!CREATIVE_MODE) {
+      harvestResin(resin, Date.now(), dist);
+      state.resinTaken = resin.taken;
+      state.resinUntil = resin.until;
+    }
+    this.treeState.set(index, state);
+    sounds.resin(spot);
+    this.gainItem('resina', 1);
+    this.wearTool(tool, 0.012);
+    this.refreshPrompt();
+    this.save();
+  }
+
   /** Abastece a caldeira do barco a motor com lenha da mochila. */
   private refuelMotor(id: ItemId): void {
     const pl = this.boatAboard;
@@ -11821,6 +12320,7 @@ export class ResourceSystem {
       throttle, rudder.toFixed(2), this.motorBraking ? 1 : 0,
       Math.round(pl.boat.speed * 2),
       Math.round((pl.boat.fuel ?? 0) / 5),
+      Math.round(normalizeRefined(pl.boat.refined)),
     ].join('|');
     if (!force && key === this.motorUiKey) return;
     const wasHidden = this.motorUiKey === 'oculto' || this.motorUiKey === '';
@@ -11833,7 +12333,11 @@ export class ResourceSystem {
     const readout = document.getElementById('motor-readout');
     if (readout) {
       const speed = Math.abs(pl.boat.speed).toFixed(1).replace('.', ',');
-      const target = motorTargetSpeed(throttle);
+      const power = motorPower({
+        woodSeconds: pl.boat.fuel ?? 0,
+        refined: normalizeRefined(pl.boat.refined),
+      }, CREATIVE_MODE);
+      const target = motorTargetSpeed(throttle) * power;
       readout.innerHTML = '';
       const main = document.createElement('span');
       main.textContent = this.motorBraking
@@ -11842,7 +12346,7 @@ export class ResourceSystem {
       const small = document.createElement('small');
       small.textContent = CREATIVE_MODE
         ? `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · criativo sem consumo`
-        : `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · lenha ${formatBurnTime(pl.boat.fuel ?? 0)}`;
+        : `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · ${this.motorTankLabel(pl)}`;
       readout.append(main, small);
     }
     const rotor = document.getElementById('motor-wheel-rotor');
@@ -12513,32 +13017,46 @@ export class ResourceSystem {
         // timão guardado continua virando enquanto anda.
         const throttle = normalizeMotorThrottle(boat.throttle);
         const rudder = normalizeMotorRudder(boat.rudder);
+        // Camada 7: refinado primeiro (rende mais, anda
+        // melhor); lenha da caldeira é a reserva de sempre.
+        const tank = {
+          woodSeconds: boat.fuel ?? 0,
+          refined: normalizeRefined(boat.refined),
+        };
         const fueled = !wrecked && flood < 0.45
-          && (CREATIVE_MODE || (boat.fuel ?? 0) > 0);
+          && (CREATIVE_MODE || motorFuelSource(tank) !== 'nenhum');
         const braking = atHelm && this.motorBraking;
         const advanced = advanceMotorSpeed(boat.speed, throttle, dt, {
           fueled, braking, grounded: boat.grounded,
+          power: motorPower(tank, CREATIVE_MODE),
         });
         boat.speed = advanced.speed;
         motorDriving = advanced.running;
         if (advanced.running) {
           motorRunning = true;
           this.motorNoFuelWarned = false;
-          if (!CREATIVE_MODE && !braking) {
-            boat.fuel = Math.max(0, (boat.fuel ?? 0)
-              - dt * motorFuelRate(throttle, boat.speed));
-            if ((boat.fuel ?? 0) <= 0 && (atHelm || onDeck)) {
+          if (!braking) {
+            const consumed = consumeMotorFuel(
+              tank, throttle, boat.speed, dt, CREATIVE_MODE,
+            );
+            boat.fuel = tank.woodSeconds;
+            boat.refined = tank.refined;
+            if (consumed.emptied && (atHelm || onDeck)) {
               this.showTextPopup(
-                'A lenha da caldeira acabou — abasteça pela mochila',
+                consumed.source === 'refinado'
+                  && (boat.fuel ?? 0) > 0
+                  ? 'O refinado acabou — o motor caiu para a lenha da caldeira'
+                  : 'Combustível acabou — abasteça pela mochila (lenha na caldeira ou recipiente no tanque)',
                 'barco_motor',
               );
+              this.refreshPrompt();
             }
           }
         } else if (throttle !== 0 && !fueled && atHelm
           && !this.motorNoFuelWarned) {
           this.motorNoFuelWarned = true;
           this.showTextPopup(
-            'Caldeira sem lenha — abasteça pela mochila (galho seco/madeira)',
+            'Motor sem combustível — lenha na caldeira ou recipiente cheio no tanque, pela mochila',
             'barco_motor',
           );
         }
@@ -12569,7 +13087,11 @@ export class ResourceSystem {
         boat.speed *= Math.exp(-dt * (0.12 + flood * 0.85));
       }
       const maxSpeed = (pl.kind === 'barco' && atHelm && !input.run
-        ? 4.2 : spec.maxSpeed) * (1 - flood * 0.68);
+        ? 4.2 : spec.maxSpeed
+          * (isMotor ? motorPower({
+            woodSeconds: boat.fuel ?? 0,
+            refined: normalizeRefined(boat.refined),
+          }, CREATIVE_MODE) : 1)) * (1 - flood * 0.68);
       boat.speed = Math.max(
         -spec.maxReverseSpeed, Math.min(maxSpeed, boat.speed),
       );
@@ -12883,6 +13405,7 @@ export class ResourceSystem {
       workbench: placedKind === 'mesa'
         ? { mode: 'inventar', target: null, stored: [] } : undefined,
       press: placedKind === 'prensa_papel' ? initialPaperPress() : undefined,
+      distiller: placedKind === 'destilador' ? initialDistiller() : undefined,
     });
     this.rebuildPlaced();
     this.togglePanel(false);
@@ -12890,6 +13413,8 @@ export class ResourceSystem {
       placedKind === 'mesa' ? 'Mesa de trabalho colocada'
         : placedKind === 'prensa_papel'
           ? 'Prensa de papel colocada — mire nela e macere fibra'
+          : placedKind === 'destilador'
+            ? 'Destilador colocado — mire nele e ponha resina na cuba'
           : placedKind === 'torre_vigia'
             ? 'Torre de vigia colocada — suba pela escada da frente'
             : placedKind === 'abrigo_reforcado' ? 'Abrigo reforçado colocado'
@@ -13787,6 +14312,159 @@ export class ResourceSystem {
             g.add(sheet);
           }
         }
+      } else if (pl.kind === 'destilador') {
+        // Destilador primitivo (Camada 7): fornalha de pedra,
+        // cuba de metal sobre pés de madeira, serpentina que
+        // desce para o recipiente — e o estado visível: resina
+        // na cuba, chama/bolhas destilando, recipiente cheio.
+        const d = pl.distiller ?? initialDistiller();
+        const metalMat = new THREE.MeshStandardMaterial({
+          color: 0x9aa4ac, flatShading: true, roughness: 0.55,
+          metalness: 0.35,
+        });
+        const resinMat = new THREE.MeshStandardMaterial({
+          color: 0xd88a2e, flatShading: true, roughness: 0.45,
+          emissive: 0x5e3205, emissiveIntensity: 0.4,
+        });
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const leg = new THREE.Mesh(
+              new THREE.BoxGeometry(0.13, 0.78, 0.13), woodMat,
+            );
+            leg.position.set(sx * 0.62, 0.39, sz * 0.4);
+            leg.castShadow = true;
+            g.add(leg);
+          }
+        }
+        // Fornalha de pedra embaixo da cuba, boca para a frente.
+        for (const [fx, fz] of [[-0.45, 0], [0.45, 0], [0, -0.42]] as const) {
+          const stone = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.34, 0), stoneMat,
+          );
+          stone.position.set(fx, 0.24, fz);
+          stone.scale.y = 0.8;
+          stone.castShadow = true;
+          g.add(stone);
+        }
+        const mouth = new THREE.Mesh(
+          new THREE.BoxGeometry(0.5, 0.34, 0.1),
+          new THREE.MeshStandardMaterial({
+            color: 0x241a12, flatShading: true, roughness: 1,
+          }),
+        );
+        mouth.position.set(0, 0.24, 0.44);
+        g.add(mouth);
+        const distilling = d.distilling !== null;
+        if (distilling) {
+          const flame = new THREE.Mesh(
+            new THREE.ConeGeometry(0.19, 0.42, 7),
+            new THREE.MeshStandardMaterial({
+              color: 0xe87a2e, emissive: 0xb34d08,
+              emissiveIntensity: 1.6, flatShading: true,
+            }),
+          );
+          flame.position.set(0, 0.3, 0.4);
+          g.add(flame);
+          const light = new THREE.PointLight(0xff8a3a, 5, 7, 1.8);
+          light.position.set(0, 0.55, 0.55);
+          g.add(light);
+        } else if (d.heat > 0) {
+          for (let i = 0; i < Math.min(3, d.heat); i++) {
+            const log = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.05, 0.05, 0.55, 7), woodMat,
+            );
+            log.rotation.z = Math.PI / 2;
+            log.rotation.y = i * 0.5;
+            log.position.set(0, 0.16 + i * 0.07, 0.42);
+            log.castShadow = true;
+            g.add(log);
+          }
+        }
+        // Cuba de metal com tampa cônica.
+        const vat = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.52, 0.44, 0.62, 12), metalMat,
+        );
+        vat.position.y = 1.02;
+        vat.castShadow = true;
+        vat.receiveShadow = true;
+        g.add(vat);
+        const lid = new THREE.Mesh(
+          new THREE.ConeGeometry(0.5, 0.34, 12), metalMat,
+        );
+        lid.position.y = 1.5;
+        lid.castShadow = true;
+        g.add(lid);
+        if (d.resin > 0) {
+          const resin = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.44, 0.44, 0.06 + d.resin * 0.02, 12),
+            resinMat,
+          );
+          resin.position.y = 1.34;
+          g.add(resin);
+        }
+        if (distilling) {
+          for (let i = 0; i < 5; i++) {
+            const bubble = new THREE.Mesh(
+              new THREE.IcosahedronGeometry(0.05 + (i % 3) * 0.02, 0),
+              resinMat,
+            );
+            bubble.position.set(
+              Math.cos(i * 2.4) * 0.28, 1.42 + (i % 2) * 0.08,
+              Math.sin(i * 2.4) * 0.28,
+            );
+            g.add(bubble);
+          }
+        }
+        // Serpentina: tubo que sai da tampa, dobra e desce
+        // para o recipiente ao lado.
+        const pipe = (
+          a: THREE.Vector3, b: THREE.Vector3,
+        ): void => {
+          const dir = b.clone().sub(a);
+          const mesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.055, 0.055, dir.length(), 8),
+            metalMat,
+          );
+          mesh.position.copy(a).add(b).multiplyScalar(0.5);
+          mesh.quaternion.setFromUnitVectors(
+            new THREE.Vector3(0, 1, 0), dir.normalize(),
+          );
+          mesh.castShadow = true;
+          g.add(mesh);
+        };
+        pipe(new THREE.Vector3(0, 1.62, 0), new THREE.Vector3(0.72, 1.62, 0));
+        pipe(new THREE.Vector3(0.72, 1.62, 0), new THREE.Vector3(0.72, 0.78, 0));
+        const drip = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.035, 0.035, 0.16, 7), resinMat,
+        );
+        drip.position.set(0.72, 0.68, 0);
+        g.add(drip);
+        // Recipiente sob a saída: cheio (vermelho) quando há
+        // fornada pronta, vazio (metal) esperando.
+        const can = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.2, 0.23, 0.52, 10),
+          d.ready > 0
+            ? new THREE.MeshStandardMaterial({
+              color: 0xb8452e, flatShading: true, roughness: 0.6,
+            })
+            : metalMat,
+        );
+        can.position.set(0.72, 0.28, 0);
+        can.castShadow = true;
+        g.add(can);
+        if (d.ready > 1) {
+          for (let i = 1; i < Math.min(3, d.ready); i++) {
+            const extra = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.2, 0.23, 0.52, 10),
+              new THREE.MeshStandardMaterial({
+                color: 0xb8452e, flatShading: true, roughness: 0.6,
+              }),
+            );
+            extra.position.set(0.72 + i * 0.48, 0.28, 0.34);
+            extra.castShadow = true;
+            g.add(extra);
+          }
+        }
       } else if (pl.kind === 'mesa') {
         // Mesa de trabalho: tampo de tábuas, pernas e travessas.
         const topMat = new THREE.MeshStandardMaterial({ color: 0xa97c4c, flatShading: true, roughness: 1 });
@@ -14050,16 +14728,17 @@ export class ResourceSystem {
       if (pl.kind === 'lampiao' || isBoatKind(pl.kind)) continue;
       const kind: BillboardKind = isCampfireKind(pl.kind)
         ? 'fogueira'
-        : pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 'mesa' : 'abrigo';
+        : pl.kind === 'mesa' || pl.kind === 'prensa_papel'
+          || pl.kind === 'destilador' ? 'mesa' : 'abrigo';
       const big = pl.kind === 'abrigo_reforcado' || pl.kind === 'fogueira_grande';
       const tower = pl.kind === 'torre_vigia';
       const sprite = new BillboardSprite(kind, {
         x: pl.x, y: pl.y - 0.05, z: pl.z,
         width: tower ? 3.4
-          : (pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 2.4 : isCampfireKind(pl.kind) ? 2.2 : 3.6)
+          : (pl.kind === 'mesa' || pl.kind === 'prensa_papel' || pl.kind === 'destilador' ? 2.4 : isCampfireKind(pl.kind) ? 2.2 : 3.6)
             * (big ? 1.22 : 1),
         height: tower ? WATCHTOWER.billboardHeight
-          : (pl.kind === 'mesa' || pl.kind === 'prensa_papel' ? 1.15 : isCampfireKind(pl.kind) ? 1.7 : 2.5)
+          : (pl.kind === 'mesa' || pl.kind === 'prensa_papel' || pl.kind === 'destilador' ? 1.5 : isCampfireKind(pl.kind) ? 1.7 : 2.5)
             * (big ? 1.22 : 1),
       }, `estrutura-billboard-${pl.kind}`);
       sprite.setQuality(this.billboardQuality);
@@ -15532,15 +16211,19 @@ export class ResourceSystem {
     this.updateSwimCrossing(dt, playerPos);
     if (!this.active) return;
     this.updatePresses(dt);
+    this.updateDistillers(dt);
+    this.updatePortAlarm(dt);
     // Lampião/barco mirados (recolher/embarcar).
     this.aimedLamp = null;
     this.aimedBoat = null;
     this.aimedPress = null;
+    this.aimedDistiller = null;
     if (!this.boatAboard) {
       for (const pl of this.placed) {
         const isBoat = isBoatKind(pl.kind);
         if (pl.kind !== 'lampiao' && !isBoat
-          && !(pl.kind === 'prensa_papel' && !pl.collapsed)) continue;
+          && !(pl.kind === 'prensa_papel' && !pl.collapsed)
+          && !(pl.kind === 'destilador' && !pl.collapsed)) continue;
         tmpVec.set(pl.x, pl.y + (isBoat ? 0.5 : 0.55), pl.z)
           .sub(playerPos);
         const dist = tmpVec.length();
@@ -15549,6 +16232,7 @@ export class ResourceSystem {
         if (tmpVec.normalize().dot(tmpDir) > 0.8 || dist < 1.4) {
           if (pl.kind === 'lampiao') this.aimedLamp = pl;
           else if (pl.kind === 'prensa_papel') this.aimedPress = pl;
+          else if (pl.kind === 'destilador') this.aimedDistiller = pl;
           else this.aimedBoat = pl;
         }
       }
@@ -15560,7 +16244,7 @@ export class ResourceSystem {
     for (const pl of this.placed) {
       if (!pl.collapsed || (pl.kind !== 'mesa' && pl.kind !== 'prensa_papel'
         && pl.kind !== 'abrigo' && pl.kind !== 'abrigo_reforcado'
-        && pl.kind !== 'torre_vigia')) continue;
+        && pl.kind !== 'torre_vigia' && pl.kind !== 'destilador')) continue;
       tmpVec.set(pl.x, pl.y - (pl.drop ?? 0) + 0.4, pl.z).sub(playerPos);
       const dist = tmpVec.length();
       if (dist > reach + 0.7 || dist >= rubbleDist) continue;
@@ -15602,6 +16286,22 @@ export class ResourceSystem {
         && (wellDist < 2.3 || tmpVec.normalize().dot(tmpDir) > 0.55);
     } else {
       this.aimedWell = false;
+    }
+    // Tanque dos navios do porto (Camada 7): válvula/mangueira
+    // alcançável do píer, mirado ou bem perto — como o poço.
+    this.aimedShip = null;
+    if (this.islandId === 'vila' && !this.boatAboard && !this.deckBoat) {
+      for (const [i, ship] of VILLAGE_SHIPS.entries()) {
+        if (this.savedFire[`vila:navio:${i}`]?.consumed
+          || this.fireNodes.get(`vila:navio:${i}`)?.consumed) continue;
+        tmpVec.set(ship.tankX, 1.7, ship.tankZ).sub(playerPos);
+        const shipDist = tmpVec.length();
+        if (shipDist <= 4.6
+          && (shipDist < 2.6 || tmpVec.normalize().dot(tmpDir) > 0.5)) {
+          this.aimedShip = i;
+          break;
+        }
+      }
     }
     this.refreshPrompt();
 

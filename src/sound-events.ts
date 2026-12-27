@@ -92,6 +92,9 @@ export const SOUND_EVENTS = [
   // Camada 6 · v13: casco acompanhando a onda e construção
   // queimando desmoronando com madeiras despencando
   'barco-onda', 'construcao-desmoronando', 'madeira-despencando',
+  // Camada 7 · v1: resina, destilador, tanque e roubo no porto
+  'coleta-resina', 'destilador-borbulhando', 'destilador-pronto',
+  'tanque-abastecer', 'navio-roubar', 'porto-alarme',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

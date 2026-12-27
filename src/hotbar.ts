@@ -25,9 +25,12 @@ export function emptyHotbar(): HotbarEntry[] {
 
 function sameEntry(a: HotbarEntry, b: HotbarEntry): boolean {
   if (a === null || b === null) return a === b;
-  // Concha cheia e vazia são o mesmo recipiente na mão.
+  // Concha cheia/vazia e recipiente cheio/vazio são o mesmo
+  // recipiente na mão (Camada 7).
   const norm = (e: Exclude<HotbarEntry, null>): string =>
-    e.kind === 'item' && e.id === 'concha_agua' ? 'item:concha' : `${e.kind}:${e.id}`;
+    e.kind === 'item' && e.id === 'concha_agua' ? 'item:concha'
+      : e.kind === 'item' && e.id === 'combustivel' ? 'item:recipiente'
+        : `${e.kind}:${e.id}`;
   return norm(a) === norm(b);
 }
 
@@ -53,7 +56,8 @@ export function normalizeHotbar(
     } else if (entry.kind === 'item' && itemIds.has(entry.id)) {
       normalized = {
         kind: 'item',
-        id: (entry.id === 'concha_agua' ? 'concha' : entry.id) as ItemId,
+        id: (entry.id === 'concha_agua' ? 'concha'
+          : entry.id === 'combustivel' ? 'recipiente' : entry.id) as ItemId,
       };
     }
     if (!normalized) continue;
@@ -80,7 +84,9 @@ export function placeHotbarEntry(
   const at = Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(index)));
   const normalized: HotbarEntry = entry.kind === 'item' && entry.id === 'concha_agua'
     ? { kind: 'item', id: 'concha' }
-    : entry;
+    : entry.kind === 'item' && entry.id === 'combustivel'
+      ? { kind: 'item', id: 'recipiente' }
+      : entry;
   const existing = next.findIndex((slot) => sameEntry(slot, normalized));
   if (existing >= 0 && existing !== at) {
     next[existing] = next[at];

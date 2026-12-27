@@ -78,6 +78,9 @@ export const FUEL_SPECS: Partial<Record<ItemId, FuelSpec>> = {
   madeira: { seconds: 420, ash: 0.45, heat: 1.15, tinder: 0.15 },
   tabua: { seconds: 360, ash: 0.38, heat: 1.05, tinder: 0.2 },
   couro: { seconds: 180, ash: 0.18, heat: 0.65, tinder: 0.1 },
+  // Resina (Camada 7): pega fácil e arde forte — mas o destino
+  // dela é o destilador; queimar na fogueira é desperdício.
+  resina: { seconds: 120, ash: 0.05, heat: 1.1, tinder: 0.6 },
 };
 
 export function fuelSpec(item: ItemId): FuelSpec | null {
