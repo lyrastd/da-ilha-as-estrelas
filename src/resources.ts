@@ -117,6 +117,10 @@ import {
 } from './campfire';
 import { creativeStockValue } from './creative';
 import { VILLAGE_SHIPS, type VillageSupportHit } from './village';
+import {
+  IMPORTED_SHIP_INDEX, buildImportedShip, updateImportedShip,
+  type ImportedShipVisual,
+} from './ship-model';
 import { VillageNpcs, type NpcPerformanceSettings } from './npcs';
 import {
   NPC_DEFINITIONS, askNpcName, normalizeKnownNpcIds,
@@ -321,7 +325,7 @@ export interface ActiveProject {
 export interface PlacedStructure {
   kind: PlacedKind;
   x: number; y: number; z: number; rot: number;
-  /** Identidade do navio da vila (0/1, v3): tanque e vaga dele. */
+  /** Identidade do navio da vila (0/1 anteriores, 2 importado v14): tanque e vaga dele. */
   shipIndex?: number;
   /** Legado: epoch ms em que o fogo apagava (migra para combustível). */
   until?: number;
@@ -1342,6 +1346,8 @@ export class ResourceSystem {
     furled: THREE.Mesh;
     base: Float32Array;
   }>();
+  /** Navio importado (v14): velas/bandeiras animadas por código. */
+  private importedShipVisuals = new Map<PlacedStructure, ImportedShipVisual>();
   private sailSoundT = 0;
   /** Resfriamento do borbulhar audível e do sino do alarme. */
   private distillerBubbleT = 0;
@@ -1882,7 +1888,7 @@ export class ResourceSystem {
     // renasce outro; voltar com ele não duplica.
     let shipTank: TravelerState['shipTank'] = null;
     if (boat?.kind === 'navio'
-      && (boat.shipIndex === 0 || boat.shipIndex === 1)) {
+      && (boat.shipIndex !== undefined && boat.shipIndex >= 0 && boat.shipIndex < VILLAGE_SHIPS.length)) {
       const tank = this.shipTanks.ships[boat.shipIndex];
       if (tank) {
         shipTank = {
@@ -2029,7 +2035,7 @@ export class ResourceSystem {
       state.boat.boat.anchor = undefined;
       if (cargoLog) state.boat.boat.cargoLogId = cargoLog.id;
       if (state.boat.kind === 'navio'
-        && (state.boat.shipIndex === 0 || state.boat.shipIndex === 1)) {
+        && (state.boat.shipIndex !== undefined && state.boat.shipIndex >= 0 && state.boat.shipIndex < VILLAGE_SHIPS.length)) {
         // Mesmo navio nunca duas vezes na mesma ilha.
         this.placed = this.placed.filter((pl) => !(
           pl.kind === 'navio' && pl.shipIndex === state.boat!.shipIndex
@@ -4575,7 +4581,7 @@ export class ResourceSystem {
             const placed: PlacedStructure = {
               kind: pl.kind,
               shipIndex: pl.kind === 'navio'
-                && (pl.shipIndex === 0 || pl.shipIndex === 1)
+                && (pl.shipIndex !== undefined && pl.shipIndex >= 0 && pl.shipIndex < VILLAGE_SHIPS.length)
                 ? pl.shipIndex : undefined,
               x,
               y: sameLayout && Number.isFinite(pl.y) ? pl.y : terrainHeight(x, z),
@@ -11932,6 +11938,31 @@ export class ResourceSystem {
     return this.handState();
   }
 
+  /** Bichos para bancada (v14): espécies, sexo e importados. */
+  benchAnimals(): Record<string, unknown> {
+    return this.wildlife.benchAnimals();
+  }
+
+  /** Bancada v14: os três navios do porto, importado incluso. */
+  benchShips(): Record<string, unknown> {
+    this.ensureVillageShips();
+    return {
+      island: this.islandId,
+      ships: this.placed
+        .filter((pl) => pl.kind === 'navio')
+        .map((pl) => ({
+          index: pl.shipIndex,
+          imported: pl.shipIndex === IMPORTED_SHIP_INDEX,
+          visualLoaded: this.importedShipVisuals.has(pl),
+          triangles: this.importedShipVisuals.get(pl)?.triangles ?? null,
+          x: pl.x, y: pl.y, z: pl.z, rot: pl.rot,
+          sail: pl.boat?.sail ?? null,
+          level: pl.shipIndex !== undefined
+            ? this.shipTanks.ships[pl.shipIndex]?.level : null,
+        })),
+    };
+  }
+
   /** Moradores da vila para bancada (v10). */
   npcState(): Record<string, unknown> | null {
     return this.npcs?.stats() ?? null;
@@ -13129,8 +13160,8 @@ export class ResourceSystem {
     const seen = new Set<number>();
     this.placed = this.placed.filter((pl) => {
       if (pl.kind !== 'navio') return true;
-      if (pl.shipIndex !== 0 && pl.shipIndex !== 1) {
-        const free = [0, 1].find((i) => !seen.has(i)
+      if (pl.shipIndex === undefined || pl.shipIndex < 0 || pl.shipIndex >= VILLAGE_SHIPS.length) {
+        const free = VILLAGE_SHIPS.map((_, i) => i).find((i) => !seen.has(i)
           && !this.placed.some((other) => other !== pl
             && other.kind === 'navio' && other.shipIndex === i));
         if (free === undefined) return false;
@@ -13166,7 +13197,7 @@ export class ResourceSystem {
     });
   }
 
-  /** Navio colocado pelo índice (0/1), onde ele estiver. */
+  /** Navio colocado pelo índice, onde ele estiver. */
   private shipPlaced(index: number): PlacedStructure | null {
     return this.placed.find(
       (pl) => pl.kind === 'navio' && pl.shipIndex === index,
@@ -13192,7 +13223,7 @@ export class ResourceSystem {
   /** Navio consumido/desmontado não renasce na vaga. */
   private markShipDestroyed(pl: PlacedStructure): void {
     if (pl.kind !== 'navio'
-      || (pl.shipIndex !== 0 && pl.shipIndex !== 1)) return;
+      || pl.shipIndex === undefined || pl.shipIndex < 0 || pl.shipIndex >= VILLAGE_SHIPS.length) return;
     const tank = this.shipTanks.ships[pl.shipIndex];
     if (tank) {
       tank.destroyed = true;
@@ -13843,12 +13874,18 @@ export class ResourceSystem {
    */
   private syncShipSailVisual(pl: PlacedStructure): void {
     if (pl.kind !== 'navio' || !pl.boat) return;
-    const visual = this.shipSailVisuals.get(pl);
-    if (!visual) return;
     const burned = pl.burnedParts ?? [];
     const usable = !burned.includes('vela') && !burned.includes('mastro');
     const sail = normalizeShipSail(pl.boat.sail);
     const amount = usable ? sail.amount : 0;
+    const imported = this.importedShipVisuals.get(pl);
+    if (imported) {
+      updateImportedShip(
+        imported, amount, this.weatherWind, performance.now() * 0.001,
+      );
+    }
+    const visual = this.shipSailVisuals.get(pl);
+    if (!visual) return;
     visual.cloth.visible = usable && amount > 0.015;
     visual.furled.visible = usable;
     const rollScale = 1 - amount * 0.72;
@@ -15476,6 +15513,7 @@ export class ResourceSystem {
     this.shipGaugeFills.clear();
     this.shipAlarmVisuals.clear();
     this.shipSailVisuals.clear();
+    this.importedShipVisuals.clear();
     this.placedBillboards.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
@@ -15802,6 +15840,10 @@ export class ResourceSystem {
         // válvula. Tudo acompanha o casco (onda, rumo, fogo).
         const side = shipTankSide(pl.shipIndex ?? 0);
         const burned = new Set(pl.burnedParts ?? []);
+        // v14: terceiro casco é o modelo importado (Kenney CC0)
+        // ao lado dos anteriores; convés/timão/tanque/alarme
+        // seguem os do jogo, nas mesmas medidas e recursos.
+        const imported = pl.shipIndex === IMPORTED_SHIP_INDEX;
         const hullMat = new THREE.MeshStandardMaterial({
           color: scorched(0x7a4a26, burnMark(pl, 'casco')),
           flatShading: true, roughness: 1,
@@ -15851,7 +15893,24 @@ export class ResourceSystem {
         // cinta lateral e faixas de tábua — navio de verdade.
         hullMat.vertexColors = true;
         hullMat.side = THREE.DoubleSide;
-        if (!burned.has('casco')) {
+        if (imported && !burned.has('casco')) {
+          void buildImportedShip().then((visual) => {
+            if (!visual) {
+              // GLB falhou: reserva é o casco anterior, nunca
+              // um navio invisível sem os recursos.
+              g.add(buildHullGroup({
+                ...SHIP_HULL_PROFILE, railRadius: 0.09,
+              }, hullMat, mastMat));
+              return;
+            }
+            if (burned.has('vela') || burned.has('mastro')) {
+              for (const sail of visual.sails) sail.node.visible = false;
+            }
+            this.importedShipVisuals.set(pl, visual);
+            g.add(visual.group);
+          });
+        }
+        if (!imported && !burned.has('casco')) {
           g.add(buildHullGroup({
             ...SHIP_HULL_PROFILE, railRadius: 0.09,
           }, hullMat, mastMat));
@@ -15871,15 +15930,18 @@ export class ResourceSystem {
         // Convés andável moldado pelo casco (v9): chega à
         // popa e afila na proa, sem faltar nem vazar.
         if (!burned.has('conves')) g.add(buildShipDeckGroup(deckY, deckMat));
-        // Cabine atrás do leme, com janelas e telhado.
-        addBox(cabinMat, 2.9, 1.9, 3.4, 0, deckY + 0.95, -3.4, 'cabine');
-        addBox(roofMat, 3.25, 0.22, 3.8, 0, deckY + 2.02, -3.4, 'cabine');
-        for (const sx of [-1, 1]) {
-          for (const wz of [-4.35, -3.4, -2.45]) {
-            addBox(darkMat, 0.06, 0.62, 0.62, sx * 1.47, deckY + 1.2, wz, 'cabine');
+        // Cabine atrás do leme, com janelas e telhado (no
+        // importado, a cabine é a do modelo).
+        if (!imported) {
+          addBox(cabinMat, 2.9, 1.9, 3.4, 0, deckY + 0.95, -3.4, 'cabine');
+          addBox(roofMat, 3.25, 0.22, 3.8, 0, deckY + 2.02, -3.4, 'cabine');
+          for (const sx of [-1, 1]) {
+            for (const wz of [-4.35, -3.4, -2.45]) {
+              addBox(darkMat, 0.06, 0.62, 0.62, sx * 1.47, deckY + 1.2, wz, 'cabine');
+            }
           }
+          addBox(darkMat, 0.72, 1.45, 0.07, 0, deckY + 0.74, -1.68, 'cabine');
         }
-        addBox(darkMat, 0.72, 1.45, 0.07, 0, deckY + 0.74, -1.68, 'cabine');
         // Timão: pedestais laterais e roda no centro; o lugar
         // de quem pilota (z −1,35) fica livre para desembarcar.
         for (const sx of [-1, 1]) {
@@ -15905,20 +15967,20 @@ export class ResourceSystem {
         );
         mast.position.set(0, deckY + 3.2, 1.6);
         mast.castShadow = true;
-        if (!burned.has('mastro')) g.add(mast);
+        if (!imported && !burned.has('mastro')) g.add(mast);
         const yard = new THREE.Mesh(
           new THREE.CylinderGeometry(0.05, 0.05, 4.4, 7), mastMat,
         );
         yard.rotation.z = Math.PI / 2;
         yard.position.set(0, deckY + 5.5, 1.6);
-        if (!burned.has('mastro')) g.add(yard);
+        if (!imported && !burned.has('mastro')) g.add(yard);
         const furled = new THREE.Mesh(
           new THREE.CylinderGeometry(0.17, 0.17, 4.1, 8), sailMat,
         );
         furled.rotation.z = Math.PI / 2;
         furled.position.set(0, deckY + 5.28, 1.6);
         furled.castShadow = true;
-        if (!burned.has('vela') && !burned.has('mastro')) g.add(furled);
+        if (!imported && !burned.has('vela') && !burned.has('mastro')) g.add(furled);
         // Pano desenrolado (v8): nasce preso na verga e desce
         // conforme amount; syncShipSailVisual enche/murcha o
         // tecido conforme o vento real do clima.
@@ -15928,8 +15990,8 @@ export class ResourceSystem {
         cloth.position.set(0, deckY + 5.42, 1.6);
         cloth.castShadow = true;
         cloth.visible = false;
-        if (!burned.has('vela') && !burned.has('mastro')) g.add(cloth);
-        this.shipSailVisuals.set(pl, {
+        if (!imported && !burned.has('vela') && !burned.has('mastro')) g.add(cloth);
+        if (!imported) this.shipSailVisuals.set(pl, {
           cloth,
           furled,
           base: new Float32Array(
@@ -15944,7 +16006,7 @@ export class ResourceSystem {
             flatShading: true, roughness: 0.5,
           }),
         );
-        alarmLamp.position.set(0, deckY + 6.62, 1.6);
+        alarmLamp.position.set(0, imported ? 8.55 : deckY + 6.62, imported ? -0.42 : 1.6);
         g.add(alarmLamp);
         const alarmLight = new THREE.PointLight(0xff3a24, 0, 34, 1.6);
         alarmLight.position.copy(alarmLamp.position);

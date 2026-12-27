@@ -19,11 +19,16 @@ import {
   RIDEABLE, animalBackSupport, animalBodyTopOffset,
   carriedRidePoint, initialRideBalance, isRideable,
   rideLocalOffset, rideReactionDelay, stepRideBalance,
+  animalSexLabel, isDomestic, isFlyingBird,
   type AnimalBody, type AnimalBrushZone, type AnimalObstacle,
-  type AnimalTemperament,
+  type AnimalSex, type AnimalTemperament,
   type AnimalWaterState, type BuriedSpot, type DigStroke,
   type HoleCell, type RootObstacle, type SoilLayer, type Species,
 } from './animals';
+import {
+  createImportedAnimal, loadAnimalModels,
+  type ImportedAnimalVisual,
+} from './animal-models';
 import { CONFIG } from './config';
 import { hourOfDay, START_HOUR, sunState } from './daynight';
 import {
@@ -123,6 +128,10 @@ type AnimalState =
 
 interface Animal {
   species: Species;
+  /** Sexo do indivíduo: nome/detalhe; boi/vaca troca o modelo. */
+  sex: AnimalSex;
+  /** Visual importado (v14); null = procedural de reserva. */
+  imported: ImportedAnimalVisual | null;
   /** Índice na espécie e grupo social (vara/bando/cardume). */
   index: number;
   groupId: number;
@@ -306,6 +315,12 @@ const CARCASS_DIMS: Record<Species, {
   borboleta: { len: 0.4, wid: 0.2, hgt: 0.15, cy: 0.05, headZ: 0.22 },
   onca: { len: 1.55, wid: 0.72, hgt: 0.78, cy: 0.52, headZ: 0.82 },
   javali: { len: 1.6, wid: 0.95, hgt: 0.95, cy: 0.62, headZ: 0.85 },
+  cachorro: { len: 1.05, wid: 0.55, hgt: 0.62, cy: 0.42, headZ: 0.58 },
+  gato: { len: 0.85, wid: 0.45, hgt: 0.5, cy: 0.34, headZ: 0.48 },
+  papagaio: { len: 0.85, wid: 0.5, hgt: 0.62, cy: 0.44, headZ: 0.46 },
+  cobra: { len: 1.5, wid: 0.4, hgt: 0.28, cy: 0.16, headZ: 0.72 },
+  macaco: { len: 1.0, wid: 0.55, hgt: 0.72, cy: 0.46, headZ: 0.54 },
+  boi: { len: 2.1, wid: 1.05, hgt: 1.35, cy: 0.88, headZ: 1.12 },
 };
 
 function buildCarcassOverlays(
@@ -313,7 +328,7 @@ function buildCarcassOverlays(
   mat: THREE.Material,
 ): { meat: THREE.Group; skeleton: THREE.Group } {
   const d = CARCASS_DIMS[species];
-  const bird = species === 'gaivota' || species === 'garca';
+  const bird = isFlyingBird(species);
   // Carne exposta POR ESPÉCIE (v25, pedido do Thiago): o corpo
   // sem couro/depenado continua sendo aquele bicho — peito com
   // quilha na ave, presunto/ombro no porco, pescoço em S na
@@ -1227,6 +1242,103 @@ function buildAnimalModel(
       }
       break;
     }
+    case 'cachorro':
+    case 'gato':
+    case 'macaco':
+    case 'boi': {
+      // Quadrúpede de reserva (o importado cobre no jogo):
+      // corpo, cabeça, orelhas/chifres, pernas e cauda.
+      const dims = {
+        cachorro: { body: 0xc98a4e, belly: 0xe8c9a0, h: 0.42, len: 0.52 },
+        gato: { body: 0x8a8f96, belly: 0xc9ced4, h: 0.34, len: 0.42 },
+        macaco: { body: 0x7a5a3e, belly: 0xd8b896, h: 0.46, len: 0.44 },
+        boi: { body: 0x8a6a52, belly: 0xc9a88a, h: 0.88, len: 0.85 },
+      }[species];
+      add('body', mergedMesh([
+        [sph(0.5), dims.body, 0, dims.h, 0, 0, 0, 0,
+          dims.len * 0.72, dims.h * 0.72, dims.len],
+        [sph(0.5), dims.belly, 0, dims.h * 0.82, dims.len * 0.18, 0, 0, 0,
+          dims.len * 0.55, dims.h * 0.5, dims.len * 0.7],
+      ], mat));
+      add('head', mergedMesh([
+        [sph(0.5), dims.body, 0, 0, 0, 0, 0, 0,
+          dims.len * 0.5, dims.h * 0.52, dims.len * 0.55],
+        [sph(0.5), dims.belly, 0, -dims.h * 0.12, dims.len * 0.3, 0, 0, 0,
+          dims.len * 0.34, dims.h * 0.3, dims.len * 0.34],
+        [sph(0.045), 0x241a10, -dims.len * 0.2, dims.h * 0.12, dims.len * 0.42],
+        [sph(0.045), 0x241a10, dims.len * 0.2, dims.h * 0.12, dims.len * 0.42],
+        ...(species === 'boi'
+          ? [
+            [cone(0.05, 0.44), 0xe8dcc0, -0.3, 0.24, -0.02, -0.4, 0, 0.95],
+            [cone(0.05, 0.44), 0xe8dcc0, 0.3, 0.24, -0.02, -0.4, 0, -0.95],
+          ] as PartSpec[]
+          : [
+            [cone(0.07, 0.2), dims.body, -dims.len * 0.24, dims.h * 0.34, -0.04, -0.2, 0, 0.3],
+            [cone(0.07, 0.2), dims.body, dims.len * 0.24, dims.h * 0.34, -0.04, -0.2, 0, -0.3],
+          ] as PartSpec[]),
+      ], mat), 0, dims.h * 1.28, dims.len * 0.92);
+      for (const front of [true, false]) {
+        for (const side of [-1, 1]) {
+          const leg = mergedMesh([
+            [cyl(0.055, 0.04, dims.h * 0.95), dims.body,
+              0, -dims.h * 0.48, 0],
+            [box(0.11, 0.06, 0.17), dims.belly, 0, -dims.h * 0.95, 0.04],
+          ], mat);
+          add(
+            front ? (side < 0 ? 'legFL' : 'legFR')
+              : (side < 0 ? 'legBL' : 'legBR'),
+            leg, side * dims.len * 0.34, dims.h * 0.95,
+            front ? dims.len * 0.55 : -dims.len * 0.55,
+          );
+        }
+      }
+      add('tail', mergedMesh([
+        [cyl(0.03, 0.018, dims.len * 0.8), dims.body,
+          0, dims.len * 0.24, -dims.len * 0.2, 0.85],
+      ], mat), 0, dims.h * 1.05, -dims.len * 0.92);
+      break;
+    }
+    case 'papagaio': {
+      add('body', mergedMesh([
+        [sph(0.3), 0x3f9e4d, 0, 0.36, 0, -0.25, 0, 0, 0.72, 0.95, 1],
+        [sph(0.22), 0x57b864, 0, 0.44, 0.14, -0.2, 0, 0, 0.66, 0.8, 0.9],
+        [box(0.16, 0.04, 0.52), 0x2e6db0, 0, 0.24, -0.42, 0.5],
+      ], mat));
+      add('head', mergedMesh([
+        [sph(0.17), 0x57b864, 0, 0, 0],
+        [cone(0.09, 0.24), 0xe8d8c8, 0, -0.05, 0.18, 2.2],
+        [sph(0.04), 0x14240f, -0.11, 0.05, 0.1],
+        [sph(0.04), 0x14240f, 0.11, 0.05, 0.1],
+      ], mat), 0, 0.66, 0.24);
+      for (const side of [-1, 1]) {
+        add(side < 0 ? 'wingL' : 'wingR', mergedMesh([
+          [sph(0.3), 0x2e7d3a, side * 0.24, 0, -0.05, 0, side * -0.2, 0,
+            0.9, 0.16, 1.1],
+        ], mat), side * 0.14, 0.46, 0.02);
+        add(side < 0 ? 'legL' : 'legR', mergedMesh([
+          [cyl(0.02, 0.016, 0.24), 0x5d6a72, 0, -0.12, 0],
+          [box(0.13, 0.025, 0.18), 0x5d6a72, 0, -0.24, 0.04],
+        ], mat), side * 0.09, 0.24, 0.02);
+      }
+      break;
+    }
+    case 'cobra': {
+      add('body', mergedMesh([
+        [sph(0.34), 0x5d7a3a, 0, 0.15, -0.1, 0, 0, 0, 0.62, 0.42, 1.9],
+        [sph(0.28), 0x6e8a44, 0.1, 0.14, -0.55, 0, 0.4, 0, 0.55, 0.38, 1.5],
+        [box(0.2, 0.04, 0.7), 0x3e5526, 0, 0.27, -0.12, 0.04],
+      ], mat));
+      add('head', mergedMesh([
+        [sph(0.17), 0x6e8a44, 0, 0, 0, 0, 0, 0, 0.85, 0.6, 1.2],
+        [sph(0.04), 0x1e2a10, -0.09, 0.06, 0.1],
+        [sph(0.04), 0x1e2a10, 0.09, 0.06, 0.1],
+        [box(0.025, 0.012, 0.2), 0xc93a3a, 0, -0.02, 0.28],
+      ], mat), 0, 0.24, 0.62);
+      add('tail', mergedMesh([
+        [cone(0.09, 0.7), 0x5d7a3a, 0, 0.1, -0.3, -Math.PI / 2 - 0.1],
+      ], mat), 0.05, 0.06, -0.75);
+      break;
+    }
     case 'borboleta': {
       add('body', mergedMesh([
         [cyl(0.035, 0.025, 0.42), 0x3d2c4a, 0, 0, 0, Math.PI / 2],
@@ -1285,8 +1397,7 @@ export class Wildlife {
         || animal.state === 'preso') continue;
       const pos = animal.group.position;
       const dist = Math.hypot(pos.x - x, pos.z - z);
-      const bird = animal.species === 'gaivota'
-        || animal.species === 'garca';
+      const bird = isFlyingBird(animal.species);
       const startleRange = (bird ? 46 : 30)
         * (0.75 + animal.temperament.reaction * 0.6);
       if (dist < startleRange && animal.species !== 'peixe') {
@@ -1387,6 +1498,12 @@ export class Wildlife {
 
   constructor(private cb: Layer4Callbacks, deferred = false) {
     this.group.name = 'vida-selvagem';
+    // Modelos importados (v14): carregam em paralelo; quem já
+    // nasceu procedural troca de visual ao chegarem, e quem
+    // nascer depois já nasce importado. Falha = procedural.
+    void loadAnimalModels().then(() => {
+      for (const animal of this.animals) this.attachImported(animal);
+    });
     this.group.add(this.buriedGroup);
     if (!deferred) {
       const steps = this.constructSteps();
@@ -1598,7 +1715,7 @@ export class Wildlife {
     if (animal.state === 'voar') {
       // Ave em voo livre: os pés são a altitude absoluta dela,
       // não o solo embaixo — buraco/monte não movem a ave.
-      if (animal.species === 'gaivota' || animal.species === 'garca') {
+      if (isFlyingBird(animal.species)) {
         return animal.flyY;
       }
       return this.groundHeightAt(
@@ -2554,9 +2671,37 @@ export class Wildlife {
 
   // --- Animais ---------------------------------------------------------------
 
+  /** Nome do indivíduo conforme o sexo (cachorro/cadela…). */
+  private sexLabel(animal: Animal): string {
+    return animalSexLabel(animal.species, animal.sex);
+  }
+
+  /**
+   * Troca o visual procedural pelo importado (v14), escondendo
+   * as partes vivas do procedural — carcaça continua dele.
+   */
+  private attachImported(animal: Animal): void {
+    if (animal.imported) return;
+    const visual = createImportedAnimal(animal.species, animal.sex);
+    if (!visual) return;
+    animal.imported = visual;
+    animal.group.add(visual.group);
+    if (animal.state === 'morto') {
+      this.applyCarcassStage(animal);
+    } else {
+      for (const [name, part] of Object.entries(animal.parts)) {
+        if (name !== 'carcassMeat' && name !== 'carcassSkeleton') {
+          part.visible = false;
+        }
+      }
+    }
+  }
+
   private habitatOk(species: Species, x: number, z: number): boolean {
-    // Bicho da vila não nasce nem mora dentro de casa/porto.
-    if (ACTIVE_ISLAND === 'vila' && insideVillageBuiltArea(x, z)) return false;
+    // Doméstico mora na vila: rua, praça e quintal são casa
+    // dele (colisor de parede continua barrando a entrada).
+    if (ACTIVE_ISLAND === 'vila' && insideVillageBuiltArea(x, z)
+      && !isDomestic(species)) return false;
     if (!habitatOk(species, terrainHeight(x, z), terrainSlope(x, z))) return false;
     const coast = coastMetrics(x, z);
     switch (species) {
@@ -2584,10 +2729,33 @@ export class Wildlife {
         return coast.inland > 16;
       case 'javali':
         return coast.inland > 12;
+      case 'cachorro':
+      case 'gato':
+      case 'papagaio':
+        // Doméstico: vila e arredores, nunca praia distante.
+        return ACTIVE_ISLAND === 'vila' && coast.inland > 2;
+      case 'cobra':
+        return coast.inland > 6;
+      case 'macaco':
+        return coast.inland > 12;
+      case 'boi':
+        return coast.inland > 8;
     }
   }
 
   private initialSpots(species: Species): { x: number; z: number }[] {
+    if (isDomestic(species)) {
+      // Doméstico nasce na vila, perto das casas (v14): pontos
+      // fixos ao redor da praça/ruas, fora das paredes.
+      const count = ACTIVE_PROFILE.faunaCounts[species] ?? 0;
+      const anchors = [
+        { x: -6, z: 30 }, { x: 7, z: 38 }, { x: -11, z: 44 },
+        { x: 12, z: 28 }, { x: 3, z: 18 }, { x: -4, z: 54 },
+      ];
+      const offset = species === 'gato' ? 2 : species === 'papagaio' ? 4 : 0;
+      return Array.from({ length: count }, (_, i) =>
+        anchors[(i + offset) % anchors.length]);
+    }
     return initialAnimalSpots(
       species, ACTIVE_PROFILE.faunaCounts[species] ?? SPECIES[species].count, CONFIG.seed,
       CONFIG.player.spawn, terrainHeight, terrainSlope,
@@ -2662,6 +2830,9 @@ export class Wildlife {
       lagarto: [1.05, 0.25], cabra: [1.02, 0.18],
       garca: [1.02, 0.16], borboleta: [1.15, 0.3],
       onca: [1.08, 0.14], javali: [1.12, 0.16],
+      cachorro: [1.05, 0.18], gato: [1.02, 0.16],
+      papagaio: [1.05, 0.16], cobra: [1.08, 0.2],
+      macaco: [1.05, 0.16], boi: [1.06, 0.14],
     };
     const [base, spread] = scaleBase[species];
     const scale = base + rng() * spread;
@@ -2684,8 +2855,14 @@ export class Wildlife {
       makeRng(CONFIG.seed ^ (0x7e57 + index * 104729 + species.length * 7919)),
     );
     const heading = species === 'gaivota' && index === 2 ? Math.PI / 2 : rng() * Math.PI * 2;
+    // Sexo alternado por índice com sorteio: grupo misto de
+    // verdade (boi e vaca juntos no pasto, cachorro e cadela
+    // na vila), determinístico pela seed.
+    const sex: AnimalSex = (index + (rng() < 0.5 ? 0 : 1)) % 2 === 0
+      ? 'macho' : 'femea';
     const animal: Animal = {
-      species, index, groupId: animalGroupId(species, index),
+      species, sex, imported: null,
+      index, groupId: animalGroupId(species, index),
       temperament, suspicion: 0, identified: false, reactionT: null,
       fleeT: 0, fleeDistance: 0, genericAlertT: 0,
       pendingAlarmT: null, pendingAlarmStrength: 0,
@@ -2723,6 +2900,7 @@ export class Wildlife {
       hostileCalmT: 0, threatWarned: false,
     };
     this.placeOnGround(animal, 0, true);
+    this.attachImported(animal);
     this.animateAnimal(animal, 0, flying ? SPECIES[species].walkSpeed : 0);
     return animal;
   }
@@ -2747,7 +2925,7 @@ export class Wildlife {
         'YXZ',
       ));
     } else if (animal.state === 'voar') {
-      const bird = animal.species === 'gaivota' || animal.species === 'garca';
+      const bird = isFlyingBird(animal.species);
       if (bird) {
         // Voo livre (v20): altitude absoluta integrada no
         // update; aqui só assenta o corpo nela. Cavar embaixo
@@ -2798,7 +2976,7 @@ export class Wildlife {
       animal.group.position.y = ground;
       const alignAmount = animal.state === 'morto' ? 0.9
         : animal.species === 'porco' || animal.species === 'cabra' ? 0.82
-        : animal.species === 'gaivota' || animal.species === 'garca' ? 0.8
+        : isFlyingBird(animal.species) ? 0.8
         : 0.95;
       targetQ = groundAlignQuaternion(x, z, alignAmount, animal.heading);
       if (animal.state === 'morto') {
@@ -2836,7 +3014,7 @@ export class Wildlife {
             this.spawnDust(
               new THREE.Vector3(x, desiredY + 0.12, z), 12,
             );
-            if (animal.species === 'gaivota' || animal.species === 'garca'
+            if (isFlyingBird(animal.species)
               || animal.species === 'borboleta') {
               animal.state = 'voar';
               animal.timer = Math.max(animal.timer, 7);
@@ -3013,7 +3191,7 @@ export class Wildlife {
       // em voo e, se o jogador entrar na periferia, muda a rota.
       if (mate.state === 'fugir' || mate.state === 'preso') continue;
       if (mate.state === 'voar'
-        && mate.species !== 'gaivota' && mate.species !== 'garca') continue;
+        && !isFlyingBird(mate.species)) continue;
       const dist = Math.hypot(
         mate.group.position.x - animal.group.position.x,
         mate.group.position.z - animal.group.position.z,
@@ -3175,7 +3353,7 @@ export class Wildlife {
           ? 'A onça-pintada identificou você — corra ou se defenda!'
           : animal.species === 'javali'
             ? 'O javali vai investir — saia da frente ou se defenda!'
-            : `O ${spec.label.toLowerCase()} se defendeu — recue!`,
+            : `O ${this.sexLabel(animal).toLowerCase()} se defendeu — recue!`,
         animal.species,
       );
     }
@@ -3464,8 +3642,7 @@ export class Wildlife {
         if (animal.gazeTimer <= 0) {
           // Ave pousada varre mais largo e mais seguido (v10):
           // olho de ave não fica parado olhando um ponto só.
-          const bird = animal.species === 'gaivota'
-            || animal.species === 'garca';
+          const bird = isFlyingBird(animal.species);
           const scan = animal.species === 'caranguejo' ? 0.9
             : animal.species === 'peixe' || animal.species === 'borboleta' ? 0.7
             : bird ? 1.45
@@ -3498,8 +3675,7 @@ export class Wildlife {
       animal.gazeTimer -= dt;
       if (animal.gazeTimer <= 0) {
         // Em voo a varredura é mais larga e rápida (v10).
-        const bird = animal.species === 'gaivota'
-          || animal.species === 'garca';
+        const bird = isFlyingBird(animal.species);
         animal.gazeTarget = animal.heading
           + (animal.rng() * 2 - 1) * (bird ? 1.35 : 1.15);
         animal.gazeTimer = bird
@@ -3511,7 +3687,7 @@ export class Wildlife {
     // O olhar vira com taxa própria: cabeça rápida em gaivota,
     // lenta em tartaruga, e temperamento arisco vira antes.
     const gazeRate = (animal.species === 'tartaruga' ? 1.15
-      : animal.species === 'gaivota' || animal.species === 'garca' ? 5.2
+      : isFlyingBird(animal.species) ? 5.2
       : animal.species === 'caranguejo' ? 2.2
       : animal.species === 'borboleta' ? 4
       : animal.species === 'lagarto' ? 3
@@ -3535,7 +3711,7 @@ export class Wildlife {
         const urgency = clamp(1.25 - distPlayer / (spec.visionRange * 0.9), 0.45, 1.25)
           * (playerSpeed > 6 ? 0.72 : 1);
         animal.reactionT = Math.max(
-          animal.species === 'gaivota' || animal.species === 'garca'
+          isFlyingBird(animal.species)
             ? 0.03 : 0.14,
           animal.temperament.responseDelay
             * (0.7 + animal.rng() * 0.75)
@@ -3913,7 +4089,7 @@ export class Wildlife {
       if (animal.species === 'tartaruga') {
         return h > -1.1 && h < 2.2 && coastMetrics(x, z).sandiness > 0.2;
       }
-      if (animal.species === 'gaivota' || animal.species === 'garca') {
+      if (isFlyingBird(animal.species)) {
         return h > -1.4 && h < 3.6;
       }
       if (animal.species === 'lagarto') return h > -0.65 && h < 13.9;
@@ -3924,7 +4100,7 @@ export class Wildlife {
     const feetAt = (x: number, z: number) => animal.species === 'peixe'
       ? pos.y - spec.bodyHeight * animal.scale
       : flying
-        ? (animal.species === 'gaivota' || animal.species === 'garca'
+        ? (isFlyingBird(animal.species)
           ? animal.flyY
           : this.groundHeightAt(x, z) + animal.flyHeight - 0.22)
         : this.groundHeightAt(x, z);
@@ -3953,7 +4129,7 @@ export class Wildlife {
       const sensitivity = animal.species === 'caranguejo' ? 0.55
         : animal.species === 'lagarto' ? 0.5
         : animal.species === 'tartaruga' ? 0.85
-        : animal.species === 'gaivota' || animal.species === 'garca' ? 0.8
+        : isFlyingBird(animal.species) ? 0.8
         : 1;
       return 1 - (1 - zoneFactor) * sensitivity;
     };
@@ -4034,7 +4210,7 @@ export class Wildlife {
     const turn = this.angleDelta(animal.heading, targetFacing);
     const swimming = currentWater.state === 'nadar' || currentWater.state === 'flutuar';
     const turnRate = (animal.species === 'tartaruga' ? 1.15
-      : flying && (animal.species === 'gaivota' || animal.species === 'garca')
+      : flying && (isFlyingBird(animal.species))
         ? (animal.state === 'fugir' || animal.identified ? 2.3 : 1.55)
       : animal.species === 'porco' || animal.species === 'cabra' ? 2.5
       : animal.species === 'peixe' ? 3.4
@@ -4136,7 +4312,7 @@ export class Wildlife {
       : animal.species === 'tartaruga' ? 0.42
       : animal.species === 'caranguejo' ? 0.3
       : animal.species === 'lagarto' ? lerp(0.34, 0.58, fleeBlend)
-      : animal.species === 'gaivota' || animal.species === 'garca'
+      : isFlyingBird(animal.species)
         ? (flying ? 2.5 : 0.4)
       : animal.species === 'borboleta' ? 0.5
       : 0.58;
@@ -4402,7 +4578,7 @@ export class Wildlife {
       heading: animal.heading,
     };
     this.cb.popup(
-      `Você subiu no ${SPECIES[animal.species].label.toLowerCase()}`,
+      `Você subiu no ${this.sexLabel(animal).toLowerCase()}`,
       animal.species,
     );
   }
@@ -4733,6 +4909,7 @@ export class Wildlife {
           animal.flashT > 0 ? 0x7a1a10
             : animal.singed > 0 ? 0x2a1408 : 0x000000,
         );
+        animal.imported?.setFlash(animal.flashT > 0, animal.singed);
       }
 
       if (animal.state === 'sumido') {
@@ -4789,7 +4966,7 @@ export class Wildlife {
         || animal.airborne
         // Ave com o jogador se aproximando reage em tempo real,
         // inclusive em voo (v20): nada de esperar o tick longe.
-        || ((animal.species === 'gaivota' || animal.species === 'garca')
+        || ((isFlyingBird(animal.species))
           && distPlayer < spec.visionRange * 1.8);
       const simDt = this.simScheduler.tick(
         animalIndex, dt, distPlayer, urgent,
@@ -4824,7 +5001,7 @@ export class Wildlife {
         && holeDepth >= TRAP_DEPTH) {
         animal.state = 'preso';
         this.cb.discover('fosso');
-        this.cb.popup(`${spec.label} preso no fosso!`, animal.species);
+        this.cb.popup(`${this.sexLabel(animal)} preso no fosso!`, animal.species);
       }
       if (animal.state === 'preso') {
         if (holeDepth < TRAP_DEPTH) {
@@ -4919,7 +5096,7 @@ export class Wildlife {
         // Borboleta recolhe à noite, escondida na flora.
         animal.group.visible = !night;
       }
-      if (animal.species === 'gaivota' || animal.species === 'garca'
+      if (isFlyingBird(animal.species)
         || animal.species === 'borboleta') {
         if (night && !fleeing && animal.species !== 'borboleta'
           && animal.state === 'voar') {
@@ -4977,6 +5154,18 @@ export class Wildlife {
             // Voo inicial de sinal de vida: cruza a vista do
             // spawn em linha, longe e alto, antes de circular.
             moveDir = { x: Math.sin(animal.heading), z: Math.cos(animal.heading) };
+          } else if (calm && animal.species === 'papagaio') {
+            // Papagaio doméstico circula a vila e os telhados.
+            const dx = pos.x - 0;
+            const dz = pos.z - 34;
+            const ring = Math.hypot(dx, dz) || 1;
+            const radial = (ring - 24) / 18;
+            moveDir = {
+              x: dz / ring - (dx / ring) * radial,
+              z: -dx / ring - (dz / ring) * radial,
+            };
+            const l = Math.hypot(moveDir.x, moveDir.z) || 1;
+            moveDir = { x: moveDir.x / l, z: moveDir.z / l };
           } else if (calm) {
             const ring = Math.hypot(pos.x, pos.z) || 1;
             const tx = pos.z / ring;
@@ -5197,6 +5386,17 @@ export class Wildlife {
       // ficou para trás volta para a vara/bando/cardume; o alvo
       // de andar é um lugar ao redor do centro do grupo, não um
       // ponto qualquer do habitat — bicho prefere os seus.
+      // Cachorro doméstico: calmo e com gente perto, acompanha
+      // a alguns metros, abanando — sem colar nem fugir.
+      if (animal.species === 'cachorro' && !animal.wounded
+        && distPlayer > 3.2 && distPlayer < 15) {
+        animal.state = 'andar';
+        animal.target = {
+          x: playerPos.x + Math.sin(this.elapsed * 0.4 + animal.phase) * 2.6,
+          z: playerPos.z + Math.cos(this.elapsed * 0.4 + animal.phase) * 2.6,
+        };
+        animal.timer = Math.max(animal.timer, 2);
+      }
       const centroid = this.groupCentroid(animal);
       const groupDist = centroid
         ? Math.hypot(centroid.x - pos.x, centroid.z - pos.z)
@@ -5274,6 +5474,22 @@ export class Wildlife {
    */
   private animateAnimal(animal: Animal, dt: number, speed: number): void {
     const p = animal.parts;
+    if (animal.imported && animal.state !== 'morto') {
+      const spec = SPECIES[animal.species];
+      animal.imported.update(dt, {
+        speed: animal.speed,
+        walkSpeed: spec.walkSpeed,
+        fleeSpeed: spec.fleeSpeed,
+        state: animal.state,
+        alert: animal.alertPose,
+        distracted: animal.distractedT > 0,
+        flying: animal.state === 'voar',
+        swimming: animal.waterState === 'nadar'
+          || animal.waterState === 'flutuar',
+        phase: animal.phase,
+        elapsed: this.elapsed,
+      });
+    }
     if (dt <= 0) animal.speed = speed;
     else if (speed <= 0.05) animal.speed = lerp(animal.speed, 0, Math.min(1, dt * 6));
     const moving = animal.speed > 0.05 && animal.state !== 'morto';
@@ -5382,7 +5598,7 @@ export class Wildlife {
           + (moving ? Math.sin(phase * 0.5) * 0.04 : 0);
         p.body.rotation.x = -alert * 0.12;
       }
-    } else if (animal.species === 'gaivota' || animal.species === 'garca') {
+    } else if (isFlyingBird(animal.species)) {
       // Postura de voo (v10): corpo deitado na horizontal,
       // pescoço/cabeça na linha do corpo e patas para trás.
       // flightPose transiciona com taxa limitada: decolando
@@ -5631,6 +5847,28 @@ export class Wildlife {
       if (p.tail) p.tail.rotation.y += w * 0.5 * shake;
     }
   }
+  /** Bancada v14: bichos vivos, sexo, visual importado e custo. */
+  benchAnimals(): Record<string, unknown> {
+    const list = this.animals.map((a) => ({
+      species: a.species,
+      sex: a.sex,
+      label: this.sexLabel(a),
+      state: a.state,
+      x: Number(a.group.position.x.toFixed(1)),
+      y: Number(a.group.position.y.toFixed(2)),
+      z: Number(a.group.position.z.toFixed(1)),
+      imported: a.imported !== null,
+      triangles: a.imported?.triangles ?? 0,
+      visible: a.group.visible,
+    }));
+    return {
+      total: list.length,
+      imported: list.filter((a) => a.imported).length,
+      trianglesImported: list.reduce((sum, a) => sum + a.triangles, 0),
+      animals: list,
+    };
+  }
+
   // --- Caça e coleta ---------------------------------------------------------
 
   /** Bicho vivo mirado dentro do alcance, o mais bem alinhado. */
@@ -5741,7 +5979,7 @@ export class Wildlife {
       best.group.visible = false;
       best.respawnAt = Date.now() + (240 + best.rng() * 180) * 1000;
       this.cb.popup(
-        `${spec.label} caiu com as asas chamuscadas`,
+        `${this.sexLabel(best)} caiu com as asas chamuscadas`,
         best.species,
       );
       this.cb.save();
@@ -5761,8 +5999,8 @@ export class Wildlife {
       this.animateAnimal(best, 0, 0);
       this.cb.popup(
         spec.yields.length
-          ? `${spec.label} abatido — ${carcassPrompt(best.carcassParts[0], best.species).toLowerCase()}`
-          : `${spec.label} abatido`,
+          ? `${this.sexLabel(best)} abatido — ${carcassPrompt(best.carcassParts[0], best.species).toLowerCase()}`
+          : `${this.sexLabel(best)} abatido`,
         best.species,
       );
       this.cb.save();
@@ -5773,11 +6011,11 @@ export class Wildlife {
         : coat === 'casco' ? 'casco chamuscado'
         : coat === 'escama' ? 'escamas chamuscadas' : 'pele chamuscada';
       this.cb.popup(
-        `Queimou o ${spec.label.toLowerCase()} — ${coatLabel}, ele fugiu`,
+        `Queimou o ${this.sexLabel(best).toLowerCase()} — ${coatLabel}, ele fugiu`,
         best.species,
       );
     } else {
-      this.cb.popup(`Acertou: ${spec.label.toLowerCase()}`, best.species);
+      this.cb.popup(`Acertou: ${this.sexLabel(best).toLowerCase()}`, best.species);
     }
   }
 
@@ -5853,7 +6091,7 @@ export class Wildlife {
         best = animal;
       }
     }
-    return best ? SPECIES[best.species].label : null;
+    return best ? this.sexLabel(best) : null;
   }
 
   /**
@@ -5960,6 +6198,16 @@ export class Wildlife {
       else part.visible = true;
     }
     animal.material.color.setHex(stage === 'sem_couro' ? 0xd9a08e : 0xffffff);
+    if (animal.imported) {
+      animal.imported.setCarcassStage(stage);
+      if (stage === 'inteira') {
+        // Inteira é o importado deitado; procedural só volta
+        // na carne/esqueleto.
+        for (const [name, part] of Object.entries(animal.parts)) {
+          part.visible = false;
+        }
+      }
+    }
     if (stage === 'esqueleto') {
       // Esqueleto persiste no chão até coletar os ossos: sem
       // prazo de validade nem renascimento por cima dele.
@@ -5971,8 +6219,11 @@ export class Wildlife {
   private restoreAliveVisual(animal: Animal): void {
     animal.detailVisible = undefined;
     for (const [name, part] of Object.entries(animal.parts)) {
-      part.visible = name !== 'carcassMeat' && name !== 'carcassSkeleton';
+      part.visible = !animal.imported
+        && name !== 'carcassMeat' && name !== 'carcassSkeleton';
     }
+    animal.imported?.setCarcassStage('vivo');
+    animal.imported?.setFlash(false, 0);
     animal.singed = 0;
     animal.material.color.setHex(0xffffff);
     animal.material.emissive.setHex(0x000000);
