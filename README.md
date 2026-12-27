@@ -2360,3 +2360,43 @@ update dos oito ~0,2 ms/quadro na CPU da bancada. Closes em
 do jogador, morador andando). Inconclusivo até o olho do Thiago:
 leitura/proporção do modelo importado ao lado da mão realista,
 sensação da rotina/percepção e sons no aparelho dele.
+
+## Camada 7 · v11 — moradores: pés, desvio, fluidez e percepção
+
+Correções apontadas pelo Thiago (modelo e sincronia
+andar/velocidade aprovados, preservados): o pé afundava até meia
+canela porque praça e caminhos têm topo acima do terreno cru
+(praça +0,12, caminho +0,09 sobre o trecho) e o morador lia só
+o terreno — `villageSurfaceHeightAt` (village.ts) devolve a
+superfície pisável e o pé lê o máximo de terreno/plataforma/
+superfície. Nadando contra o poço: a repulsão radial equilibrava
+com o rumo; obstáculo à frente ganha componente tangencial e o
+morador contorna poço/banca/casa (e desvia de lado de outro
+morador de frente). Animação travando: Y exibido suavizado sem
+degrau ao trocar de superfície (sai o cache de 0,4 m), dt do
+mixer em média móvel curta, timeScale do andar suavizado
+(sincronia preservada na média), crossfade na ordem certa e
+sombra de esqueleto só a menos de 38 m.
+
+Combinação aprovada — inteligência de espaço e percepção real:
+o morador percebe pelo mesmo processo (cone ~124° + alerta que
+acumula por proximidade/temperamento, atrás não percebe) bichos
+conforme o bicho (onça/javali ou bicho atacando: foge para a
+porta de casa ou para o lado oposto, mais rápido; porco/cabra
+mansos: para e olha), outros moradores (cumprimenta de perto,
+fuga de outro à vista contagia o alerta), clima (chuva abrigar
+na porta de casa, tempestade com prioridade maior) e o jogador
+(como na v10). Acontecimento passou, o plano expira/cancela e a
+rotina recalcula. Base de tarefas preparada sem implementar
+tarefa: plano corrente com tipo/prioridade/motivo/destino/ttl
+(`NpcPlan`, `setNpcPlan`, `cancelNpcPlan` em npc-logic.ts) —
+rotina e reações já passam por ele; fluxo programado adaptável
+futuro entra como plano a mais. Bichos percebidos vêm de
+`wildlife.perceivedAnimals()`, chuva local de `rainHere` na
+praça. Selo Camada 7 · v11.
+Prioridades de reação (refinamento do Thiago): ataque a si mesmo
+(100, emergência imediata) > ataque a outro NPC/jogador (90) >
+fuga de outro morador (88) > presença hostil (85) > clima
+(tempestade 70, chuva 55) > olhar bicho manso (30) > presença de
+outro morador/cumprimento (20) > rotina. Emergência interrompe
+abrigo, aceno e observação em curso.

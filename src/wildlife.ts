@@ -4162,6 +4162,24 @@ export class Wildlife {
   }
 
   /** Estado dos hostis e do tato para bancada/estatística (v11). */
+  /** Bichos vivos para a percepção dos moradores (v11). */
+  perceivedAnimals(): Array<{
+    x: number; z: number; species: string;
+    hostile: boolean; attacking: boolean; fleeing: boolean;
+  }> {
+    return this.animals
+      .filter((a) => a.state !== 'morto' && a.state !== 'sumido'
+        && a.species !== 'peixe')
+      .map((a) => ({
+        x: a.group.position.x,
+        z: a.group.position.z,
+        species: a.species,
+        hostile: hostileProfile(a.species) !== null,
+        attacking: a.state === 'atacar' || a.aggressionT > 0,
+        fleeing: a.state === 'fugir',
+      }));
+  }
+
   hostileState(): Array<Record<string, unknown>> {
     return this.animals
       .filter((a) => hostileProfile(a.species)

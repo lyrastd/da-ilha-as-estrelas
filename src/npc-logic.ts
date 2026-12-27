@@ -147,6 +147,61 @@ export const NPC_SIGHT_RANGE = 18;
 /** Meio-ângulo do cone (rad): ~124° de campo total. */
 export const NPC_SIGHT_HALF_ANGLE = 1.08;
 
+/**
+ * Base de tarefas (v11, desenho do Thiago): plano corrente com
+ * prioridade, motivo e destino — cancelar e recalcular são
+ * operações do plano. Tarefas com fluxos programados adaptáveis
+ * ficam para futuramente; a rotina e as reações já passam por
+ * aqui, então a tarefa futura entra como um plano a mais.
+ */
+export type NpcPlanKind =
+  | 'rotina' | 'fugir' | 'abrigo' | 'observar' | 'cumprimentar';
+export interface NpcPlan {
+  kind: NpcPlanKind;
+  /** Maior vence (prioridades do Thiago): ataque a si 100 >
+   * ataque a outro 90 > presença hostil 85 > clima 70/55 >
+   * olhar bicho 30 > presença de morador 20 > rotina 0.
+   * Emergência interrompe o resto. */
+  priority: number;
+  reason: string;
+  targetX: number;
+  targetZ: number;
+  /** Tempo de vida do plano (s); rotina não expira. */
+  ttl: number;
+}
+export const routinePlan = (): NpcPlan => ({
+  kind: 'rotina', priority: 0, reason: 'rotina',
+  targetX: 0, targetZ: 0, ttl: Infinity,
+});
+/** Propõe plano: só entra se vencer o corrente (ou ele expirou). */
+export function setNpcPlan(state: NpcState, plan: NpcPlan): boolean {
+  if (plan.priority < state.plan.priority && state.plan.ttl > 0) {
+    return false;
+  }
+  state.plan = plan;
+  return true;
+}
+/** Cancela o plano corrente e volta à rotina (recalcular depois). */
+export function cancelNpcPlan(state: NpcState, _reason = ''): void {
+  state.plan = routinePlan();
+  if (state.mode === 'andando') {
+    state.mode = 'parado';
+    state.timer = Math.min(state.timer, 0.6);
+  }
+}
+
+/** Bicho percebido pelo morador (posição/espécie/estado). */
+export interface NpcPerceivedAnimal {
+  x: number; z: number; species: string;
+  hostile: boolean; attacking: boolean; fleeing: boolean;
+}
+/** Mundo ao redor percebido neste avanço (clima e bichos). */
+export interface NpcWorld {
+  animals?: readonly NpcPerceivedAnimal[];
+  /** Chuva local 0..1 sobre a vila. */
+  rain?: number;
+}
+
 export interface NpcState {
   defIndex: number;
   x: number;
@@ -171,6 +226,12 @@ export interface NpcState {
   stepAccum: number;
   /** Velocidade real do último avanço (animação/passo leem). */
   speedNow: number;
+  /** Plano corrente (base de tarefas: cancelar/recalcular). */
+  plan: NpcPlan;
+  /** Alerta acumulado vendo perigo (percepção como processo). */
+  alert: number;
+  /** Espera antes de cumprimentar outro morador de novo. */
+  socialCooldown: number;
 }
 
 export interface NpcObstacle { x: number; z: number; radius: number }
@@ -178,6 +239,8 @@ export interface NpcObstacle { x: number; z: number; radius: number }
 export interface NpcEvents {
   /** Percebeu o jogador agora (presença/aceno soa aqui). */
   greeted: boolean;
+  /** Reação nova ao espaço/clima/bicho (som de presença aqui). */
+  reaction: NpcPlanKind | null;
   /** Passos completados neste avanço (pé no chão). */
   steps: number;
 }
@@ -199,6 +262,9 @@ export function createNpcState(defIndex: number): NpcState {
     greetCooldown: 0,
     stepAccum: 0,
     speedNow: 0,
+    plan: routinePlan(),
+    alert: 0,
+    socialCooldown: 0,
   };
 }
 
@@ -293,12 +359,13 @@ export function advanceNpc(
   state: NpcState, dt: number,
   player: { x: number; z: number; speed: number },
   obstacles: readonly NpcObstacle[],
-  others: readonly { x: number; z: number }[],
+  others: readonly { x: number; z: number; planKind?: NpcPlanKind }[],
   night: boolean,
   roll: () => number = Math.random,
+  world: NpcWorld = {},
 ): NpcEvents {
   const def = NPC_DEFINITIONS[state.defIndex];
-  const events: NpcEvents = { greeted: false, steps: 0 };
+  const events: NpcEvents = { greeted: false, reaction: null, steps: 0 };
   state.speedNow = 0;
   state.greetCooldown = Math.max(0, state.greetCooldown - dt);
 
@@ -315,7 +382,7 @@ export function advanceNpc(
     events.greeted = true;
   }
 
-  if (state.noticedT > 0) {
+  if (state.noticedT > 0 && state.plan.priority < 85) {
     state.noticedT -= dt;
     turnToward(state, Math.atan2(player.x - state.x, player.z - state.z), dt);
     if (state.noticedT <= 0) {
@@ -325,8 +392,139 @@ export function advanceNpc(
     return events;
   }
 
-  // À noite o destino é a porta de casa; de dia, a rota.
-  let target = NPC_WAYPOINTS[night ? def.home : state.target];
+  // Inteligência de espaço (v11): percebe bichos, clima e os
+  // outros moradores pelo mesmo processo (cone + alerta que
+  // acumula), e o plano corrente muda — fugir, abrigar, olhar —
+  // cancelando e recalculando conforme o acontecimento passa.
+  state.socialCooldown = Math.max(0, state.socialCooldown - dt);
+  if (state.plan.ttl !== Infinity) state.plan.ttl -= dt;
+  const sees = (x: number, z: number, range: number): number => {
+    const d = Math.hypot(x - state.x, z - state.z);
+    if (d > range) return -1;
+    const bearing = Math.atan2(x - state.x, z - state.z);
+    return d < 2.2
+      || Math.abs(angleDelta(bearing, state.yaw)) <= NPC_SIGHT_HALF_ANGLE
+      ? d : -1;
+  };
+  const homeWp = NPC_WAYPOINTS[def.home];
+  let danger: NpcPerceivedAnimal | null = null;
+  let dangerDist = Infinity;
+  let curious: NpcPerceivedAnimal | null = null;
+  for (const animal of world.animals ?? []) {
+    const d = sees(animal.x, animal.z, animal.hostile ? 24 : 13);
+    if (d < 0) continue;
+    if (animal.hostile || animal.attacking) {
+      if (d < dangerDist) { danger = animal; dangerDist = d; }
+    } else if (animal.species === 'porco' || animal.species === 'cabra') {
+      if (!curious && d < 9) curious = animal;
+    }
+  }
+  // Outro morador fugindo à vista: alerta contagia.
+  const otherFleeing = others.some(
+    (o) => o.planKind === 'fugir' && sees(o.x, o.z, 18) >= 0,
+  );
+  // Prioridade da emergência: atacando ele mesmo (perto) acima
+  // de atacando outro (NPC/jogador, mais longe), acima da mera
+  // presença hostil.
+  const dangerPriority = !danger ? 0
+    : danger.attacking && dangerDist < 7 ? 100
+    : danger.attacking ? 90 : 85;
+  if (danger) {
+    const rate = (dangerPriority === 100 ? 6
+      : dangerPriority === 90 ? 2.6 : 0.9)
+      * (1.4 - Math.min(1, dangerDist / 24)) * def.temperament;
+    state.alert = Math.min(1, state.alert + rate * dt);
+  } else if (otherFleeing) {
+    state.alert = Math.min(1, state.alert + 0.8 * dt);
+  } else {
+    state.alert = Math.max(0, state.alert - dt * 0.12);
+  }
+  const rain = world.rain ?? 0;
+  if ((danger && state.alert >= 0.55) || (otherFleeing && state.alert >= 0.7)) {
+    // Foge para a porta de casa se ela afasta do perigo; senão,
+    // para o lado oposto ao bicho.
+    const awayX = danger ? state.x + (state.x - danger.x) * 2 : homeWp.x;
+    const awayZ = danger ? state.z + (state.z - danger.z) * 2 : homeWp.z;
+    const homeAway = !danger || Math.hypot(homeWp.x - danger.x, homeWp.z - danger.z)
+      > dangerDist + 4;
+    const was = state.plan.kind;
+    if (setNpcPlan(state, {
+      kind: 'fugir', priority: danger ? dangerPriority : 88,
+      reason: !danger ? 'morador-fugindo'
+        : dangerPriority === 100 ? `ataque-a-si:${danger.species}`
+        : dangerPriority === 90 ? `ataque-a-outro:${danger.species}`
+        : `bicho:${danger.species}`,
+      targetX: homeAway ? homeWp.x : awayX,
+      targetZ: homeAway ? homeWp.z : awayZ,
+      ttl: 6,
+    }) && was !== 'fugir') {
+      events.reaction = 'fugir';
+      state.mode = 'andando';
+    } else if (state.plan.kind === 'fugir') {
+      state.plan.ttl = 6;
+      state.mode = 'andando';
+    }
+  } else if (rain > 0.35 && state.plan.kind !== 'fugir') {
+    const was = state.plan.kind;
+    if (setNpcPlan(state, {
+      kind: 'abrigo', priority: rain > 0.7 ? 70 : 55,
+      reason: rain > 0.7 ? 'tempestade' : 'chuva',
+      targetX: homeWp.x, targetZ: homeWp.z, ttl: 4,
+    }) && was !== 'abrigo') {
+      events.reaction = 'abrigo';
+      state.mode = 'andando';
+    } else if (state.plan.kind === 'abrigo') {
+      state.plan.ttl = 4;
+    }
+  } else if (curious && state.plan.kind === 'rotina'
+    && state.mode !== 'andando') {
+    // Bicho manso por perto: para e olha, sem sair da rotina.
+    if (setNpcPlan(state, {
+      kind: 'observar', priority: 30, reason: `bicho:${curious.species}`,
+      targetX: curious.x, targetZ: curious.z, ttl: 2.4,
+    })) {
+      events.reaction = 'observar';
+      state.mode = 'olhando';
+      state.timer = 2.4;
+    }
+  }
+  // Plano expirado ou acontecimento passou: cancela e recalcula.
+  if (state.plan.kind !== 'rotina' && state.plan.ttl <= 0) {
+    cancelNpcPlan(state, 'expirou');
+  }
+  if (state.plan.kind === 'observar' || state.plan.kind === 'cumprimentar') {
+    turnToward(state,
+      Math.atan2(state.plan.targetX - state.x, state.plan.targetZ - state.z),
+      dt);
+    return events;
+  }
+  // Cumprimenta morador próximo de frente, de vez em quando.
+  if (state.plan.kind === 'rotina' && state.mode !== 'andando'
+    && state.socialCooldown <= 0) {
+    const near = others.find((o) => sees(o.x, o.z, 3.2) >= 0);
+    if (near && setNpcPlan(state, {
+      kind: 'cumprimentar', priority: 20, reason: 'morador-perto',
+      targetX: near.x, targetZ: near.z, ttl: 1.4,
+    })) {
+      state.socialCooldown = 25 + roll() * 20;
+      state.mode = 'acenando';
+      state.timer = 1.4;
+      events.reaction = 'cumprimentar';
+      turnToward(state, Math.atan2(near.x - state.x, near.z - state.z), dt);
+      return events;
+    }
+  }
+
+  // À noite o destino é a porta de casa; de dia, a rota. Plano
+  // de fuga/abrigo manda no destino enquanto durar.
+  const planTarget = state.plan.kind === 'fugir'
+    || state.plan.kind === 'abrigo'
+    ? { x: state.plan.targetX, z: state.plan.targetZ,
+        activity: 'parado' as NpcActivity, faceYaw: null }
+    : null;
+  let target: { x: number; z: number; activity: NpcActivity;
+    faceYaw: number | null } = planTarget
+    ?? NPC_WAYPOINTS[night ? def.home : state.target];
 
   if (state.mode !== 'andando') {
     state.timer -= dt;
@@ -342,12 +540,12 @@ export function advanceNpc(
         state.timer = 14 + roll() * 18;
         return events;
       }
-      if (!night) {
+      if (!night && !planTarget) {
         state.routeIndex = (state.routeIndex + 1) % def.route.length;
         state.target = def.route[state.routeIndex];
       }
       state.mode = 'andando';
-      target = NPC_WAYPOINTS[night ? def.home : state.target];
+      target = planTarget ?? NPC_WAYPOINTS[night ? def.home : state.target];
     } else {
       return events;
     }
@@ -360,7 +558,10 @@ export function advanceNpc(
   if (dist < 0.42) {
     state.x = target.x;
     state.z = target.z;
-    if (target.activity === 'pegar' && !night) {
+    if (planTarget) {
+      state.mode = 'parado';
+      state.timer = state.plan.kind === 'fugir' ? 2.5 : 5;
+    } else if (target.activity === 'pegar' && !night) {
       state.mode = 'gesticulando';
       state.timer = 1.25;
       // Depois de pegar na banca/caixa, às vezes carrega na volta.
@@ -374,15 +575,36 @@ export function advanceNpc(
   }
   let vx = dx / dist;
   let vz = dz / dist;
+  const dirX = vx;
+  const dirZ = vz;
   for (const obstacle of obstacles) {
     const ox = state.x - obstacle.x;
     const oz = state.z - obstacle.z;
     const od = Math.hypot(ox, oz);
     const clear = obstacle.radius + NPC_RADIUS + 0.38;
-    if (od > 0.001 && od < clear) {
+    if (od <= 0.001) continue;
+    if (od < clear) {
       const push = (clear - od) / clear * 1.9;
       vx += (ox / od) * push;
       vz += (oz / od) * push;
+    }
+    // Desvio de verdade (v11): obstáculo à frente no rumo do
+    // destino ganha componente tangencial — contorna o poço/
+    // banca/casa em vez de nadar contra ele no equilíbrio da
+    // repulsão radial. Lado pelo sinal do cruzamento (caminho
+    // mais curto); de frente exata, lado fixo por morador quebra
+    // a simetria.
+    const ahead = -(ox * dirX + oz * dirZ);
+    const lateral = Math.abs(ox * dirZ - oz * dirX);
+    if (ahead > 0 && od < clear + 1.6 && lateral < clear + 0.35) {
+      let side = Math.sign(ox * dirZ - oz * dirX);
+      if (side === 0) side = state.defIndex % 2 === 0 ? 1 : -1;
+      const near = 1 - Math.max(0, od - clear) / 1.6;
+      const tangent = (0.55 + near * 1.5)
+        * (1 - lateral / (clear + 0.35) * 0.45);
+      // Tangente ao redor do obstáculo, no sentido do contorno.
+      vx += (-oz / od) * side * tangent;
+      vz += (ox / od) * side * tangent;
     }
   }
   for (const other of others) {
@@ -393,6 +615,11 @@ export function advanceNpc(
       const push = (1.05 - od) * 1.6;
       vx += (ox / od) * push;
       vz += (oz / od) * push;
+      // De frente um para o outro: desvia de lado, sem nadar.
+      const side = Math.sign(ox * dirZ - oz * dirX)
+        || (state.defIndex % 2 === 0 ? 1 : -1);
+      vx += (-oz / od) * side * 0.7;
+      vz += (ox / od) * side * 0.7;
     }
   }
   // Jogador no caminho: contorna, não atravessa nem empurra.
@@ -408,6 +635,8 @@ export function advanceNpc(
   }
   const vlen = Math.hypot(vx, vz) || 1;
   const speed = def.speed * (night ? 0.85 : 1)
+    * (state.plan.kind === 'fugir' ? 1.75
+      : state.plan.kind === 'abrigo' ? 1.3 : 1)
     * Math.min(1, 0.35 + dist / 1.6);
   const stepX = (vx / vlen) * speed * dt;
   const stepZ = (vz / vlen) * speed * dt;

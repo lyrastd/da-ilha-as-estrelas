@@ -7,7 +7,7 @@ import { sounds } from './audio';
 import {
   NPC_DEFINITIONS, NPC_RADIUS, advanceNpc, createNpcState,
   loadNpc, saveNpc,
-  type NpcObstacle, type NpcState, type SavedNpc,
+  type NpcObstacle, type NpcState, type NpcWorld, type SavedNpc,
 } from './npc-logic';
 import type { CircleCollider } from './island';
 
@@ -55,6 +55,11 @@ interface NpcVisual {
   mixer: THREE.AnimationMixer;
   actions: Map<string, THREE.AnimationAction>;
   current: string;
+  meshes: THREE.Mesh[];
+  /** Y exibido suavizado (v11): sem degrau ao trocar de superfície. */
+  displayY: number | null;
+  /** timeScale do andar suavizado, sincronia preservada na média. */
+  walkScale: number;
 }
 
 const CLIP_BY_MODE: Record<NpcState['mode'], string> = {
@@ -72,8 +77,8 @@ export class VillageNpcs {
   private loaded = false;
   private loadError = '';
   private tickAccum = 0;
-  private groundCache: Array<{ x: number; z: number; y: number } | null> =
-    NPC_DEFINITIONS.map(() => null);
+  /** dt do mixer suavizado (v11): quadro irregular não trava o gesto. */
+  private mixerDt = 1 / 60;
   private disposed = false;
   /** Custo medido do update (ms, média móvel) para a bancada. */
   updateMs = 0;
@@ -126,6 +131,11 @@ export class VillageNpcs {
       });
       mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
     });
+    const meshes: THREE.Mesh[] = [];
+    model.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (mesh.isMesh) meshes.push(mesh);
+    });
     const root = new THREE.Group();
     root.name = `morador-${def.id}`;
     root.add(model);
@@ -140,7 +150,7 @@ export class VillageNpcs {
       actions.set(clip.name, action);
     }
     actions.get('Idle')?.play();
-    return { root, mixer, actions, current: 'Idle' };
+    return { root, mixer, actions, current: 'Idle', meshes, displayY: null, walkScale: 1 };
   }
 
   private playClip(visual: NpcVisual, name: string): void {
@@ -148,36 +158,59 @@ export class VillageNpcs {
     const next = visual.actions.get(name);
     if (!next) return;
     const prev = visual.actions.get(visual.current);
-    next.reset().setEffectiveWeight(1).play();
+    next.reset().setEffectiveWeight(1);
     if (prev && prev !== next) prev.crossFadeTo(next, 0.22, false);
+    next.play();
     visual.current = name;
   }
 
   private groundY(index: number): number {
     const state = this.states[index];
-    const cached = this.groundCache[index];
-    if (cached && Math.hypot(state.x - cached.x, state.z - cached.z) < 0.4) {
-      return cached.y;
-    }
-    const y = this.groundHeightAt(state.x, state.z);
-    this.groundCache[index] = { x: state.x, z: state.z, y };
-    return y;
+    return this.groundHeightAt(state.x, state.z);
   }
 
-  private syncVisuals(dt: number): void {
+  private syncVisuals(dt: number, player?: { x: number; z: number }): void {
+    // dt do mixer suavizado: média móvel curta absorve o quadro
+    // irregular do aparelho sem dessincronizar o andar (a média
+    // continua o dt real).
+    if (dt > 0) {
+      const capped = Math.min(dt, 0.05);
+      this.mixerDt += (capped - this.mixerDt) * 0.35;
+    }
     this.states.forEach((state, i) => {
       const visual = this.visuals[i];
       if (!visual) return;
-      visual.root.position.set(state.x, this.groundY(i), state.z);
+      const ground = this.groundY(i);
+      if (visual.displayY === null || dt <= 0
+        || Math.abs(ground - visual.displayY) > 0.6) {
+        visual.displayY = ground;
+      } else {
+        // Sobe/desce o degrau praça→caminho→grama em ~0,15 s,
+        // sem o tranco de trocar de superfície num quadro só.
+        const k = 1 - Math.exp(-dt * 14);
+        visual.displayY += (ground - visual.displayY) * k;
+      }
+      visual.root.position.set(state.x, visual.displayY, state.z);
       visual.root.rotation.y = state.yaw;
       const clip = state.mode === 'andando' && state.carrying
         ? 'Walk_Carry' : CLIP_BY_MODE[state.mode];
       this.playClip(visual, clip);
       const walk = visual.actions.get(clip);
       if (walk && state.mode === 'andando') {
-        walk.timeScale = Math.max(0.55, state.speedNow / 1.05);
+        const target = Math.max(0.55, state.speedNow / 1.05);
+        visual.walkScale += (target - visual.walkScale)
+          * (dt > 0 ? 1 - Math.exp(-dt * 8) : 1);
+        walk.timeScale = visual.walkScale;
       }
-      if (dt > 0) visual.mixer.update(dt);
+      // Sombra só de perto (v11): esqueleto longe não redesenha
+      // no mapa de sombra a cada quadro.
+      if (player) {
+        const near = Math.hypot(state.x - player.x, state.z - player.z) < 38;
+        for (const mesh of visual.meshes) {
+          if (mesh.castShadow !== near) mesh.castShadow = near;
+        }
+      }
+      if (dt > 0) visual.mixer.update(this.mixerDt);
     });
   }
 
@@ -190,6 +223,7 @@ export class VillageNpcs {
     player: { x: number; z: number; speed: number },
     hour: number,
     obstacles: readonly NpcObstacle[],
+    world: NpcWorld = {},
   ): void {
     const started = performance.now();
     const night = hour >= 19.2 || hour < 5.6;
@@ -206,13 +240,22 @@ export class VillageNpcs {
       step = this.tickAccum;
       this.tickAccum = 0;
     }
-    const positions = this.states.map((s) => ({ x: s.x, z: s.z }));
+    const positions = this.states.map((s) => ({
+      x: s.x, z: s.z, planKind: s.plan.kind,
+    }));
     this.states.forEach((state, i) => {
       const others = positions.filter((_, j) => j !== i);
       const events = advanceNpc(
         state, step, player, obstacles, others, night,
+        Math.random, world,
       );
       const dist = Math.hypot(state.x - player.x, state.z - player.z);
+      if (events.reaction && dist < 30) {
+        sounds.npcGreet(
+          { x: state.x, z: state.z },
+          NPC_DEFINITIONS[i].model === 'mulher',
+        );
+      }
       if (events.greeted && dist < 30) {
         sounds.npcGreet(
           { x: state.x, z: state.z },
@@ -227,7 +270,7 @@ export class VillageNpcs {
         }
       }
     });
-    this.syncVisuals(nearest <= 70 ? dt : 0);
+    this.syncVisuals(nearest <= 70 ? dt : step, player);
     const elapsed = performance.now() - started;
     this.updateMs = this.updateMs === 0
       ? elapsed : this.updateMs * 0.92 + elapsed * 0.08;
@@ -273,6 +316,8 @@ export class VillageNpcs {
         carrying: state.carrying,
         suspicion: Number(state.suspicion.toFixed(2)),
         clip: this.visuals[i]?.current ?? null,
+        plan: state.plan.kind,
+        alert: Number(state.alert.toFixed(2)),
       })),
     };
   }

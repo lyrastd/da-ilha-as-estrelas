@@ -119,6 +119,58 @@ export interface Village {
   ) => void;
 }
 
+/**
+ * Superfície pisável da praça e dos caminhos (Camada 7 · v11):
+ * o disco da praça e as caixas dos caminhos nascem acima do
+ * terreno cru (praça +0,12 no centro, caminho +0,09 sobre o
+ * trecho) — quem lê só o terreno afunda até meia canela neles.
+ * Devolve a altura do topo onde (x,z) está sobre praça/caminho,
+ * ou null fora deles. Mesmos trechos desenhados em
+ * buildVillageSteps.
+ */
+export function villageSurfaceHeightAt(
+  x: number, z: number,
+): number | null {
+  let best: number | null = null;
+  const consider = (y: number) => {
+    if (best === null || y > best) best = y;
+  };
+  // Disco da praça: cilindro achatado, topo plano no centro+0,12.
+  if (Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z) <= 7.35) {
+    consider(terrainHeight(VILLAGE_CENTER.x, VILLAGE_CENTER.z) + 0.12);
+  }
+  const segments: Array<[number, number, number, number, number]> = [
+    [0, 76, 0, VILLAGE_CENTER.z, 3.4],
+    [-24, 34, 24, 34, 2.6],
+    [-16, 22, -7, 11, 2],
+    [16, 20, 8, 10, 2],
+    ...VILLAGE_HOUSES.map((house) => {
+      const door = rotateLocal(house, 0, 3.4);
+      return [door.x, door.z, VILLAGE_CENTER.x, VILLAGE_CENTER.z, 1.7] as
+        [number, number, number, number, number];
+    }),
+  ];
+  for (const [x1, z1, x2, z2, width] of segments) {
+    const length = Math.hypot(x2 - x1, z2 - z1);
+    const steps = Math.max(1, Math.ceil(length / 3));
+    for (let i = 0; i < steps; i++) {
+      const t = (i + 0.5) / steps;
+      const mx = x1 + (x2 - x1) * t;
+      const mz = z1 + (z2 - z1) * t;
+      // Caixa do trecho: meia-largura e meio-comprimento (+folga).
+      const along = ((x - mx) * (x2 - x1) + (z - mz) * (z2 - z1)) / length;
+      const across = Math.abs(
+        (x - mx) * (z2 - z1) - (z - mz) * (x2 - x1),
+      ) / length;
+      if (Math.abs(along) <= length / steps / 2 + 0.13
+        && across <= width / 2) {
+        consider(terrainHeight(mx, mz) + 0.09);
+      }
+    }
+  }
+  return best;
+}
+
 /** Clareiras para vegetação/fontes não nascerem dentro da vila. */
 export function villageClearings(): Clearing[] {
   return [

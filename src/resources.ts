@@ -116,7 +116,7 @@ import {
   type Campfire, type CampfireKind,
 } from './campfire';
 import { creativeStockValue } from './creative';
-import { VILLAGE_SHIPS } from './village';
+import { VILLAGE_SHIPS, villageSurfaceHeightAt } from './village';
 import { VillageNpcs } from './npcs';
 import type { SavedNpc } from './npc-logic';
 import {
@@ -1716,7 +1716,12 @@ export class ResourceSystem {
         const platform = this.exploration.villagePlatformHeightAt(
           x, z, z > 60 ? 999 : ground + 0.2,
         );
-        return platform !== null ? Math.max(ground, platform) : ground;
+        // v11: praça/caminho têm topo acima do terreno cru — sem
+        // ler essa superfície o pé afundava até meia canela.
+        const surface = villageSurfaceHeightAt(x, z);
+        return Math.max(
+          ground, platform ?? -Infinity, surface ?? -Infinity,
+        );
       });
       this.group.add(this.npcs.group);
     }
@@ -17577,6 +17582,10 @@ export class ResourceSystem {
         dt,
         { x: playerPos.x, z: playerPos.z, speed: playerSpeed },
         this.hour, this.npcObstacles,
+        {
+          animals: this.wildlife.perceivedAnimals(),
+          rain: this.rainHere(0, 34),
+        },
       );
     }
     this.updatePlacedPoses(dt);
