@@ -2709,3 +2709,27 @@ no JSON em `bichos.malhasExcluidas` por espécie
 (ids `nome#índice`), sem aplicar no jogo ainda.
 
 Selo Camada 7 · v17. 261 verificações, build limpo.
+
+## Camada 7 · v18 — números do Thiago aplicados
+
+O Thiago regulou os bichos no editor comparando ao NPC de
+1,72 m e colou o JSON (`bichos-thiago-2026-12-27.json`).
+Aplicados **exatamente** os tamanhos dele: porco 0,8061 m,
+cabra 0,7464 m, garça 0,8319 m, onça 0,6553 m, javali
+0,6535 m, cachorro 0,7779 m, gato 0,2931 m, papagaio
+0,3116 m, boi 1,4738 m, vaca 1,4703 m e as espécies de
+comprimento bem pequenas que ele deixou perto do mínimo
+do editor (caranguejo 0,0045 m, gaivota 0,0263 m, tartaruga
+0,0126 m, lagarto 0,0202 m, borboleta 0,0121 m, cobra
+0,011 m, macaco 0,0204 m). Peixe veio com fator 1 (não
+ajustado) e ficou 0,5 m; nenhuma malha excluída. Coleira do
+**cachorro** aplicada inteira (altura −0,04, frente −0,03,
+tamanho 0,67, inclinação 0,91) já no nascimento. Coleira do
+**gato**: só o tamanho do aro (1, como estava) — a posição
+dele bateu nos limites do editor (altura −0,35, frente
++0,35) e **não foi aplicada**; a faixa de posição da coleira
+no editor abriu de ±0,35 para **±1,50** para ele regular de
+novo. O editor de bichos ganhou chave de armazenamento nova
+(os fatores antigos já estão no jogo; reaplicá-los
+encolheria duas vezes) e nasce com a coleira como está no
+jogo. Selo Camada 7 · v18.

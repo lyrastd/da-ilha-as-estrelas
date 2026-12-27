@@ -47,9 +47,14 @@ import vacaUrl from './assets/bicho-vaca.glb?url';
  *
  * Escala (v15, defeito do Thiago: "animais gigantescos"):
  * alvos rebaixados para o porte real ao lado de um morador de
- * ~1,7 m — caranguejo de 45 cm, cachorro de 52 cm, porco de
- * 78 cm, boi de 1,32 m — ainda legíveis à distância de jogo
- * sem parecer monstro. Colisão/alcance de caça não mudam.
+ * ~1,7 m. Na v18 entraram os números EXATOS que ele regulou
+ * no editor de bichos comparando ao NPC de 1,72 m
+ * (bichos-thiago-2026-12-27.json): cachorro 0,7779 m, boi
+ * 1,4738 m, gato 0,2931 m e as espécies de comprimento bem
+ * pequenas que ele deixou perto do mínimo do editor
+ * (caranguejo 0,0045 m, cobra 0,011 m, macaco 0,0204 m…).
+ * Peixe veio com fator 1 (não ajustado) e ficou 0,5 m.
+ * Colisão/alcance de caça não mudam.
  *
  * Sexo (desenho do Thiago): só boi/vaca troca o modelo; o
  * restante muda detalhe — fêmea um pouco menor e de tom mais
@@ -82,22 +87,22 @@ const QUATERNIUS = 0;
 
 const MODELS: Record<string, ModelDef> = {
   caranguejo: {
-    url: caranguejoUrl, length: 0.45, yaw: FAUNA,
+    url: caranguejoUrl, length: 0.0045, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Explorar', run: 'Explorar' },
     walkClipSpeed: 0.55, runClipSpeed: 2.4,
   },
   gaivota: {
-    url: gaivotaUrl, length: 0.85, yaw: FAUNA,
+    url: gaivotaUrl, length: 0.0263, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Bater asas', run: 'Bater asas' },
     walkClipSpeed: 0.8, runClipSpeed: 7.8,
   },
   tartaruga: {
-    url: tartarugaUrl, length: 0.85, yaw: FAUNA,
+    url: tartarugaUrl, length: 0.0126, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Nadar', run: 'Nadar' },
     walkClipSpeed: 0.35, runClipSpeed: 1,
   },
   porco: {
-    url: porcoUrl, height: 0.78, yaw: QUATERNIUS,
+    url: porcoUrl, height: 0.8061, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Run',
       eat: 'Idle_Eating', attack: 'Headbutt',
@@ -110,12 +115,12 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 1.2, runClipSpeed: 4.5,
   },
   lagarto: {
-    url: lagartoUrl, length: 0.65, yaw: FAUNA,
+    url: lagartoUrl, length: 0.0202, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Mover cauda', run: 'Mover cauda' },
     walkClipSpeed: 0.75, runClipSpeed: 4.2, bodyBob: 0.5,
   },
   cabra: {
-    url: cabraUrl, height: 0.82, yaw: QUATERNIUS,
+    url: cabraUrl, height: 0.7464, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Run',
       eat: 'Idle_Eating', attack: 'Headbutt',
@@ -123,27 +128,27 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 1.15, runClipSpeed: 6.4,
   },
   garca: {
-    url: garcaUrl, height: 0.95, yaw: FAUNA,
+    url: garcaUrl, height: 0.8319, yaw: FAUNA,
     clips: { idle: 'Observar', walk: 'Observar', run: 'Observar' },
     walkClipSpeed: 0.65, runClipSpeed: 8.4, bodyBob: 0.35,
   },
   borboleta: {
-    url: borboletaUrl, length: 0.28, yaw: FAUNA,
+    url: borboletaUrl, length: 0.0121, yaw: FAUNA,
     clips: { idle: 'Bater asas', walk: 'Bater asas', run: 'Bater asas' },
     walkClipSpeed: 1.25, runClipSpeed: 2.6,
   },
   onca: {
-    url: oncaUrl, height: 0.72, yaw: FAUNA,
+    url: oncaUrl, height: 0.6553, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
     walkClipSpeed: 1.5, runClipSpeed: 7.4,
   },
   javali: {
-    url: javaliUrl, height: 0.78, yaw: FAUNA,
+    url: javaliUrl, height: 0.6535, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
     walkClipSpeed: 1.15, runClipSpeed: 6.6,
   },
   cachorro: {
-    url: cachorroUrl, height: 0.52, yaw: QUATERNIUS,
+    url: cachorroUrl, height: 0.7779, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Gallop',
       eat: 'Eating', attack: 'Attack',
@@ -151,27 +156,27 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 1.5, runClipSpeed: 6.8,
   },
   gato: {
-    url: gatoUrl, height: 0.38, yaw: FAUNA,
+    url: gatoUrl, height: 0.2931, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Caminhar', run: 'Caminhar' },
     walkClipSpeed: 1.05, runClipSpeed: 6.2,
   },
   papagaio: {
-    url: papagaioUrl, height: 0.42, yaw: FAUNA,
+    url: papagaioUrl, height: 0.3116, yaw: FAUNA,
     clips: { idle: 'Observar', walk: 'Observar', run: 'Observar' },
     walkClipSpeed: 0.55, runClipSpeed: 8.8, bodyBob: 0.6,
   },
   cobra: {
-    url: cobraUrl, length: 1.1, yaw: FAUNA,
+    url: cobraUrl, length: 0.011, yaw: FAUNA,
     clips: { idle: 'Repouso', walk: 'Ondular', run: 'Ondular' },
     walkClipSpeed: 0.7, runClipSpeed: 3.4,
   },
   macaco: {
-    url: macacoUrl, height: 0.58, yaw: FAUNA,
+    url: macacoUrl, height: 0.0204, yaw: FAUNA,
     clips: { idle: 'Respirar', walk: 'Respirar', run: 'Respirar' },
     walkClipSpeed: 1.35, runClipSpeed: 6.4, bodyBob: 1,
   },
   boi: {
-    url: boiUrl, height: 1.32, yaw: QUATERNIUS,
+    url: boiUrl, height: 1.4738, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Gallop',
       eat: 'Eating', attack: 'Attack_Headbutt',
@@ -179,7 +184,7 @@ const MODELS: Record<string, ModelDef> = {
     walkClipSpeed: 0.95, runClipSpeed: 5.6,
   },
   vaca: {
-    url: vacaUrl, height: 1.26, yaw: QUATERNIUS,
+    url: vacaUrl, height: 1.4703, yaw: QUATERNIUS,
     clips: {
       idle: 'Idle', walk: 'Walk', run: 'Gallop',
       eat: 'Eating', attack: 'Attack_Headbutt',
@@ -303,6 +308,18 @@ export interface AnimalCollarAdjust {
 
 export const DEFAULT_COLLAR_ADJUST: AnimalCollarAdjust = {
   altura: 0, frente: 0, tamanho: 1, inclinacao: 0,
+};
+
+/**
+ * Coleira aplicada no jogo (v18, números exatos do Thiago no
+ * editor de bichos): cachorro inteiro; gato só o tamanho do
+ * aro (1, como estava) — a posição da coleira do gato ele
+ * NÃO mandou aplicar: bateu nos limites do editor (±0,35) e
+ * vai regular de novo com a faixa de posição maior.
+ */
+export const COLLAR_ADJUST_APPLIED: Record<string, AnimalCollarAdjust> = {
+  cachorro: { altura: -0.04, frente: -0.03, tamanho: 0.67, inclinacao: 0.91 },
+  gato: { altura: 0, frente: 0, tamanho: 1, inclinacao: 0 },
 };
 
 /** Detalhe por sexo que não é modelo: coleira, chifre, tom, porte. */
@@ -464,6 +481,29 @@ export function createImportedAnimal(
     tagPos: collarBase.plaquinha.position.clone(),
   } : null;
 
+  const applyCollarAdjust = (adjust: AnimalCollarAdjust): void => {
+    if (!collarBase || !collarHome) return;
+    const h = def.height ?? 0.6;
+    collarBase.aro.position.set(
+      collarHome.aroPos.x,
+      collarHome.aroPos.y + adjust.altura * h,
+      collarHome.aroPos.z + adjust.frente * h,
+    );
+    collarBase.aro.scale.setScalar(
+      Math.max(0.4, Math.min(2, adjust.tamanho)),
+    );
+    collarBase.aro.rotation.x = collarHome.aroRotX + adjust.inclinacao;
+    collarBase.plaquinha.position.set(
+      collarHome.tagPos.x,
+      collarHome.tagPos.y + adjust.altura * h
+        - (adjust.tamanho - 1) * h * 0.2,
+      collarHome.tagPos.z + adjust.frente * h,
+    );
+  };
+  // Coleira como o Thiago regulou (v18) já no nascimento.
+  const collarApplied = COLLAR_ADJUST_APPLIED[species];
+  if (collarApplied) applyCollarAdjust(collarApplied);
+
   const mixer = new THREE.AnimationMixer(inner);
   const actions = new Map<ClipRole, THREE.AnimationAction>();
   for (const [role, name] of Object.entries(def.clips) as Array<
@@ -551,25 +591,7 @@ export function createImportedAnimal(
         mixer.stopAllAction();
       }
     },
-    setCollarAdjust(adjust) {
-      if (!collarBase || !collarHome) return;
-      const h = def.height ?? 0.6;
-      collarBase.aro.position.set(
-        collarHome.aroPos.x,
-        collarHome.aroPos.y + adjust.altura * h,
-        collarHome.aroPos.z + adjust.frente * h,
-      );
-      collarBase.aro.scale.setScalar(
-        Math.max(0.4, Math.min(2, adjust.tamanho)),
-      );
-      collarBase.aro.rotation.x = collarHome.aroRotX + adjust.inclinacao;
-      collarBase.plaquinha.position.set(
-        collarHome.tagPos.x,
-        collarHome.tagPos.y + adjust.altura * h
-          - (adjust.tamanho - 1) * h * 0.2,
-        collarHome.tagPos.z + adjust.frente * h,
-      );
-    },
+    setCollarAdjust: applyCollarAdjust,
   };
 }
 
