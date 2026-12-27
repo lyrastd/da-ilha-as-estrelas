@@ -1205,7 +1205,7 @@ export function animalGroupId(species: Species, index: number): number {
  * e espalhada — uma vez ao carregar, sem apagar inventário,
  * construções, livro ou buracos.
  */
-export const ANIMAL_POPULATION_VERSION = 12;
+export const ANIMAL_POPULATION_VERSION = 13;
 
 /**
  * Saúde da população: viva o bastante e com algum bicho na

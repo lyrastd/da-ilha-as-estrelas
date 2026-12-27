@@ -2839,3 +2839,34 @@ gato "correndo" ainda lia quase andando). Cabeça/cauda da
 onça e a coleira do gato acompanham a coluna sem mudar os
 números regulados. Bancada lateral ampliada conferiu as poses
 estendida e recolhida do trio. Selo Camada 7 · v23.
+
+## Camada 7 · v24 — pets com dono, pata na calçada e interação
+
+Defeitos apontados pelo Thiago: cachorro sempre nascia preso
+entre a barraca de feira e um tronco perto do poço; muitos
+cachorros/gatos na vila; bichos afundando as patas nas
+calçadas; coleira do gato fora do pescoço regulado. Desenho
+acrescentado por ele: interação com pets e alguns selvagens,
+sem comando de treino, e moradores donos de bois/vacas em
+relação 1 para 1 ou 1 para vários; o mesmo vale para
+cachorros e gatos. Correção: vila com 2 cachorros, 1 gato e
+2 papagaios, todos com dono, casa e nascimento livre perto da porta do dono; coleira só em
+cachorro/gato com dono (fora da vila, sem coleira); rotina,
+acompanhamento, voo do papagaio e reciclagem presos ao
+entorno da casa, sem impedir fuga/alerta. Marta tem cachorro
+e gata (1 para vários) e Bia tem uma cachorra (1 para 1).
+Gado da vila: Rui com boi e vaca no mesmo pasto, Otto com uma vaca. Pata lê o
+topo real de praça/calçada/ponte/piso/varanda/degrau/horta/
+pátio por continuidade, sem subir em balcão/telhado/caixa/
+poço. Coleira do gato mantém exatamente os números enviados
+pelo Thiago e passa a acompanhar o pescoço animado no galope
+(coluna esticando/recolhendo e arco do dorso), voltando ao
+ponto regulado ao parar. Interação no E/botão: fazer carinho,
+conversar com papagaio ou aproximar-se com calma de gado,
+cabra, porco, macaco e tartaruga; o bicho escolhe aproximar,
+esfregar, responder, cheirar, observar, recuar ou recolher
+conforme espécie, confiança, temperamento, vínculo e
+ferimento — sem senta/deita. Sons novos nascem com o gesto:
+carinho/choramingo e plaquinha, ronrono, resposta do papagaio/
+macaco, fungada/cheirada do gado e roçada do recuo. Selo
+Camada 7 · v24.

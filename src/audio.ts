@@ -1075,6 +1075,102 @@ class SoundEngine {
   }
 
   /**
+   * Interação calma (Camada 7 · v24): som nasce da reação real
+   * do bicho ao carinho/chamada — cachorro choraminga macio e a
+   * plaquinha tilinta, gato ronrona, papagaio responde, gado e
+   * selvagem cheiram; quem recua faz roçada de corpo/vegetação.
+   * Nada de comando nem de vocalização por temporizador.
+   */
+  animalInteraction(species: string, mode: string, pos: SoundPos): void {
+    if (mode === 'recuar' || mode === 'recolher') {
+      this.noise('bicho-recuo', {
+        dur: species === 'tartaruga' ? 0.42 : 0.3,
+        freq: species === 'tartaruga' ? 420 : 950,
+        sweepTo: 260, type: 'bandpass', q: 0.7,
+        gain: 0.1, pos, range: 28,
+      });
+      if (species === 'macaco' || species === 'papagaio') {
+        this.animal(species, 'alerta', pos);
+      }
+      return;
+    }
+    if (species === 'cachorro') {
+      this.tone('bicho-carinho', {
+        freq: 520, slideTo: 760, dur: 0.24, gain: 0.055,
+        type: 'triangle', pos, range: 30,
+      });
+      this.tone('coleira-plaquinha', {
+        freq: 2350, dur: 0.09, gain: 0.035, type: 'sine',
+        pos, range: 18, delay: 0.12,
+      });
+      this.noise('bicho-carinho', {
+        dur: 0.28, freq: 1100, sweepTo: 650, type: 'bandpass',
+        q: 0.7, gain: 0.045, pos, range: 24,
+      });
+      return;
+    }
+    if (species === 'gato') {
+      // Ronrono: pulsos graves ritmados, não miado de alerta.
+      for (let i = 0; i < 5; i++) {
+        this.tone('bicho-ronrono', {
+          freq: 58, slideTo: 52, dur: 0.16, gain: 0.075,
+          type: 'sine', pos, range: 18, delay: i * 0.19,
+        });
+        this.tone('bicho-ronrono', {
+          freq: 116, slideTo: 104, dur: 0.13, gain: 0.028,
+          type: 'triangle', pos, range: 18, delay: i * 0.19,
+        });
+      }
+      this.tone('coleira-plaquinha', {
+        freq: 2650, dur: 0.07, gain: 0.025, type: 'sine',
+        pos, range: 14, delay: 0.2,
+      });
+      return;
+    }
+    if (species === 'papagaio') {
+      for (const [freq, delay] of [[1450, 0], [1720, 0.18]] as const) {
+        this.tone('bicho-resposta', {
+          freq, slideTo: freq * 0.72, dur: 0.16, gain: 0.055,
+          type: 'triangle', pos, range: 38, delay,
+        });
+      }
+      return;
+    }
+    // Gado e selvagem calmo: fungada/cheirada primeiro.
+    this.noise('bicho-cheirando', {
+      dur: 0.34, freq: species === 'boi' ? 620 : 980,
+      sweepTo: 240, type: 'bandpass', q: 0.8,
+      gain: 0.11, pos, range: 30,
+    });
+    this.noise('bicho-cheirando', {
+      dur: 0.24, freq: 760, sweepTo: 320, type: 'bandpass',
+      q: 0.8, gain: 0.07, pos, range: 28, delay: 0.3,
+    });
+    if (species === 'boi') {
+      this.tone('bicho-resposta', {
+        freq: 128, slideTo: 104, dur: 0.55, gain: 0.075,
+        type: 'triangle', pos, range: 42, delay: 0.42,
+      });
+    } else if (species === 'cabra') {
+      this.sample('bicho-resposta', 'cabra2', {
+        gain: 0.32, pos, rate: 0.94,
+      });
+    } else if (species === 'porco') {
+      this.sample('bicho-resposta', 'porco1', {
+        gain: 0.34, pos, rate: 0.92,
+      });
+    } else if (species === 'macaco') {
+      for (let i = 0; i < 3; i++) {
+        this.tone('bicho-resposta', {
+          freq: i % 2 ? 920 : 1180, slideTo: 760, dur: 0.09,
+          gain: 0.045, type: 'triangle', pos, range: 34,
+          delay: i * 0.13,
+        });
+      }
+    }
+  }
+
+  /**
    * Queimadura de tocha (v11): chiado curto da chama encostando
    * em pena/pelo/casco + voz atingida do bicho. Não é incêndio:
    * sem crepitar contínuo depois do encostão.

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { AnimalSex, Species } from './animals';
+import { catCollarNeckFollow } from './animal-bonds';
 
 import caranguejoUrl from './assets/bicho-caranguejo.glb?url';
 import gaivotaUrl from './assets/bicho-gaivota.glb?url';
@@ -307,6 +308,8 @@ export interface ImportedAnimalState {
 export interface ImportedAnimalVisual {
   group: THREE.Group;
   triangles: number;
+  /** Coleira desenhada neste indivíduo (só com dono, v24). */
+  hasCollar: boolean;
   update: (dt: number, state: ImportedAnimalState) => void;
   setFlash: (flash: boolean, singed: number) => void;
   setCarcassStage: (stage: string) => void;
@@ -583,12 +586,13 @@ function sexDetail(
   species: Species,
   sex: AnimalSex,
   def: ModelDef,
+  collar = true,
 ): THREE.Object3D | null {
   const group = new THREE.Group();
   const mat = (color: number) => new THREE.MeshStandardMaterial({
     color, flatShading: true, roughness: 0.9,
   });
-  if (species === 'cachorro' || species === 'gato') {
+  if ((species === 'cachorro' || species === 'gato') && collar) {
     // Coleira de doméstico: azul no macho, vermelha na fêmea,
     // com plaquinha dourada — lê de longe quem é quem.
     const h = def.height ?? 0.6;
@@ -646,6 +650,7 @@ function sexDetail(
 export function createImportedAnimal(
   species: Species,
   sex: AnimalSex,
+  options: { collar?: boolean } = {},
 ): ImportedAnimalVisual | null {
   const key = animalModelKey(species, sex);
   const def = MODELS[key];
@@ -795,7 +800,7 @@ export function createImportedAnimal(
   const group = new THREE.Group();
   group.name = 'importado';
   group.add(inner);
-  const detail = sexDetail(species, sex, def);
+  const detail = sexDetail(species, sex, def, options.collar !== false);
   if (detail) {
     group.add(detail);
     // Coleira/chifre acompanham a animação (v16): preso ao nó
@@ -903,6 +908,7 @@ export function createImportedAnimal(
   return {
     group,
     triangles: template.triangles,
+    hasCollar: collarBase !== null,
     update(dt, state) {
       if (dead || dt <= 0) return;
       const moving = state.speed > 0.08;
@@ -948,6 +954,24 @@ export function createImportedAnimal(
         : 0;
       runBlend += (runTarget - runBlend) * Math.min(1, dt * 5);
       flyBlend += ((state.flying ? 1 : 0) - flyBlend) * ease;
+      if (species === 'gato' && collarBase && collarHome) {
+        // Coleira no pescoço deformado (v24): segue o arco e o
+        // esticamento da coluna sem mudar os números do Thiago;
+        // parado, o deslocamento zera e ela volta ao regulado.
+        const follow = catCollarNeckFollow(
+          state.phase, runBlend, moveBlend,
+        );
+        const h = def.height ?? 0.6;
+        collarBase.aro.position.y = collarHome.aroPos.y
+          + collarAdjustCurrent.altura * h + follow.y;
+        collarBase.aro.position.z = collarHome.aroPos.z
+          + collarAdjustCurrent.frente * h + follow.z;
+        collarBase.plaquinha.position.y = collarHome.tagPos.y
+          + collarAdjustCurrent.altura * h
+          - (collarAdjustCurrent.tamanho - 1) * h * 0.2 + follow.y;
+        collarBase.plaquinha.position.z = collarHome.tagPos.z
+          + collarAdjustCurrent.frente * h + follow.z;
+      }
       if (deformParts.length > 0) {
         if (moveBlend > 0.002 || flyBlend > 0.002 || deformDirty) {
           applyDeform({
@@ -1007,16 +1031,6 @@ export function createImportedAnimal(
           rigTail.rotation.y = Math.sin(state.phase - 0.9) * 0.14
             * runBlend * moveBlend;
         }
-        if (species === 'gato' && collarBase && collarHome) {
-          // Coleira acompanha o pescoço na coluna que estica/
-          // encolhe (v23), sem mudar os números regulados.
-          const neckDelta = -0.036 * runBlend * extension * moveBlend;
-          const h = def.height ?? 0.6;
-          collarBase.aro.position.z = collarHome.aroPos.z
-            + collarAdjustCurrent.frente * h + neckDelta;
-          collarBase.plaquinha.position.z = collarHome.tagPos.z
-            + collarAdjustCurrent.frente * h + neckDelta;
-        }
         if (rigHead && rigHeadBase) {
           rigHead.position.z = rigHeadBase.z
             - 0.01 * runBlend * extension * moveBlend;
@@ -1027,6 +1041,11 @@ export function createImportedAnimal(
             + Math.sin(state.phase + 0.6) * 0.08
             * runBlend * moveBlend;
         }
+      } else if (rigBody) {
+        // Parou: corpo/pescoço voltam à base, sem resíduo da
+        // última passada empurrando a coleira para fora (v24).
+        rigBody.position.y = 0;
+        rigBody.rotation.x = 0;
       }
       // Balanço por código para quem não tem clipe de andar
       // (macaco, lagarto, garça, papagaio): o corpo acompanha

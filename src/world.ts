@@ -212,8 +212,10 @@ export const ISLAND_PROFILES: Record<IslandId, IslandProfile> = {
       // Vila habitada: onça não mora aqui; javali só na borda.
       onca: 0, javali: 1,
       // Domésticos da vila + selvagens nas bordas (v14).
-      cachorro: 3, gato: 2, papagaio: 2,
-      cobra: 1, macaco: 2, boi: 2,
+      // v24 (Thiago): menos cachorro/gato, todos com dono;
+      // gado com dono 1→vários (Rui) e 1→1 (Otto).
+      cachorro: 2, gato: 1, papagaio: 2,
+      cobra: 1, macaco: 2, boi: 3,
     },
     coast: VILLAGE_COAST,
   },

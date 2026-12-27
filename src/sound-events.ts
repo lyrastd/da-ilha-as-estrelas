@@ -117,6 +117,10 @@ export const SOUND_EVENTS = [
   'npc-passo', 'npc-presenca',
   // Camada 7 · v12: morador respondendo o nome ao ser perguntado
   'npc-nome',
+  // Camada 7 · v24: interação calma com pet/gado/selvagem —
+  // carinho, ronrono, resposta, cheirada, recuo e plaquinha
+  'bicho-carinho', 'bicho-ronrono', 'bicho-resposta',
+  'bicho-cheirando', 'bicho-recuo', 'coleira-plaquinha',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];
