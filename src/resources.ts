@@ -130,7 +130,9 @@ import {
 import {
   BOAT_DECK_SPECS, MOTOR_CABIN, MOTOR_THROTTLE_LABELS,
   advanceBoatWaveState, advanceMotorSpeed, boatCoastSpeed,
-  advanceAnchoredBoat, advanceDeckAnchor, anchorDropPoint,
+  advanceAnchoredBoat, advanceDeckAnchor, advanceShipSailAmount,
+  advanceShipSailSpeed, anchorDropPoint, initialShipSail,
+  normalizeShipSail, shipSailCloth, shipSailDrive,
   boatDeckContains, boatDeckHeightAt, boatHelmEye, clampDeckWalk,
   deckAnchorWorld, isLandingOnBoatDeck, normalizeBoatAnchor,
   boatCollisionCircles, boatLocalPointToWorld, boatLocalToWorld, boatOverlapDepth,
@@ -139,6 +141,7 @@ import {
   normalizeMotorRudder, normalizeMotorThrottle,
   resolveBoatCollision, resolveBoatPlayerCollision,
   type BoatAnchorState, type BoatCollisionBody, type BoatKind,
+  type ShipSailState,
   type DeckAnchor,
   type MotorThrottleLevel,
 } from './boats';
@@ -355,6 +358,8 @@ export interface PlacedStructure {
     sinking?: BoatSinkingState;
     /** Âncora lançada (Camada 7 · v7): ponto no fundo; persiste. */
     anchor?: BoatAnchorState;
+    /** Vela do navio (Camada 7 · v8): enrolada/desenrolada; persiste. */
+    sail?: ShipSailState;
   };
   /** Mesa de trabalho guardando itens/modo/alvo (v13). */
   workbench?: WorkbenchState;
@@ -381,6 +386,151 @@ function shipTankSide(shipIndex: number): number {
   const ship = VILLAGE_SHIPS[shipIndex];
   return ship ? Math.sign(ship.tankX - ship.x) || 1 : 1;
 }
+
+/**
+ * Casco loftado (Camada 7 · v8): estações ao longo do eixo Z
+ * (proa +Z) com meia-largura, borda (sheer) subindo para a
+ * proa e quilha em V que encontra a roda de proa — silhueta
+ * de barco de verdade, não tábua plana com cone nas pontas.
+ * Popa com espelho (transom) mais estreito que o meio. Faixas
+ * de tábua por cor de vértice, borda/cinta seguindo a curva
+ * da sheer e roda de proa inclinada. O material do casco deve
+ * ter vertexColors para as faixas aparecerem.
+ */
+function buildHullGroup(options: {
+  length: number;
+  halfBeam: number;
+  depth: number;
+  sheerMid: number;
+  sheerBow: number;
+  sheerStern: number;
+  railRadius: number;
+}, hullMat: THREE.Material, railMat: THREE.Material): THREE.Group {
+  const group = new THREE.Group();
+  const stations = 15;
+  const rows = 7; // borda esq → quilha → borda dir
+  const smooth = (a: number, b: number, x: number): number => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  const profile = (t: number) => {
+    // t: -1 popa … +1 proa
+    const bowTaper = Math.pow(1 - smooth(0.05, 1, t), 0.62);
+    const sternTaper = 1 - 0.24 * smooth(0.45, 1, -t);
+    const half = Math.max(0.015, options.halfBeam
+      * Math.min(1, bowTaper + 0.02) * sternTaper
+      * (0.94 + 0.06 * Math.cos(t * Math.PI * 0.5)));
+    const sheer = options.sheerMid
+      + (options.sheerBow - options.sheerMid) * Math.pow(smooth(0.3, 1, t), 1.6)
+      + (options.sheerStern - options.sheerMid) * Math.pow(smooth(0.35, 1, -t), 1.6);
+    const keel = -options.depth
+      * (1 - Math.pow(smooth(0.45, 1, t), 1.7))
+      * (1 - 0.42 * smooth(0.5, 1, -t))
+      + (sheer - 0.04) * Math.pow(smooth(0.82, 1, t), 2.2);
+    return { half, sheer, keel, z: t * options.length / 2 };
+  };
+  const sectionPoint = (
+    t: number, row: number,
+  ): [number, number, number] => {
+    const { half, sheer, keel, z } = profile(t);
+    // row 0..6: -1..1 atravessando a seção em V arredondado
+    const u = row / (rows - 1) * 2 - 1;
+    const x = Math.sign(u) * half * Math.pow(Math.abs(u), 0.72);
+    const y = keel + (sheer - keel) * Math.pow(Math.abs(u), 2.35);
+    return [x, y, z];
+  };
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const pushTri = (
+    a: [number, number, number], b: [number, number, number],
+    c: [number, number, number], shade: number,
+  ) => {
+    positions.push(...a, ...b, ...c);
+    for (let i = 0; i < 3; i++) colors.push(shade, shade, shade);
+  };
+  for (let i = 0; i < stations - 1; i++) {
+    const t0 = i / (stations - 1) * 2 - 1;
+    const t1 = (i + 1) / (stations - 1) * 2 - 1;
+    for (let row = 0; row < rows - 1; row++) {
+      const shade = row % 2 === 0 ? 1 : 0.82;
+      const a = sectionPoint(t0, row);
+      const b = sectionPoint(t1, row);
+      const c = sectionPoint(t1, row + 1);
+      const d = sectionPoint(t0, row + 1);
+      pushTri(a, b, d, shade);
+      pushTri(b, c, d, shade);
+    }
+  }
+  // Espelho da popa fechando a seção de trás.
+  const sternCenter: [number, number, number] = [
+    0, (profile(-1).sheer + profile(-1).keel) / 2, -options.length / 2,
+  ];
+  for (let row = 0; row < rows - 1; row++) {
+    pushTri(
+      sectionPoint(-1, row + 1), sectionPoint(-1, row), sternCenter, 0.9,
+    );
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const hull = new THREE.Mesh(geo, hullMat);
+  hull.castShadow = true;
+  hull.receiveShadow = true;
+  group.add(hull);
+  // Borda (gunwale) e cinta lateral seguindo a sheer.
+  const segment = (
+    a: THREE.Vector3, b: THREE.Vector3, radius: number,
+  ) => {
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    if (len < 0.01) return;
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius, len, 6), railMat,
+    );
+    mesh.position.copy(a).add(b).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0), dir.normalize(),
+    );
+    mesh.castShadow = true;
+    group.add(mesh);
+  };
+  for (const side of [-1, 1]) {
+    let prevRail: THREE.Vector3 | null = null;
+    let prevStrake: THREE.Vector3 | null = null;
+    for (let i = 0; i < stations; i++) {
+      const t = i / (stations - 1) * 2 - 1;
+      const { half, sheer, keel, z } = profile(t);
+      const rail = new THREE.Vector3(side * half, sheer + 0.02, z);
+      const strakeY = keel + (sheer - keel) * 0.62;
+      const strake = new THREE.Vector3(
+        side * (half * 0.93 + 0.015), strakeY, z,
+      );
+      if (prevRail) segment(prevRail, rail, options.railRadius);
+      if (prevStrake && t < 0.92) {
+        segment(prevStrake, strake, options.railRadius * 0.62);
+      }
+      prevRail = rail;
+      prevStrake = strake;
+    }
+  }
+  // Roda de proa: peça inclinada da quilha até o topo da proa.
+  const bow = profile(1);
+  segment(
+    new THREE.Vector3(0, bow.keel - options.depth * 0.55,
+      options.length / 2 - options.length * 0.09),
+    new THREE.Vector3(0, bow.sheer + 0.1, options.length / 2 + 0.03),
+    options.railRadius * 1.25,
+  );
+  // Quilha aparente sob o fundo.
+  segment(
+    new THREE.Vector3(0, -options.depth - 0.03, -options.length * 0.34),
+    new THREE.Vector3(0, -options.depth * 0.82, options.length * 0.3),
+    options.railRadius * 0.9,
+  );
+  return group;
+}
+
 function isCampfireKind(kind: PlacedKind | 'tripe'): kind is CampfireKind {
   return kind === 'fogueira' || kind === 'fogueira_grande';
 }
@@ -1057,6 +1207,13 @@ export class ResourceSystem {
   private shipAlarmVisuals = new Map<PlacedStructure, {
     lamp: THREE.Mesh; light: THREE.PointLight;
   }>();
+  /** Vela do navio (v8): pano animado + rolo que encolhe. */
+  private shipSailVisuals = new Map<PlacedStructure, {
+    cloth: THREE.Mesh;
+    furled: THREE.Mesh;
+    base: Float32Array;
+  }>();
+  private sailSoundT = 0;
   /** Resfriamento do borbulhar audível e do sino do alarme. */
   private distillerBubbleT = 0;
   private portAlarmSoundT = 0;
@@ -1988,6 +2145,7 @@ export class ResourceSystem {
       control: this.boatAboard ? 'leme'
         : this.deckBoat ? 'conves' : null,
       kind: pl?.kind ?? null,
+      y: pl?.y ?? null,
       speed: pl?.boat?.speed ?? 0,
       grounded: pl?.boat?.grounded ?? false,
       fuel: pl?.boat?.fuel ?? null,
@@ -2004,6 +2162,11 @@ export class ResourceSystem {
         ? this.shipTanks.ships[pl.shipIndex]?.level ?? null : null,
       braking: this.motorBraking,
       anchored: pl?.boat?.anchor?.down === true,
+      sail: pl?.kind === 'navio'
+        ? normalizeShipSail(pl.boat?.sail) : null,
+      sailDrive: pl?.kind === 'navio'
+        ? shipSailDrive(pl.rot, normalizeShipSail(pl.boat?.sail),
+          this.weatherWind, this.weatherWindAngle) : null,
       anchor: pl?.boat?.anchor
         ? { x: pl.boat.anchor.x, z: pl.boat.anchor.z } : null,
       x: pl?.x ?? null,
@@ -4161,6 +4324,8 @@ export class ResourceSystem {
                   ? normalizeMotorRudder(pl.boat?.rudder) : undefined,
                 sinking: normalizeBoatSinking(pl.boat?.sinking, pl.kind),
                 anchor: normalizeBoatAnchor(pl.boat?.anchor),
+                sail: pl.kind === 'navio'
+                  ? normalizeShipSail(pl.boat?.sail) : undefined,
               };
               // Naufrágio/alagamento volta onde pousou (v12); barco
               // são não nasce soterrado por save antigo.
@@ -4392,6 +4557,8 @@ export class ResourceSystem {
               sinking: normalizeBoatSinking(
                 voyage.boat.boat?.sinking, voyage.boat.kind,
               ),
+              sail: voyage.boat.kind === 'navio'
+                ? normalizeShipSail(voyage.boat.boat?.sail) : undefined,
             },
           };
           if (voyage.shipTank
@@ -6572,6 +6739,11 @@ export class ResourceSystem {
       if (e.code === 'KeyG' && (this.boatAboard || this.deckBoat)) {
         this.toggleAnchor();
       }
+      // Vela do navio (Camada 7 · v8): T desenrola/enrola no
+      // leme ou sobre o convés; no celular é o botão VELA.
+      if (e.code === 'KeyT' && (this.boatAboard || this.deckBoat)) {
+        this.toggleShipSail();
+      }
       if (e.code === 'KeyM' || e.code === 'Tab') {
         e.preventDefault();
         this.togglePanel();
@@ -6690,6 +6862,22 @@ export class ResourceSystem {
       };
       anchorBtn.addEventListener('touchstart', toggle, { passive: false, signal });
       anchorBtn.addEventListener('pointerdown', toggle, { signal });
+    }
+    const sailBtn = document.getElementById('btn-sail');
+    if (sailBtn) {
+      let lastSailAt = 0;
+      const toggleSail = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.modalOpen
+          || document.body.classList.contains('menu-open')) return;
+        const nowMs = performance.now();
+        if (nowMs - lastSailAt < 350) return;
+        lastSailAt = nowMs;
+        this.toggleShipSail();
+      };
+      sailBtn.addEventListener('touchstart', toggleSail, { passive: false, signal });
+      sailBtn.addEventListener('pointerdown', toggleSail, { signal });
     }
     if (this.useBtn) {
       let lastUseAt = 0;
@@ -7486,6 +7674,7 @@ export class ResourceSystem {
 
   private refreshPrompt(): void {
     this.refreshAnchorButton();
+    this.refreshSailButton();
     const touch = document.body.classList.contains('touch');
     let label: string | null = null;
     // Clique golpeia, E interage/coletas (Camada 6 · v2): o
@@ -7526,7 +7715,7 @@ export class ResourceSystem {
     else if (this.boatAboard) {
       action = 'nenhum';
       label = this.boatAboard.kind === 'navio'
-        ? `Navio (${this.shipTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme sobre o convés, G ${this.boatAboard.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora`
+        ? `Navio (${this.shipTankLabel(this.boatAboard)}; vela ${this.boatAboard.boat?.sail?.open ? 'desenrolada' : 'enrolada'}) — alavanca acelera sozinho, timão vira, FREIO segura, T ${this.boatAboard.boat?.sail?.open ? 'enrola' : 'desenrola'} a vela, E larga o leme sobre o convés, G ${this.boatAboard.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora`
         : this.boatAboard.kind === 'barco_motor'
         ? `Motor (${this.motorTankLabel(this.boatAboard)}) — alavanca acelera sozinho, timão vira, FREIO segura, E larga o leme`
         : this.boatAboard.kind === 'jangada'
@@ -7544,9 +7733,11 @@ export class ResourceSystem {
         action = 'nenhum';
         label = `${this.shipPrompt(this.aimedShip).label}; E volta ao leme`;
       } else {
+        const sailHint = this.deckBoat.kind === 'navio'
+          ? `, T ${this.deckBoat.boat?.sail?.open ? 'enrola' : 'desenrola'} a vela` : '';
         label = Math.abs(this.deckBoat.boat?.speed ?? 0) > 0.35
-          ? `Sobre o convés — a embarcação segue andando; E volta ao leme, G ${this.deckBoat.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora, pule ou saia pela borda`
-          : `Sobre o convés — ande livre; E volta ao leme, G ${this.deckBoat.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora, pule ou saia pela borda`;
+          ? `Sobre o convés — a embarcação segue andando; E volta ao leme${sailHint}, G ${this.deckBoat.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora, pule ou saia pela borda`
+          : `Sobre o convés — ande livre; E volta ao leme${sailHint}, G ${this.deckBoat.boat?.anchor?.down ? 'recolhe' : 'lança'} a âncora, pule ou saia pela borda`;
       }
     }
     else if (this.fishing?.state === 'beliscando') {
@@ -9177,11 +9368,56 @@ export class ResourceSystem {
    * cena do close — visual continua aguardando o olho dele.
    */
   /** Bancada v3: navio no porto, no leme andando, ou no convés. */
-  benchShip(mode: 'porto' | 'leme' | 'conves'): Record<string, unknown> {
+  /** Bancada v8: as embarcações em fila para close do casco. */
+  benchBoats(): Record<string, unknown> {
+    const p = this.lastPlayerPos;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    const side = { x: -dir.z, z: dir.x };
+    const kinds = ['barco', 'jangada', 'barco_motor'] as const;
+    this.placed = this.placed.filter(
+      (pl) => !(kinds as readonly string[]).includes(pl.kind),
+    );
+    const out: Record<string, unknown>[] = [];
+    kinds.forEach((kind, i) => {
+      const x = p.x + dir.x * 9 + side.x * (i - 1) * 10;
+      const z = p.z + dir.z * 9 + side.z * (i - 1) * 10;
+      const pl: PlacedStructure = {
+        kind, x, y: this.groundHeightAt(x, z) + 0.35, z,
+        rot: Math.atan2(dir.x, dir.z) + 0.5,
+        integrity: 1,
+        boat: {
+          speed: 0, throttle: 0, rudder: 0, grounded: false, cargoLogId: null,
+          fuel: kind === 'barco_motor' ? 20 : 0,
+        },
+      };
+      this.placed.push(pl);
+      out.push({ kind, x, y: pl.y, z, rot: pl.rot });
+    });
+    this.rebuildPlaced();
+    this.refreshShipVisuals();
+    return { island: this.islandId, boats: out };
+  }
+
+  benchShip(mode: 'porto' | 'leme' | 'conves' | 'vela'): Record<string, unknown> {
     this.ensureVillageShips();
     const pl = this.shipPlaced(0) ?? this.shipPlaced(1);
     if (!pl?.boat) return { island: this.islandId, ship: null };
+    if (mode === 'vela') {
+      // Close externo: pano todo fora, jogador livre da embarcação.
+      pl.boat.sail = { open: true, amount: 1 };
+      pl.boat.throttle = 0;
+      pl.boat.speed = 0;
+      this.boatAboard = null;
+      this.deckBoat = null;
+      this.deckAnchor = null;
+      this.onBoatMode?.(false);
+    }
     if (mode === 'leme' || mode === 'conves') {
+      this.boatAboard = null;
+      this.deckBoat = null;
+      this.deckAnchor = null;
       this.boardBoat(pl);
       pl.boat.throttle = 2;
       pl.boat.speed = Math.max(pl.boat.speed, 2.4);
@@ -12510,6 +12746,7 @@ export class ResourceSystem {
         boat: {
           speed: 0, grounded: false, cargoLogId: null,
           throttle: 0, rudder: 0, sinking: initialBoatSinking(),
+          sail: initialShipSail(),
         },
       });
     });
@@ -12797,6 +13034,8 @@ export class ResourceSystem {
       Math.round(normalizeRefined(pl.boat.refined)),
       pl.kind === 'navio' && pl.shipIndex !== undefined
         ? Math.round(this.shipTanks.ships[pl.shipIndex]?.level ?? 0) : 0,
+      pl.kind === 'navio'
+        ? `${pl.boat.sail?.open ? 1 : 0}:${Math.round((pl.boat.sail?.amount ?? 0) * 4)}` : '',
     ].join('|');
     if (!force && key === this.motorUiKey) return;
     const wasHidden = this.motorUiKey === 'oculto' || this.motorUiKey === '';
@@ -12824,7 +13063,7 @@ export class ResourceSystem {
       const small = document.createElement('small');
       small.textContent = CREATIVE_MODE
         ? `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · criativo sem consumo`
-        : `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · ${pl.kind === 'navio' ? this.shipTankLabel(pl) : this.motorTankLabel(pl)}`;
+        : `Acelera sozinho até ${Math.abs(target).toFixed(1).replace('.', ',')} m/s · ${pl.kind === 'navio' ? `${this.shipTankLabel(pl)} · vela ${pl.boat.sail?.open ? 'desenrolada (T enrola)' : 'enrolada (T desenrola)'}` : this.motorTankLabel(pl)}`;
       readout.append(main, small);
     }
     const rotor = document.getElementById('motor-wheel-rotor');
@@ -13182,6 +13421,67 @@ export class ResourceSystem {
     if (arms) arms.position.set(anchor.x, bedY + 0.12, anchor.z);
   }
 
+  /**
+   * Pano do navio (v8): amount manda quanto desceu da verga e
+   * quanto sobrou no rolo; o vento do clima manda na barriga —
+   * cheio empurrando, murcho batendo contra o vento. Só mexe
+   * nos vértices do pano (13×9), sem reconstruir o navio.
+   */
+  private syncShipSailVisual(pl: PlacedStructure): void {
+    if (pl.kind !== 'navio' || !pl.boat) return;
+    const visual = this.shipSailVisuals.get(pl);
+    if (!visual) return;
+    const burned = pl.burnedParts ?? [];
+    const usable = !burned.includes('vela') && !burned.includes('mastro');
+    const sail = normalizeShipSail(pl.boat.sail);
+    const amount = usable ? sail.amount : 0;
+    visual.cloth.visible = usable && amount > 0.015;
+    visual.furled.visible = usable;
+    const rollScale = 1 - amount * 0.72;
+    visual.furled.scale.set(rollScale, 1, rollScale);
+    if (!visual.cloth.visible) return;
+    visual.cloth.scale.set(1, Math.max(0.02, amount), 1);
+    const clothState = shipSailCloth(
+      pl.rot, sail, this.weatherWind, this.weatherWindAngle,
+      pl.boat.speed, performance.now() * 0.001,
+      (pl.x * 0.37 + pl.z * 0.53) % 6.28,
+    );
+    const time = performance.now() * 0.001;
+    const attr = visual.cloth.geometry.getAttribute(
+      'position',
+    ) as THREE.BufferAttribute;
+    for (let i = 0; i < attr.count; i++) {
+      const bx = visual.base[i * 3];
+      const by = visual.base[i * 3 + 1];
+      const u = bx / 4 + 0.5;
+      const v = -by / 3.15;
+      // Barriga com draft deslocado: curva assimétrica que
+      // enche com o vento aparente e murcha contra ele.
+      const draftCurve = Math.exp(
+        -Math.pow((u - clothState.draft) / 0.34, 2),
+      );
+      const bellyShape = draftCurve * Math.sin(v * Math.PI * 0.92);
+      // Batida: ondas correndo pelo tecido, fortes na valuma
+      // (borda livre) e no topo quando o pano murcha.
+      const edge = Math.pow(Math.abs(u - 0.5) * 2, 2.2);
+      const flap = Math.sin(
+        time * (5 + clothState.flutter * 11) - u * 9 + v * 5,
+      ) * clothState.flutter * (0.05 + edge * 0.17 + v * 0.05);
+      const ripple = Math.sin(time * 2.2 + u * 5 - v * 3)
+        * 0.025 * clothState.fill;
+      attr.setXYZ(
+        i,
+        bx * (1 - v * 0.1)
+          + clothState.twist * v * v * 0.55
+          + flap * clothState.apparentLateral,
+        by - (1 - clothState.fill) * v * v * 0.14,
+        bellyShape * clothState.belly + flap + ripple,
+      );
+    }
+    attr.needsUpdate = true;
+    visual.cloth.geometry.computeVertexNormals();
+  }
+
   private syncBoatVisual(pl: PlacedStructure): void {
     if (!isBoatKind(pl.kind) || !pl.boat) return;
     const group = this.placedGroups.get(pl);
@@ -13193,6 +13493,7 @@ export class ResourceSystem {
       group.rotation.z = pl.roll ?? pl.boat.sinking?.listRoll ?? 0;
       this.syncBoatSinkingVisual(pl, group);
     }
+    this.syncShipSailVisual(pl);
     this.syncAnchorVisual(pl);
     const cargo = pl.boat.cargoLogId
       ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
@@ -13361,6 +13662,60 @@ export class ResourceSystem {
     }
   }
 
+  /**
+   * Vela do navio (Camada 7 · v8): T no desktop, botão VELA no
+   * celular, no leme ou sobre o convés. Desenrolada, o vento do
+   * clima empurra conforme direção/força — sem combustível — e
+   * combina com o motor quando houver tanque. Vela/mastro
+   * queimados não desenrolam: o pano não existe mais.
+   */
+  private toggleShipSail(): void {
+    const pl = this.boatAboard ?? this.deckBoat;
+    if (!pl?.boat || pl.kind !== 'navio') return;
+    if (pl.boat.sinking?.wrecked) return;
+    const burned = pl.burnedParts ?? [];
+    if (burned.includes('vela') || burned.includes('mastro')) {
+      this.showTextPopup(
+        'A vela queimou — só o motor move este navio', pl.kind,
+      );
+      return;
+    }
+    const sail = normalizeShipSail(pl.boat.sail);
+    pl.boat.sail = { ...sail, open: !sail.open };
+    sounds.shipSail(pl.boat.sail.open ? 'desenrolar' : 'enrolar', pl);
+    const drive = shipSailDrive(
+      pl.rot, { ...pl.boat.sail, amount: 1 },
+      this.weatherWind, this.weatherWindAngle,
+    );
+    this.showTextPopup(
+      pl.boat.sail.open
+        ? drive.efficiency <= 0.03
+          ? 'Vela desenrolando — mas a proa está contra o vento; vire o navio para o pano encher'
+          : 'Vela desenrolando — o vento empurra sem gastar combustível'
+        : 'Enrolando a vela — o pano sai do vento',
+      pl.kind,
+    );
+    this.refreshPrompt();
+    this.refreshMotorControls(true);
+    this.save();
+  }
+
+  /** Botão VELA: só no navio, no leme/convés, nomeando o gesto. */
+  private refreshSailButton(): void {
+    const btn = document.getElementById('btn-sail');
+    if (!btn) return;
+    const pl = this.boatAboard ?? this.deckBoat;
+    const show = pl?.kind === 'navio' && this.active
+      && !document.body.classList.contains('menu-open');
+    btn.classList.toggle('visible', show);
+    if (show) {
+      const open = pl!.boat?.sail?.open === true;
+      const text = open ? 'ENROLAR VELA' : 'DESENROLAR VELA';
+      if (btn.textContent !== text) btn.textContent = text;
+      btn.classList.toggle('active', open);
+    }
+  }
+
   private boardBoat(pl: PlacedStructure): void {
     if (!pl.boat || this.boatAboard) return;
     if (pl.boat.sinking?.wrecked || (pl.boat.sinking?.flood ?? 0) >= 0.72) {
@@ -13396,7 +13751,7 @@ export class ResourceSystem {
       fromDeck
         ? 'De volta ao leme'
         : pl.kind === 'navio'
-          ? `No leme do navio — alavanca de aceleração, timão e FREIO na tela; E larga o leme sobre o convés (${this.shipTankLabel(pl)})`
+          ? `No leme do navio — alavanca de aceleração, timão e FREIO na tela; T desenrola a vela para navegar sem combustível, E larga o leme sobre o convés (${this.shipTankLabel(pl)})`
         : pl.kind === 'barco_motor'
           ? `Embarcado — alavanca de aceleração, timão e FREIO na tela; E larga o leme (lenha: ${formatBurnTime(pl.boat.fuel ?? 0)})`
           : pl.kind === 'jangada'
@@ -13641,6 +13996,8 @@ export class ResourceSystem {
         ? boatWorldToLocal(pl, playerPos.x, playerPos.z) : null;
 
       let motorDriving = false;
+      let sailDriving = false;
+      let sailHeel = 0;
       if (isMotor) {
         // Controles na tela (v8): a alavanca fica no nível e o
         // motor acelera sozinho até ele — no leme, sobre o
@@ -13686,7 +14043,7 @@ export class ResourceSystem {
               );
               if (consumed.emptied && (atHelm || onDeck)) {
                 this.showTextPopup(
-                  'O tanque do navio acabou — ele segue só na inércia; a reposição é lenta',
+                  'O tanque do navio acabou — desenrole a vela com T ou siga na inércia; a reposição é lenta',
                   'navio',
                 );
                 this.refreshPrompt();
@@ -13714,7 +14071,7 @@ export class ResourceSystem {
           this.motorNoFuelWarned = true;
           this.showTextPopup(
             isShip
-              ? 'Navio sem combustível no tanque — espere a reposição ou volte na inércia'
+              ? 'Navio sem combustível no tanque — desenrole a vela com T e navegue com o vento'
               : 'Motor sem combustível — lenha na caldeira ou recipiente cheio no tanque, pela mochila',
             pl.kind,
           );
@@ -13736,9 +14093,66 @@ export class ResourceSystem {
           * (1 - flood * 0.6);
         pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
       }
+      // Vela do navio (v8): pano sobe/desce devagar e o vento
+      // do clima empurra conforme direção/força — sem tanque,
+      // sem consumo. Com motor empurrando, soma sem frear a
+      // máquina; freio segurado vence o pano também. Vela ou
+      // mastro queimados: o pano recolhe e não empurra mais.
+      if (isShip) {
+        const sailUsable = !wrecked
+          && !(pl.burnedParts ?? []).includes('vela')
+          && !(pl.burnedParts ?? []).includes('mastro');
+        boat.sail = advanceShipSailAmount(
+          normalizeShipSail(boat.sail), dt, sailUsable,
+        );
+        if (boat.sail.amount > 0.01 && sailUsable) {
+          const throttle = normalizeMotorThrottle(boat.throttle);
+          const sailStep = advanceShipSailSpeed(
+            boat.speed, pl.rot, boat.sail,
+            this.weatherWind, this.weatherWindAngle, dt,
+            {
+              braking: atHelm && this.motorBraking,
+              grounded: boat.grounded,
+              flood,
+              motorDriving,
+              motorTargetSpeed: motorTargetSpeed(throttle, 'navio'),
+            },
+          );
+          boat.speed = sailStep.speed;
+          sailDriving = sailStep.driving;
+          sailHeel = sailStep.heel;
+          // Pano batendo quando murcho/contra o vento; vento
+          // na vela quando o pano cheio empurra — som do
+          // estado real do pano, perto do jogador.
+          const nearSail = Math.hypot(
+            pl.x - playerPos.x, pl.z - playerPos.z,
+          ) < 52;
+          if (nearSail && boat.sail.amount > 0.25) {
+            this.sailSoundT -= dt;
+            if (this.sailSoundT <= 0) {
+              if (shipSailCloth(pl.rot, boat.sail, this.weatherWind,
+                this.weatherWindAngle, boat.speed,
+                performance.now() * 0.001).fill < 0.34) {
+                this.sailSoundT = 0.9 + Math.random() * 0.7;
+                sounds.shipSail('pano-batendo', pl,
+                  0.35 + this.weatherWind * 0.65);
+              } else if (sailDriving) {
+                this.sailSoundT = 1.6 + Math.random() * 1.1;
+                sounds.shipSail('vento-vela', pl,
+                  Math.min(1, sailStep.efficiency
+                    * (0.35 + this.weatherWind)));
+              } else {
+                this.sailSoundT = 0.5;
+              }
+            }
+          }
+        }
+      }
       // Inércia: o casco desliza e perde velocidade devagar.
-      // Motor empurrando/freando já mandou na velocidade do passo.
-      if (!motorDriving && !(isMotor && atHelm && this.motorBraking)) {
+      // Motor/vela empurrando ou freando já mandaram na
+      // velocidade do passo.
+      if (!motorDriving && !sailDriving
+        && !(isMotor && atHelm && this.motorBraking)) {
         boat.speed = boatCoastSpeed(boat.speed, dt, boat.grounded);
       }
       if (flood > 0) {
@@ -13747,6 +14161,7 @@ export class ResourceSystem {
       }
       const maxSpeed = (pl.kind === 'barco' && atHelm && !input.run
         ? 4.2 : spec.maxSpeed
+          + (isShip && sailDriving && motorDriving ? 0.8 : 0)
           * (isShip ? 1 : isMotor ? motorPower({
             woodSeconds: boat.fuel ?? 0,
             refined: normalizeRefined(boat.refined),
@@ -13897,7 +14312,7 @@ export class ResourceSystem {
         advanceBoatWaveState(waveState, target, dt, pl.kind);
         pl.y = Math.max(bottomY, waveState.y);
         pl.pitch = waveState.pitch + (sinking?.pitch ?? 0);
-        pl.roll = waveState.roll + (sinking?.listRoll ?? 0);
+        pl.roll = waveState.roll + (sinking?.listRoll ?? 0) + sailHeel;
         // Som do casco na onda: crista empurrando o casco para
         // cima perto do jogador, força pelo empurrão real.
         const push = (waveState.y - prevWaveY) / Math.max(dt, 0.001);
@@ -13919,7 +14334,7 @@ export class ResourceSystem {
         waveState.vy = 0;
         pl.y = waveState.y;
         pl.pitch = waveState.pitch + (sinking?.pitch ?? 0);
-        pl.roll = waveState.roll + (sinking?.listRoll ?? 0);
+        pl.roll = waveState.roll + (sinking?.listRoll ?? 0) + sailHeel;
       }
       const group = this.placedGroups.get(pl);
       if (group) {
@@ -13928,6 +14343,7 @@ export class ResourceSystem {
         group.rotation.set(pl.pitch ?? 0, pl.rot, pl.roll ?? 0);
         this.syncBoatSinkingVisual(pl, group);
       }
+      this.syncShipSailVisual(pl);
       this.syncAnchorVisual(pl);
       const cargo = boat.cargoLogId
         ? this.logs.find((l) => l.id === boat.cargoLogId) : null;
@@ -14645,6 +15061,7 @@ export class ResourceSystem {
     this.anchorVisuals.clear();
     this.shipGaugeFills.clear();
     this.shipAlarmVisuals.clear();
+    this.shipSailVisuals.clear();
     this.placedBillboards.clear();
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
@@ -14716,54 +15133,38 @@ export class ResourceSystem {
         g.add(light);
         this.placedFlames.set(pl, { flame, light });
       } else if (pl.kind === 'barco') {
-        // Casco de troncos/tábuas amarradas: fundo de peças
-        // longitudinais, bordas levantadas, proa/popa estreitas,
-        // banco e remo. Eixo local Z, proa em +Z.
+        // Barco a remo (v8): casco loftado com proa levantada
+        // e afilada, espelho de popa, borda seguindo a sheer,
+        // fundo interno e banco. Eixo local Z, proa em +Z.
         const hullMat = new THREE.MeshStandardMaterial({
           color: scorched(0xa97c4c, burnMark(pl, 'casco')),
           flatShading: true, roughness: 1,
+          vertexColors: true, side: THREE.DoubleSide,
         });
         const darkMat = new THREE.MeshStandardMaterial({
           color: scorched(0x6e4c28, burnMark(pl, 'conves')),
           flatShading: true, roughness: 1,
         });
-        for (let i = -2; i <= 2; i++) {
-          const plank = new THREE.Mesh(
-            new THREE.BoxGeometry(0.34, 0.12, 4.4 - Math.abs(i) * 0.5), hullMat,
+        if (!(pl.burnedParts ?? []).includes('casco')) {
+          g.add(buildHullGroup({
+            length: 5.0, halfBeam: 0.88, depth: 0.34,
+            sheerMid: 0.52, sheerBow: 0.8, sheerStern: 0.64,
+            railRadius: 0.045,
+          }, hullMat, darkMat));
+          const floor = new THREE.Mesh(
+            new THREE.BoxGeometry(1.05, 0.07, 3.5), darkMat,
           );
-          plank.position.set(i * 0.34, 0.12 + Math.abs(i) * 0.05, 0);
-          plank.castShadow = true;
-          plank.receiveShadow = true;
-          g.add(plank);
-        }
-        for (const side of [-1, 1]) {
-          const rail = new THREE.Mesh(
-            new THREE.BoxGeometry(0.14, 0.34, 3.9), darkMat,
-          );
-          rail.position.set(side * 0.82, 0.38, 0);
-          rail.rotation.z = side * -0.22;
-          rail.castShadow = true;
-          g.add(rail);
-          for (const t of [-1.5, -0.5, 0.5, 1.5]) {
-            const lash = new THREE.Mesh(
-              new THREE.TorusGeometry(0.1, 0.028, 5, 10),
-              new THREE.MeshStandardMaterial({ color: 0xc2a878, flatShading: true, roughness: 1 }),
+          floor.position.set(0, 0.16, -0.15);
+          floor.receiveShadow = true;
+          g.add(floor);
+          for (const bz of [0.75, -1.45]) {
+            const bench = new THREE.Mesh(
+              new THREE.BoxGeometry(1.3, 0.08, 0.34), darkMat,
             );
-            lash.position.set(side * 0.84, 0.36, t);
-            lash.rotation.y = Math.PI / 2;
-            g.add(lash);
+            bench.position.set(0, 0.44, bz);
+            bench.castShadow = true;
+            g.add(bench);
           }
-        }
-        for (const end of [-1, 1]) {
-          const tip = new THREE.Mesh(
-            new THREE.ConeGeometry(0.62, 1.15, 4), hullMat,
-          );
-          tip.position.set(0, 0.3, end * 2.35);
-          tip.rotation.x = end * Math.PI / 2;
-          tip.rotation.y = Math.PI / 4;
-          tip.scale.set(1.25, 1, 0.55);
-          tip.castShadow = true;
-          g.add(tip);
         }
         const deckBurned = (pl.burnedParts ?? []).includes('conves');
         const seat = new THREE.Mesh(
@@ -14816,6 +15217,28 @@ export class ResourceSystem {
             log.castShadow = true;
             log.receiveShadow = true;
             g.add(log);
+            // Proa da jangada (v8): pontas dos troncos
+            // curvadas para cima, mais no meio — corta a onda
+            // em vez de bater de frente; popa sobe só um pouco.
+            const logLen = 5.4 - Math.abs(i) * 0.35;
+            const bowTip = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.1, 0.17, 1.05, 8),
+              i % 2 === 0 ? hullMat : darkMat,
+            );
+            bowTip.rotation.x = Math.PI / 2 - 0.62 + Math.abs(i) * 0.05;
+            bowTip.position.set(
+              i * 0.36, 0.42 - Math.abs(i) * 0.03, logLen / 2 + 0.28,
+            );
+            bowTip.castShadow = true;
+            g.add(bowTip);
+            const sternTip = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.12, 0.17, 0.7, 8),
+              i % 2 === 0 ? hullMat : darkMat,
+            );
+            sternTip.rotation.x = Math.PI / 2 + 0.34;
+            sternTip.position.set(i * 0.36, 0.3, -logLen / 2 - 0.18);
+            sternTip.castShadow = true;
+            g.add(sternTip);
           }
           for (const t of [-1.9, 0, 1.9]) {
             const lash = new THREE.Mesh(
@@ -14866,37 +15289,31 @@ export class ResourceSystem {
           seat.castShadow = true;
           g.add(seat);
         } else {
-          // Casco maior que o barco a remo: bordas altas, convés,
-          // cabine baixa, caldeira com chaminé e hélice atrás.
-          for (let i = -3; i <= 3; i++) {
-            const plank = new THREE.Mesh(
-              new THREE.BoxGeometry(0.36, 0.14, 6.2 - Math.abs(i) * 0.55),
-              hullMat,
+          // Barco a motor (v8): casco loftado maior, proa
+          // levantada cortando a água, espelho de popa para a
+          // hélice, convés interno, cabine, caldeira e chaminé.
+          hullMat.vertexColors = true;
+          hullMat.side = THREE.DoubleSide;
+          if (!(pl.burnedParts ?? []).includes('casco')) {
+            g.add(buildHullGroup({
+              length: 6.8, halfBeam: 1.2, depth: 0.44,
+              sheerMid: 0.68, sheerBow: 1.0, sheerStern: 0.82,
+              railRadius: 0.055,
+            }, hullMat, darkMat));
+            const deckFloor = new THREE.Mesh(
+              new THREE.BoxGeometry(1.85, 0.09, 5.2), darkMat,
             );
-            plank.position.set(i * 0.36, 0.14 + Math.abs(i) * 0.06, 0);
-            plank.castShadow = true;
-            plank.receiveShadow = true;
-            g.add(plank);
-          }
-          for (const side of [-1, 1]) {
-            const rail = new THREE.Mesh(
-              new THREE.BoxGeometry(0.16, 0.55, 5.4), darkMat,
+            deckFloor.position.set(0, 0.3, -0.2);
+            deckFloor.receiveShadow = true;
+            g.add(deckFloor);
+            const bowDeck = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.02, 0.72, 1.5, 4), hullMat,
             );
-            rail.position.set(side * 1.18, 0.5, 0);
-            rail.rotation.z = side * -0.18;
-            rail.castShadow = true;
-            g.add(rail);
-          }
-          for (const end of [-1, 1]) {
-            const tip = new THREE.Mesh(
-              new THREE.ConeGeometry(0.95, 1.5, 4), hullMat,
-            );
-            tip.position.set(0, 0.42, end * 3.25);
-            tip.rotation.x = end * Math.PI / 2;
-            tip.rotation.y = Math.PI / 4;
-            tip.scale.set(1.3, 1, 0.6);
-            tip.castShadow = true;
-            g.add(tip);
+            bowDeck.rotation.set(Math.PI / 2, Math.PI / 4, 0);
+            bowDeck.scale.set(1, 1, 0.16);
+            bowDeck.position.set(0, 0.82, 2.55);
+            bowDeck.castShadow = true;
+            g.add(bowDeck);
           }
           // Cabine baixa e para a proa (v4): o leme em pé atrás
           // dela enxerga por cima do teto até a proa/horizonte,
@@ -14993,7 +15410,7 @@ export class ResourceSystem {
         });
         const sailMat = new THREE.MeshStandardMaterial({
           color: scorched(0x3a6e8a, burnMark(pl, 'vela')),
-          flatShading: true, roughness: 1,
+          flatShading: true, roughness: 1, side: THREE.DoubleSide,
         });
         const metalMat = new THREE.MeshStandardMaterial({
           color: scorched(0x9aa4ac, burnMark(pl, 'tanque')),
@@ -15014,25 +15431,33 @@ export class ResourceSystem {
           return mesh;
         };
         const deckY = BOAT_DECK_SPECS.navio.deckY;
-        // Casco: fundo, bordas, trilhos e cones de proa/popa.
-        addBox(hullMat, 4.4, 0.5, 13.5, 0, 0.28, 0, 'casco');
-        for (const sx of [-1, 1]) {
-          addBox(hullMat, 0.28, 1.15, 12.6, sx * 2.05, 0.85, 0, 'casco');
-          addBox(mastMat, 0.34, 0.14, 12.8, sx * 2.05, 1.48, 0, 'casco');
-          for (const pz of [-5.4, -3.6, -1.8, 0, 1.8, 3.6, 5.4]) {
-            addBox(mastMat, 0.12, 0.34, 0.12, sx * 2.02, 1.34, pz, 'casco');
+        // Casco loftado (v8): proa alta e afilada com roda de
+        // proa, borda subindo nas pontas, espelho de popa,
+        // cinta lateral e faixas de tábua — navio de verdade.
+        hullMat.vertexColors = true;
+        hullMat.side = THREE.DoubleSide;
+        if (!burned.has('casco')) {
+          g.add(buildHullGroup({
+            length: 15.2, halfBeam: 2.22, depth: 0.95,
+            sheerMid: 1.52, sheerBow: 2.0, sheerStern: 1.78,
+            railRadius: 0.09,
+          }, hullMat, mastMat));
+          // Postes da amurada acompanhando a borda do meio.
+          for (const sx of [-1, 1]) {
+            for (const pz of [-5.4, -3.6, -1.8, 0, 1.8, 3.6, 5.4]) {
+              addBox(mastMat, 0.12, 0.3, 0.12, sx * 2.08, 1.38, pz, 'casco');
+            }
           }
-        }
-        for (const end of [-1, 1]) {
-          const tip = new THREE.Mesh(
-            new THREE.ConeGeometry(2.0, 2.6, 4), hullMat,
+          // Castelo de proa: plataforma elevada na ponta.
+          const forecastle = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.05, 1.55, 3.4, 4), deckMat,
           );
-          tip.position.set(0, 0.72, end * 8.0);
-          tip.rotation.x = end * Math.PI / 2;
-          tip.rotation.y = Math.PI / 4;
-          tip.scale.set(1.08, 1, 0.42);
-          tip.castShadow = true;
-          if (!burned.has('casco')) g.add(tip);
+          forecastle.rotation.set(Math.PI / 2, Math.PI / 4, 0);
+          forecastle.scale.set(1, 1, 0.09);
+          forecastle.position.set(0, 1.62, 5.6);
+          forecastle.castShadow = true;
+          forecastle.receiveShadow = true;
+          if (!burned.has('conves')) g.add(forecastle);
         }
         // Convés andável com tábuas marcadas.
         addBox(deckMat, 3.9, 0.16, 12.6, 0, deckY - 0.08, 0, 'conves');
@@ -15087,6 +15512,24 @@ export class ResourceSystem {
         furled.position.set(0, deckY + 5.28, 1.6);
         furled.castShadow = true;
         if (!burned.has('vela') && !burned.has('mastro')) g.add(furled);
+        // Pano desenrolado (v8): nasce preso na verga e desce
+        // conforme amount; syncShipSailVisual enche/murcha o
+        // tecido conforme o vento real do clima.
+        const clothGeo = new THREE.PlaneGeometry(4.0, 3.15, 16, 10);
+        clothGeo.translate(0, -1.575, 0);
+        const cloth = new THREE.Mesh(clothGeo, sailMat);
+        cloth.position.set(0, deckY + 5.42, 1.6);
+        cloth.castShadow = true;
+        cloth.visible = false;
+        if (!burned.has('vela') && !burned.has('mastro')) g.add(cloth);
+        this.shipSailVisuals.set(pl, {
+          cloth,
+          furled,
+          base: new Float32Array(
+            (clothGeo.getAttribute('position') as THREE.BufferAttribute)
+              .array as Float32Array,
+          ),
+        });
         const alarmLamp = new THREE.Mesh(
           new THREE.SphereGeometry(0.17, 10, 8),
           new THREE.MeshStandardMaterial({

@@ -2074,6 +2074,60 @@ class SoundEngine {
     }
   }
 
+  /**
+   * Vela do navio (v8): pano pesado desenrolando/enrolando na
+   * verga, pano batendo murcho contra o vento e vento cheio
+   * no tecido empurrando — força pelo vento/estado real.
+   */
+  shipSail(
+    action: 'desenrolar' | 'enrolar' | 'pano-batendo' | 'vento-vela',
+    pos?: SoundPos,
+    strength = 1,
+  ): void {
+    const t = Math.min(1, Math.max(0.08, strength));
+    if (action === 'desenrolar' || action === 'enrolar') {
+      const event = action === 'desenrolar'
+        ? 'navio-vela-desenrolar' : 'navio-vela-enrolar';
+      // Corda correndo + pano pesado caindo/subindo em ondas.
+      this.noise(event, {
+        dur: 1.15, freq: action === 'desenrolar' ? 900 : 620,
+        sweepTo: action === 'desenrolar' ? 2400 : 1500,
+        type: 'bandpass', gain: 0.1 + t * 0.1, pos, range: 48,
+      });
+      for (const delay of [0.18, 0.52, 0.86]) {
+        this.noise(event, {
+          dur: 0.42, freq: 480, sweepTo: 190, type: 'lowpass',
+          gain: 0.09 + t * 0.09, delay, pos, range: 46,
+        });
+      }
+      this.tone(event, {
+        freq: 92, slideTo: 64, dur: 0.7, type: 'triangle',
+        gain: 0.035 + t * 0.04, delay: 0.3, pos, range: 44,
+      });
+      return;
+    }
+    if (action === 'pano-batendo') {
+      const v = this.variant('navio-vela-pano-batendo', 6);
+      for (let i = 0; i < 3; i++) {
+        this.noise('navio-vela-pano-batendo', {
+          dur: 0.16, freq: 1500 + v * 180, sweepTo: 520,
+          type: 'bandpass', gain: 0.05 + t * 0.11,
+          delay: i * (0.16 + v * 0.02), pos, range: 46,
+        });
+      }
+      return;
+    }
+    const v = this.variant('navio-vela-vento', 5);
+    this.noise('navio-vela-vento', {
+      dur: 1.7, freq: 620 + v * 90, sweepTo: 1180 + t * 520,
+      type: 'bandpass', gain: 0.035 + t * 0.11, pos, range: 54,
+    });
+    this.noise('navio-vela-vento', {
+      dur: 1.25, freq: 240, sweepTo: 150, type: 'lowpass',
+      gain: 0.025 + t * 0.06, delay: 0.22, pos, range: 50,
+    });
+  }
+
   // --- Camada 7 · v6: vida marinha --------------------------------
   /** Fundo submerso: pressão grave e bolhas, enquanto mergulhado. */
   underwater(pos?: SoundPos): void {

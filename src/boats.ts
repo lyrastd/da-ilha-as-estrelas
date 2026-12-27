@@ -952,3 +952,234 @@ export function motorTurnRate(
     : 0.1 + Math.min(Math.abs(speed), 4.5) * 0.14;
   return -helm * response * (speed < -0.1 ? -1 : 1);
 }
+
+// --- Vela do navio da vila (Camada 7 · v8) -----------------------
+// A vela enrolada do mastro desenrola e empurra com o vento do
+// clima — direção e força reais, não um botão de velocidade.
+// Vento de popa/través empurra bem; proa quase contra o vento
+// perde o pano (zona morta de vela quadrada) e o navio só segue
+// na inércia ou no motor. Com motor e vela juntos, quem manda
+// é o maior empurrão, com um ganho pequeno do pano cheio: a
+// vela nunca freia o motor nem substitui o timão.
+export interface ShipSailState {
+  /** Comando do jogador: true = desenrolar, false = enrolar. */
+  open: boolean;
+  /** Quanto pano está fora agora (0 enrolada … 1 toda fora). */
+  amount: number;
+}
+
+export function initialShipSail(): ShipSailState {
+  return { open: false, amount: 0 };
+}
+
+export function normalizeShipSail(
+  raw: Partial<ShipSailState> | null | undefined,
+): ShipSailState {
+  const open = raw?.open === true;
+  const amount = typeof raw?.amount === 'number'
+    && Number.isFinite(raw.amount)
+    ? Math.max(0, Math.min(1, raw.amount))
+    : open ? 1 : 0;
+  return { open, amount };
+}
+
+/** Pano sobe/desce devagar: navio grande não abre vela num clique. */
+export function advanceShipSailAmount(
+  sail: ShipSailState, dt: number, usable = true,
+): ShipSailState {
+  const target = usable && sail.open ? 1 : 0;
+  const step = Math.max(0, Math.min(dt, 0.25)) / 2.8;
+  const amount = target > sail.amount
+    ? Math.min(target, sail.amount + step)
+    : Math.max(target, sail.amount - step);
+  return { open: usable && sail.open, amount };
+}
+
+export interface ShipSailDrive {
+  /** Velocidade que o pano persegue neste rumo/vento (m/s). */
+  targetSpeed: number;
+  /** 0 = pano morto contra o vento … 1 = vento de popa cheio. */
+  efficiency: number;
+  /** Componente do vento ao longo da proa (-1 contra … 1 a favor). */
+  along: number;
+  /** Componente lateral do vento (-1 bombordo … 1 estibordo). */
+  lateral: number;
+  /** Inclinação lateral que o pano impõe ao casco (rad). */
+  heel: number;
+}
+
+/**
+ * Empurrão da vela pelo vento do clima. `windAngle` segue a
+ * convenção do clima/céu: vetor (cos, sin) no plano XZ para
+ * onde o vento sopra; a proa do casco é (sin rot, cos rot).
+ */
+export function shipSailDrive(
+  rot: number,
+  sail: ShipSailState,
+  wind: number,
+  windAngle: number,
+): ShipSailDrive {
+  const amount = Math.max(0, Math.min(1, sail.amount));
+  const strength = Math.max(0, Math.min(1, wind));
+  const windX = Math.cos(windAngle);
+  const windZ = Math.sin(windAngle);
+  const along = Math.sin(rot) * windX + Math.cos(rot) * windZ;
+  // Direita local do casco (+X local) no mundo: (cos rot, -sin rot).
+  const lateral = Math.cos(rot) * windX - Math.sin(rot) * windZ;
+  // Vela quadrada: popa cheia, través ainda rende, e a proa
+  // entrando no vento murcha até morrer na zona morta.
+  const efficiency = along >= -0.2
+    ? 0.62 + along * 0.38
+    : Math.max(0, 0.544 * (1 - (-along - 0.2) / 0.55));
+  const targetSpeed = amount <= 0.01 || efficiency <= 0
+    ? 0
+    : Math.min(5.8, (1.15 + strength * 5.1) * efficiency) * amount;
+  return {
+    targetSpeed,
+    efficiency,
+    along,
+    lateral,
+    heel: -lateral * amount * strength * efficiency * 0.085,
+  };
+}
+
+export interface ShipSailAdvance extends ShipSailDrive {
+  speed: number;
+  /** O pano está empurrando de verdade neste passo. */
+  driving: boolean;
+}
+
+/**
+ * Um passo a vela sobre a velocidade do casco. Acelera pesado
+ * rumo ao alvo do pano; se o alvo cai (vento virou, pano
+ * enrolando), o arrasto do pano morto só morde sem motor
+ * empurrando — com motor, vela e máquina somam sem brigar.
+ */
+export function advanceShipSailSpeed(
+  speed: number,
+  rot: number,
+  sail: ShipSailState,
+  wind: number,
+  windAngle: number,
+  dt: number,
+  options: {
+    braking?: boolean;
+    grounded?: boolean;
+    flood?: number;
+    motorDriving?: boolean;
+    motorTargetSpeed?: number;
+  } = {},
+): ShipSailAdvance {
+  const drive = shipSailDrive(rot, sail, wind, windAngle);
+  const flood = Math.max(0, Math.min(1, options.flood ?? 0));
+  let target = drive.targetSpeed * (1 - flood * 0.72);
+  if (options.grounded) target = Math.min(target, 0.45);
+  // Motor + vela: o pano cheio soma um ganho pequeno sobre o
+  // alvo da máquina, sem passar do teto do casco.
+  if (options.motorDriving && target > 0.4) {
+    target = Math.max(
+      target,
+      Math.min(
+        BOAT_DECK_SPECS.navio.maxSpeed + 0.8,
+        (options.motorTargetSpeed ?? 0) + target * 0.16,
+      ),
+    );
+  }
+  if (!(dt > 0) || options.braking || target <= 0.02) {
+    return { ...drive, targetSpeed: target, speed, driving: false };
+  }
+  if (target > speed) {
+    const accel = (0.16 + drive.efficiency * 0.22)
+      * Math.max(0.25, sail.amount) * (1 - flood * 0.6);
+    return {
+      ...drive,
+      targetSpeed: target,
+      speed: Math.min(target, speed + accel * dt),
+      driving: true,
+    };
+  }
+  if (!options.motorDriving && speed > target) {
+    // Pano murcho/enrolando arrasta devagar; a inércia do
+    // casco (boatCoastSpeed) continua dissipando por fora.
+    const drag = 0.05 + (1 - drive.efficiency) * 0.08;
+    return {
+      ...drive,
+      targetSpeed: target,
+      speed: Math.max(target, speed - drag * dt),
+      driving: false,
+    };
+  }
+  return { ...drive, targetSpeed: target, speed, driving: false };
+}
+
+export interface ShipSailCloth {
+  /** Quanto o pano encheu: 0 murcho batendo … 1 cheio. */
+  fill: number;
+  /** Barriga do tecido (m no centro), sinal = lado do vento. */
+  belly: number;
+  /** Batida do pano murcho / da valuma (0..1). */
+  flutter: number;
+  /** Torção do topo do pano com o vento aparente. */
+  twist: number;
+  /** Onde fica o fundo da barriga ao longo da largura (0..1). */
+  draft: number;
+  /** Vento aparente sobre o convés (m/s). */
+  apparentSpeed: number;
+  /** Componentes do vento aparente no referencial do casco. */
+  apparentAlong: number;
+  apparentLateral: number;
+}
+
+/**
+ * Tecido nas correntes aéreas (v8): o pano sente o vento
+ * APARENTE — vento do clima menos o andar do navio — então
+ * correndo a favor ele murcha um pouco e contra o vento
+ * enche/bate mais. Rajadas determinísticas (senos por fase do
+ * casco) fazem a barriga respirar; vento de frente ou fraco
+ * derruba o enchimento e o pano bate (flutter), com o fundo
+ * da barriga andando para trás e o topo torcendo.
+ */
+export function shipSailCloth(
+  rot: number,
+  sail: ShipSailState,
+  wind: number,
+  windAngle: number,
+  boatSpeed: number,
+  time: number,
+  phase = 0,
+): ShipSailCloth {
+  const amount = Math.min(1, Math.max(0, sail.amount));
+  const trueSpeed = 1.5 + Math.min(1, Math.max(0, wind)) * 11;
+  const windX = Math.cos(windAngle) * trueSpeed;
+  const windZ = Math.sin(windAngle) * trueSpeed;
+  const boatX = Math.sin(rot) * boatSpeed;
+  const boatZ = Math.cos(rot) * boatSpeed;
+  const appX = windX - boatX;
+  const appZ = windZ - boatZ;
+  const apparentSpeed = Math.hypot(appX, appZ);
+  const apparentAngle = Math.atan2(appZ, appX);
+  const apparentWind = Math.min(1, apparentSpeed / 12.5);
+  const drive = shipSailDrive(
+    rot, { open: sail.open, amount: 1 }, apparentWind, apparentAngle,
+  );
+  const gust = Math.min(1.18, Math.max(0.68,
+    0.9 + 0.16 * Math.sin(time * 0.7 + phase)
+    + 0.1 * Math.sin(time * 1.9 + phase * 2.3)));
+  const pressure = Math.min(1, apparentSpeed / 9);
+  const fill = amount <= 0.01 ? 0
+    : Math.min(1, drive.efficiency * (0.35 + pressure * 0.85) * gust);
+  const luffing = fill < 0.34;
+  const flutter = amount <= 0.01 ? 0
+    : Math.min(1, (luffing ? (0.34 - fill) * 2.4 : 0.08)
+      + Math.max(0, pressure - 0.72) * 0.55) * amount;
+  return {
+    fill,
+    belly: fill * (0.34 + pressure * 0.5) * Math.sign(drive.along || 1),
+    flutter,
+    twist: drive.lateral * fill * 0.38,
+    draft: 0.36 + (1 - fill) * 0.24,
+    apparentSpeed,
+    apparentAlong: drive.along,
+    apparentLateral: drive.lateral,
+  };
+}

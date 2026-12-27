@@ -2239,3 +2239,44 @@ corrente, rumo gira, embalo morre), build limpo.
 Inconclusivo até o olho do Thiago no aparelho: sensação de
 ficar parado/andando no convés em movimento e leitura da
 corrente/âncora e do giro ancorado.
+
+## Camada 7 · v8 — vela do navio, pano no vento e cascos de verdade
+
+Pedido do Thiago (2026-12-27): aproveitar a vela enrolada do
+navio da vila para navegar quando não houver combustível. T
+no desktop e botão DESENROLAR/ENROLAR VELA na tela, no leme
+ou sobre o convés; o pano desce da verga em ~2,8 s (o rolo
+encolhe conforme abre) e o vento do clima empurra conforme
+direção e força — de popa cheio, de través menos, contra o
+vento zona morta sem empurrão — sem gastar tanque. Com motor
+empurrando, a vela soma um ganho pequeno (teto do casco
++0,8 m/s) e nunca freia a máquina; FREIO segurado vence o
+pano; âncora lançada continua prendendo; vela ou mastro
+queimados não desenrolam. Estado persiste no save do navio
+e viaja na travessia entre ilhas. Escolhas declaradas ainda
+não validadas: alvo a vela até ~5,8 m/s em vento forte de
+popa, aceleração pesada de navio, eficiência de vela
+quadrada (través rende ~62% da popa).
+
+O tecido reage às correntes aéreas (refinamento do Thiago):
+sente o vento aparente — vento do clima menos o andar do
+navio — com rajadas que fazem a barriga respirar, fundo da
+barriga (draft) deslocando, topo torcendo de través e pano
+batendo quando o vento falha ou vem de frente; correndo a
+favor, o vento aparente cai e o pano murcha um pouco.
+Lógica pura em `src/boats.ts` (`shipSailDrive`,
+`advanceShipSailSpeed`, `shipSailCloth`). Sons novos no
+evento real: desenrolar, enrolar, pano batendo murcho e
+vento no pano cheio.
+
+Modelo das embarcações (pedido do Thiago): casco loftado
+por estações em barco, barco a motor e navio — proa alta e
+afilada com roda de proa, borda subindo nas pontas seguindo
+a sheer, quilha em V, espelho de popa, cinta lateral e
+faixas de tábua; navio com castelo de proa, barco a motor
+com convés de proa, barco a remo com fundo e bancos.
+Jangada com pontas dos troncos curvadas para cima na proa.
+Selo Camada 7 · v8. 241 verificações, build limpo.
+Inconclusivo até o olho do Thiago no aparelho: sensação de
+navegar a vela, leitura do pano enchendo/batendo, silhueta
+dos cascos novos e sons.

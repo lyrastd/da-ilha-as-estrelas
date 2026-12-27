@@ -104,6 +104,10 @@ export const SOUND_EVENTS = [
   // Camada 7 · v7: âncora — lançar, corrente e recolher
   'barco-ancora-lancar', 'barco-ancora-corrente',
   'barco-ancora-recolher',
+  // Camada 7 · v8: vela do navio — desenrolar/enrolar, pano
+  // batendo murcho e vento no pano cheio
+  'navio-vela-desenrolar', 'navio-vela-enrolar',
+  'navio-vela-pano-batendo', 'navio-vela-vento',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

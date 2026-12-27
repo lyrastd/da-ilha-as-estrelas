@@ -1460,8 +1460,11 @@ function animate(): void {
   __ilhaCamada7?: () => unknown;
 }).__ilhaCamada7 = () => resources.benchLayer7();
 (window as unknown as {
-  __ilhaNavio?: (mode: 'porto' | 'leme' | 'conves') => unknown;
+  __ilhaNavio?: (mode: 'porto' | 'leme' | 'conves' | 'vela') => unknown;
 }).__ilhaNavio = (mode) => resources.benchShip(mode);
+(window as unknown as {
+  __ilhaBarcos?: () => unknown;
+}).__ilhaBarcos = () => resources.benchBoats();
 (window as unknown as {
   __ilhaBarcoVelocidade?: (speed: number) => unknown;
 }).__ilhaBarcoVelocidade = (speed) => resources.benchBoatSpeed(speed);
