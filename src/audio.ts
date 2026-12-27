@@ -1494,10 +1494,86 @@ class SoundEngine {
   }
 
   boat(
-    action: 'remar' | 'casco' | 'encalhar' | 'desembarcar' | 'colisao',
+    action: 'remar' | 'casco' | 'encalhar' | 'desembarcar' | 'colisao'
+      | 'vazamento' | 'agua-entrando' | 'rangendo' | 'afundando'
+      | 'naufragou',
     pos?: SoundPos,
     strength = 1,
   ): void {
+    const force = Math.min(1, Math.max(0.08, strength));
+    if (action === 'vazamento') {
+      // Rombo abrindo: madeira estalando + jato de água entrando.
+      this.noise('barco-vazamento', {
+        dur: 0.5, freq: 760, sweepTo: 190, type: 'bandpass',
+        gain: 0.16 + force * 0.18, pos, range: 52,
+      });
+      this.noise('barco-vazamento', {
+        dur: 0.9, freq: 2400, sweepTo: 900, type: 'highpass',
+        gain: 0.1 + force * 0.12, delay: 0.1, pos, range: 48,
+      });
+      this.tone('barco-vazamento', {
+        freq: 118, slideTo: 64, dur: 0.6, type: 'triangle',
+        gain: 0.08 + force * 0.08, pos, range: 52,
+      });
+      return;
+    }
+    if (action === 'agua-entrando') {
+      // Água entrando pelo rombo e batendo dentro do casco:
+      // força acompanha o alagamento real.
+      const v = this.variant('barco-agua-entrando', 5);
+      this.noise('barco-agua-entrando', {
+        dur: 0.75 + v * 0.12, freq: 1500 + v * 260, sweepTo: 520,
+        type: 'bandpass', gain: 0.05 + force * 0.16, pos, range: 46,
+      });
+      this.noise('barco-agua-entrando', {
+        dur: 0.55, freq: 430 + v * 70, sweepTo: 190, type: 'lowpass',
+        gain: 0.04 + force * 0.1, delay: 0.16, pos, range: 44,
+      });
+      return;
+    }
+    if (action === 'rangendo') {
+      // Casco rangendo sob o peso da água acumulada, inclinando.
+      const v = this.variant('barco-casco-rangendo', 6);
+      this.tone('barco-casco-rangendo', {
+        freq: 74 + v * 13, slideTo: 52 + v * 9, dur: 0.85,
+        type: 'sawtooth', gain: 0.025 + force * 0.07, pos, range: 50,
+      });
+      this.noise('barco-casco-rangendo', {
+        dur: 0.4, freq: 520 + v * 90, sweepTo: 240, type: 'bandpass',
+        gain: 0.04 + force * 0.08, delay: 0.08, pos, range: 48,
+      });
+      return;
+    }
+    if (action === 'afundando') {
+      // Bolhas e borbulho do ar saindo conforme o casco desce.
+      const v = this.variant('barco-afundando', 6);
+      this.noise('barco-afundando', {
+        dur: 1.15, freq: 980 + v * 180, sweepTo: 300, type: 'lowpass',
+        gain: 0.06 + force * 0.14, pos, range: 52,
+      });
+      this.tone('barco-afundando', {
+        freq: 210 + v * 36, slideTo: 92, dur: 0.7, type: 'sine',
+        gain: 0.03 + force * 0.05, delay: 0.12, pos, range: 48,
+      });
+      return;
+    }
+    if (action === 'naufragou') {
+      // Pouso no fundo: baque abafado, madeira rangendo e a
+      // última bolha subindo.
+      this.noise('barco-naufragou', {
+        dur: 1.25, freq: 360, sweepTo: 80, type: 'lowpass',
+        gain: 0.24 + force * 0.16, pos, range: 58,
+      });
+      this.tone('barco-naufragou', {
+        freq: 68, slideTo: 42, dur: 1.05, type: 'triangle',
+        gain: 0.12 + force * 0.08, pos, range: 58,
+      });
+      this.noise('barco-naufragou', {
+        dur: 0.8, freq: 1700, sweepTo: 620, type: 'bandpass',
+        gain: 0.07, delay: 0.28, pos, range: 50,
+      });
+      return;
+    }
     if (action === 'remar') {
       const v = this.variant('barco-remar', 4);
       this.noise('barco-remar', {

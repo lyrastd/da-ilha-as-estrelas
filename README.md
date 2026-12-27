@@ -1832,3 +1832,51 @@ uma vez para os hostis nascerem longe do spawn e fora das
 casas/porto, sem apagar inventário nem construções. Sons novos
 amarrados ao evento real: toque/roçada, queimadura chiando,
 ameaça, ataque, jogador ferido e morte.
+
+Na Camada 6 · v12, embarcação queimando afunda: sobre a água,
+o fogo queima até uma parte variada conforme a progressão da
+queima — o limiar é sorteado a cada incêndio e a parte que
+cruza primeiro (vela, cabine, convés, casco) é a que abre o
+vazamento, no lado e na ponta onde a chama estava. A água
+entra pelo rombo e pesa: o alagamento sobe devagar no começo
+e acelera com a pressão, a embarcação perde velocidade e
+resposta (motor apaga com a caldeira alagada), desce abaixo
+da flutuação e inclina para onde a água acumula — a
+inclinação lateral e a de proa/popa seguem o centro do
+acúmulo, crescendo com ele, nunca uma inclinação genérica.
+Conforme desce, cada parte que encosta na água apaga chiando;
+quem está no leme/convés é solto nadando quando o convés
+alaga, sem afundar junto. Encalhar na margem antes de encher
+salva o casco: para de entrar, drena devagar e o rombo espera
+a próxima flutuação. Cheia, ela continua descendo até pousar
+naufragada no fundo, inclinada para o lado que pesou, com as
+marcas de queimadura escuras nas partes queimadas — e fica
+desmontável/coletável onde pousou, por componente e ferramenta
+(machado tira tábua/madeira, corte tira corda/tecido, martelo
+ou picareta tira o metal do motor), rendendo menos conforme o
+fogo comeu, até sumir desmontada. Vazamento, alagamento,
+inclinação, marcas, naufrágio e resto desmontável persistem
+no save da ilha e viajam com o casco na travessia enquanto
+ele ainda flutua. Sons novos amarrados ao evento real: rombo
+abrindo, água entrando pelo vazamento, casco rangendo com o
+peso e a inclinação, borbulho afundando, pouso no fundo e o
+chiado do fogo apagando ao descer até a água. Junto, a queima
+virou física do formato para qualquer material combustível,
+sem animação fixa: cada peça — construção, casa, embarcação,
+item, tronco, caixa, banca, ponte — registra dimensões,
+disposição, espessura, exposição ao ar e veio da fibra, e a
+frente elipsoidal anda por esse formato a partir de qualquer
+ponto onde o fogo começa. Origem no canto, no centro, embaixo
+ou em cima produz caminhos diferentes; a frente corre ao
+longo do veio antes de atravessar, sobe mais rápido que desce
+(a chama lambe para cima), material fino e exposto alastra e
+consome antes do grosso e abafado, e o vento empurra frente e
+calor para sotavento — vizinho acima e a sotavento pega antes
+do de baixo e a barlavento, sempre pelo ponto do formato dele
+voltado para a frente que chegou. A partícula acompanha a
+frente real: língua de chama, brasa e fumaça moram em pontos
+do material e só aparecem quando a frente chega neles, com a
+borda viva mais quente e alta, o miolo carbonizado mais baixo,
+núcleo e luz no centro quente da frente, carvão com o formato
+dela e fumaça escura de tecido/corda ou vapor claro de madeira
+molhada. Origem, frente elipsoidal e deriva persistem no save.

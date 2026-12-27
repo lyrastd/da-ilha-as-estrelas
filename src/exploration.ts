@@ -1111,9 +1111,29 @@ export class Exploration {
     material: 'madeira-seca' | 'vela' | 'corda';
     units: number;
     maxUnits: number;
+    /** Formato real do componente p/ a frente de queima (v12). */
+    shape: {
+      half: { x: number; y: number; z: number };
+      yaw: number;
+      thickness: number;
+      exposure: number;
+      grain: 'x' | 'y' | 'z';
+    };
   }> {
     if (this.village) return [];
     const out: ReturnType<Exploration['fireAnchors']> = [];
+    const wreckShapes: Record<string, {
+      half: { x: number; y: number; z: number };
+      thickness: number; exposure: number; grain: 'x' | 'y' | 'z';
+    }> = {
+      casco: { half: { x: 0.55, y: 0.85, z: 3.1 }, thickness: 0.3, exposure: 0.55, grain: 'z' },
+      conves: { half: { x: 1.55, y: 0.12, z: 1.7 }, thickness: 0.13, exposure: 0.85, grain: 'z' },
+      cordas: { half: { x: 0.7, y: 0.8, z: 0.7 }, thickness: 0.06, exposure: 0.9, grain: 'y' },
+      mastro: { half: { x: 0.14, y: 1.9, z: 0.14 }, thickness: 0.2, exposure: 0.9, grain: 'y' },
+      vela: { half: { x: 0.95, y: 1.15, z: 0.04 }, thickness: 0.03, exposure: 1, grain: 'y' },
+      barril: { half: { x: 0.42, y: 0.5, z: 0.42 }, thickness: 0.16, exposure: 0.7, grain: 'y' },
+      caixa: { half: { x: 0.46, y: 0.46, z: 0.46 }, thickness: 0.12, exposure: 0.75, grain: 'x' },
+    };
     for (const spec of WRECK_COMPONENTS) {
       if (spec.id === 'ferragens') continue;
       const pos = this.wreckToWorld(...spec.local);
@@ -1126,8 +1146,28 @@ export class Exploration {
           : spec.id === 'cordas' ? 'corda' : 'madeira-seca',
         units: this.wreckRemaining(spec.id),
         maxUnits: spec.max,
+        shape: {
+          ...(wreckShapes[spec.id] ?? {
+            half: { x: 0.7, y: 0.7, z: 0.7 },
+            thickness: 0.18, exposure: 0.7, grain: 'z' as const,
+          }),
+          yaw: this.wreckRotY,
+        },
       });
     }
+    const cabinShapes: Record<string, {
+      half: { x: number; y: number; z: number };
+      thickness: number; exposure: number; grain: 'x' | 'y' | 'z';
+    }> = {
+      telhado: { half: { x: 2.35, y: 0.55, z: 2.05 }, thickness: 0.09, exposure: 0.95, grain: 'x' },
+      'parede-fundo': { half: { x: 2.2, y: 1.15, z: 0.18 }, thickness: 0.24, exposure: 0.65, grain: 'x' },
+      'paredes-laterais': { half: { x: 0.18, y: 1.15, z: 1.8 }, thickness: 0.24, exposure: 0.65, grain: 'z' },
+      'parede-frente': { half: { x: 2.2, y: 1.15, z: 0.18 }, thickness: 0.24, exposure: 0.65, grain: 'x' },
+      piso: { half: { x: 2.2, y: 0.1, z: 1.8 }, thickness: 0.13, exposure: 0.55, grain: 'x' },
+      mesa: { half: { x: 0.8, y: 0.42, z: 0.48 }, thickness: 0.13, exposure: 0.7, grain: 'x' },
+      amarras: { half: { x: 1.4, y: 0.5, z: 1.2 }, thickness: 0.06, exposure: 0.9, grain: 'y' },
+      cerca: { half: { x: 1.1, y: 0.45, z: 0.12 }, thickness: 0.12, exposure: 0.85, grain: 'y' },
+    };
     for (const spec of CABIN_COMPONENTS) {
       if (spec.id === 'ferragens') continue;
       const local = spec.aimPoints[0] ?? [0, 1, 0] as [number, number, number];
@@ -1140,6 +1180,13 @@ export class Exploration {
         material: spec.id === 'amarras' ? 'corda' : 'madeira-seca',
         units: this.cabinRemaining(spec.id),
         maxUnits: spec.max,
+        shape: {
+          ...(cabinShapes[spec.id] ?? {
+            half: { x: 0.8, y: 0.8, z: 0.8 },
+            thickness: 0.18, exposure: 0.7, grain: 'z' as const,
+          }),
+          yaw: this.cabinRotY,
+        },
       });
     }
     return out;

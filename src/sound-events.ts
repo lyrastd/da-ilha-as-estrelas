@@ -85,6 +85,10 @@ export const SOUND_EVENTS = [
   // Camada 6 · v8: cascos sólidos, controles do motor e painel criativo
   'barco-colisao', 'motor-alavanca', 'motor-freio', 'motor-timao',
   'criativo-clima',
+  // Camada 6 · v12: embarcação queimando afunda — rombo, água
+  // entrando, casco rangendo com o peso, afundar e pousar no fundo
+  'barco-vazamento', 'barco-agua-entrando', 'barco-casco-rangendo',
+  'barco-afundando', 'barco-naufragou',
 ] as const;
 
 export type SoundEvent = typeof SOUND_EVENTS[number];

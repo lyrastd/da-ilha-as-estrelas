@@ -1409,6 +1409,9 @@ function animate(): void {
   __ilhaFogo?: (seconds?: number) => unknown;
 }).__ilhaFogo = (seconds = 0) => resources.benchFire(seconds);
 (window as unknown as {
+  __ilhaAfundando?: (seconds?: number) => unknown;
+}).__ilhaAfundando = (seconds = 0) => resources.benchSinking(seconds);
+(window as unknown as {
   __ilhaHostil?: (species: string, seconds?: number) => unknown;
 }).__ilhaHostil = (species, seconds = 0) => resources.benchHostile(
   species, player.position, seconds,

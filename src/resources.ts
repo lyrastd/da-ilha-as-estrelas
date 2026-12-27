@@ -76,10 +76,11 @@ import {
   handUseAction, withinAimReach, type HandUseAction,
 } from './hand-use';
 import {
-  advanceFire, canIgnite, createFireNode, fireCoverage, igniteNode,
+  advanceFire, canIgnite, createFireNode, fireCoverage, fireFrontSample,
+  fireLocalToWorld, fireShapeBox, fireWorldToLocal, igniteNode,
   igniteRefusal, normalizeSavedFire, restoreFireNode, saveFireNode,
-  type FireNode, type FirePoint, type FlammableMaterial,
-  type SavedFireNode,
+  type FireAxis, type FireNode, type FirePoint, type FireShape,
+  type FlammableMaterial, type SavedFireNode,
 } from './fire';
 import {
   advanceSurvival, applyAnimalDamage, drinkWater, eatFood,
@@ -118,6 +119,12 @@ import {
   resolveBoatCollision, resolveBoatPlayerCollision,
   type BoatCollisionBody, type BoatKind, type MotorThrottleLevel,
 } from './boats';
+import {
+  BOAT_PART_LABELS, advanceBoatSinking, armBoatLeak,
+  boatPartBurnProgress, boatSalvageYield, initialBoatSinking,
+  normalizeBoatSinking,
+  type BoatBurnPart, type BoatSinkingState,
+} from './sinking';
 import {
   WATCHTOWER, watchtowerGuardColliders, watchtowerLadderSteps,
   watchtowerLadderSupportY,
@@ -311,6 +318,8 @@ export interface PlacedStructure {
     throttle?: MotorThrottleLevel;
     /** Timão/leme do motor (v8): -1 bombordo … 1 estibordo. */
     rudder?: number;
+    /** Queimando sobre a água: vazamento, alagamento e naufrágio (v12). */
+    sinking?: BoatSinkingState;
   };
   /** Mesa de trabalho guardando itens/modo/alvo (v13). */
   workbench?: WorkbenchState;
@@ -795,6 +804,7 @@ export class ResourceSystem {
   /** Chuva local por célula de nuvem densa (v9). */
   private rainAt: ((x: number, z: number) => number) | null = null;
   private weatherWind = 0;
+  private weatherWindAngle = 0.7;
   private weatherStreamScale = 1;
   private rainDousing = new Map<PlacedStructure, number>();
   private clockSaveT = 0;
@@ -1102,18 +1112,29 @@ export class ResourceSystem {
   private wildfireVisuals = new Map<string, {
     group: THREE.Group;
     tongues: Array<{
-      mesh: THREE.Mesh; angle: number; dist: number; phase: number;
+      mesh: THREE.Mesh; sample: [number, number, number]; phase: number;
     }>;
     core: THREE.Mesh;
     embers: THREE.Points;
-    emberData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    emberData: Array<{
+      phase: number; sample: [number, number, number]; speed: number;
+    }>;
     smoke: THREE.Points;
-    smokeData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    smokeData: Array<{
+      phase: number; sample: [number, number, number]; speed: number;
+    }>;
     char: THREE.Mesh;
     ash: THREE.Mesh;
     ashMound: THREE.Mesh;
   }>();
   private benchFireBoat: PlacedStructure | null = null;
+  private benchSinkingBoat: PlacedStructure | null = null;
+  /** Temporizadores de som do alagamento (não persistem). */
+  private sinkingSaveT = 0;
+  private sinkingSoundT = new Map<PlacedStructure, {
+    water: number; creak: number; sink: number;
+    lastSink: number; lastList: number;
+  }>();
   private fireLight = new THREE.PointLight(0xff8a3c, 0, 26, 1.8);
   private fireTimer = 0;
   private fireCrackleT = 0;
@@ -1776,6 +1797,8 @@ export class ResourceSystem {
       playerY: this.lastPlayerPos.y,
       deckY: pl && isBoatKind(pl.kind)
         ? pl.y + BOAT_DECK_SPECS[pl.kind].deckY : null,
+      sinking: pl?.boat?.sinking ? { ...pl.boat.sinking } : null,
+      burnedParts: pl?.burnedParts ?? [],
     };
   }
 
@@ -2010,6 +2033,7 @@ export class ResourceSystem {
     this.weatherRain = climate.rain;
     if (rainAt) this.rainAt = rainAt;
     this.weatherWind = climate.wind;
+    this.weatherWindAngle = climate.windAngle;
     this.wildlife.setSeasonActivity(climate.season.faunaActivity);
     if (Math.abs(climate.streamScale - this.weatherStreamScale) > 0.02) {
       this.weatherStreamScale = climate.streamScale;
@@ -3017,7 +3041,12 @@ export class ResourceSystem {
     if (!group) return;
     group.position.set(pl.x, pl.y - (pl.drop ?? 0), pl.z);
     group.rotation.order = 'YXZ';
-    group.rotation.set(pl.tiltX ?? 0, pl.rot, pl.tiltZ ?? 0);
+    const sinking = isBoatKind(pl.kind) ? pl.boat?.sinking : undefined;
+    group.rotation.set(
+      (pl.tiltX ?? 0) + (sinking?.pitch ?? 0),
+      pl.rot,
+      (pl.tiltZ ?? 0) + (sinking?.listRoll ?? 0),
+    );
   }
 
   private updatePlacedPoses(dt: number): void {
@@ -3795,6 +3824,10 @@ export class ResourceSystem {
               drop: sameLayout && Number.isFinite(pl.drop) ? pl.drop : 0,
               tiltX: sameLayout && Number.isFinite(pl.tiltX) ? pl.tiltX : 0,
               tiltZ: sameLayout && Number.isFinite(pl.tiltZ) ? pl.tiltZ : 0,
+              burnedParts: Array.isArray(pl.burnedParts)
+                ? pl.burnedParts.filter(
+                  (part): part is string => typeof part === 'string',
+                ) : undefined,
             };
             if (pl.kind === 'lampiao' && pl.lamp?.tool) {
               placed.lamp = {
@@ -3820,8 +3853,14 @@ export class ResourceSystem {
                   ? normalizeMotorThrottle(pl.boat?.throttle) : undefined,
                 rudder: pl.kind === 'barco_motor'
                   ? normalizeMotorRudder(pl.boat?.rudder) : undefined,
+                sinking: normalizeBoatSinking(pl.boat?.sinking, pl.kind),
               };
-              placed.y = Math.max(placed.y, -0.12);
+              // Naufrágio/alagamento volta onde pousou (v12); barco
+              // são não nasce soterrado por save antigo.
+              if (!placed.boat.sinking?.wrecked
+                && (placed.boat.sinking?.flood ?? 0) <= 0) {
+                placed.y = Math.max(placed.y, -0.12);
+              }
             }
             if (pl.kind === 'mesa') {
               const wb = (pl as PlacedStructure).workbench;
@@ -4024,6 +4063,9 @@ export class ResourceSystem {
               rudder: voyage.boat.kind === 'barco_motor'
                 ? normalizeMotorRudder(voyage.boat.boat?.rudder)
                 : undefined,
+              sinking: normalizeBoatSinking(
+                voyage.boat.boat?.sinking, voyage.boat.kind,
+              ),
             },
           };
           this.placed.push(boat);
@@ -7101,7 +7143,13 @@ export class ResourceSystem {
       label = 'Esperando beliscar… clique recolhe a linha';
     }
     else if (this.aimedBoat) {
-      label = this.aimedBoat.kind === 'barco_motor'
+      label = this.aimedBoat.boat?.sinking?.wrecked
+        ? this.boatSalvagePrompt(this.aimedBoat)
+        : (this.aimedBoat.boat?.sinking?.flood ?? 0) > 0.02
+          ? `Embarcar — vazando e alagando (${Math.round(
+            (this.aimedBoat.boat!.sinking!.flood) * 100,
+          )}%)`
+          : this.aimedBoat.kind === 'barco_motor'
         ? `Embarcar no barco a motor (lenha: ${formatBurnTime(this.aimedBoat.boat?.fuel ?? 0)})`
         : this.aimedBoat.kind === 'jangada'
           ? 'Embarcar na jangada com vela' : 'Embarcar no barco';
@@ -7242,7 +7290,8 @@ export class ResourceSystem {
         : this.fishing?.state === 'beliscando'
           ? 'FISGAR'
           : this.aimedBoat
-            ? 'EMBARCAR'
+            ? (this.aimedBoat.boat?.sinking?.wrecked
+              ? 'DESMONTAR' : 'EMBARCAR')
             : this.aimedLamp
               ? 'RECOLHER'
               : this.aimedPress
@@ -7455,6 +7504,14 @@ export class ResourceSystem {
     else if (this.fishing?.state === 'beliscando'
       && this.equipped()?.kind === 'vara_pesca') {
       this.reelFishing(this.equipped()!);
+    }
+    else if (this.aimedBoat?.boat?.sinking?.wrecked) {
+      // Naufrágio desmonta no clique com a ferramenta certa,
+      // como o naufrágio fixo; E lembra o requisito.
+      this.showTextPopup(
+        `Clique — ${this.boatSalvagePrompt(this.aimedBoat)}`,
+        this.aimedBoat.kind,
+      );
     }
     else if (this.aimedBoat) this.boardBoat(this.aimedBoat);
     else if (this.aimedLamp) this.pickUpLamp(this.aimedLamp);
@@ -8377,6 +8434,12 @@ export class ResourceSystem {
       }
       return;
     }
+    // Naufrágio da própria embarcação (v12): clique com a
+    // ferramenta certa desmonta rendendo, onde pousou.
+    if (this.aimedBoat?.boat?.sinking?.wrecked) {
+      this.salvageBoatWreck(this.aimedBoat, tool);
+      return;
+    }
     // Construções colocadas/vila miradas: acerta e desgasta.
     const placedHit = this.aimedCampfire ?? this.aimedLamp
       ?? this.aimedBoat ?? this.aimedPress;
@@ -8838,7 +8901,325 @@ export class ResourceSystem {
     });
   }
 
-  /** Clique com tocha/lampião: acende (fogueira/fricção) ou apaga. */
+  // --- Camada 6 · v12: embarcação queimando afunda ---------------------
+  // O fogo sobre a água queima até uma parte variada (limiar
+  // sorteado por incêndio), abre vazamento no lado/ponta da
+  // queima, a água entra e pesa, o casco inclina para onde ela
+  // acumula, desce apagando o fogo ao encostar na água e pousa
+  // naufragado no fundo, com marcas e desmonte onde parou.
+
+  private boatSinking(pl: PlacedStructure): BoatSinkingState | null {
+    if (!isBoatKind(pl.kind) || !pl.boat) return null;
+    if (!pl.boat.sinking) pl.boat.sinking = initialBoatSinking();
+    return pl.boat.sinking;
+  }
+
+  /** Fundo sob o casco e profundidade até pousar (m). */
+  private boatBottom(pl: PlacedStructure): {
+    ground: number; bottomY: number; bottomDepth: number; onWater: boolean;
+  } {
+    const ground = this.groundHeightAt(pl.x, pl.z);
+    const bottomY = ground + 0.08;
+    return {
+      ground,
+      bottomY,
+      bottomDepth: Math.max(0, -0.04 - bottomY),
+      onWater: ground < -0.25,
+    };
+  }
+
+  /**
+   * Parte mais queimada da embarcação agora, lida dos nós de
+   * fogo dela; de quebra grava as marcas de queimadura que
+   * ficam na madeira depois que o fogo apaga.
+   */
+  private boatBurnState(pl: PlacedStructure): {
+    worstPart: BoatBurnPart | null;
+    progress: number;
+    localX: number;
+    localZ: number;
+    burning: boolean;
+    marksChanged: boolean;
+  } {
+    const sinking = this.boatSinking(pl);
+    let worstPart: BoatBurnPart | null = null;
+    let progress = 0;
+    let localX = 0;
+    let localZ = 0;
+    let burning = false;
+    let marksChanged = false;
+    for (const [id, node] of this.fireNodes) {
+      const meta = this.fireMeta.get(id);
+      if (meta?.kind !== 'placed' || meta.pl !== pl || !meta.part) continue;
+      const part = meta.part as BoatBurnPart;
+      if (sinking && node.charred > (sinking.burnMarks[part] ?? 0)) {
+        const before = sinking.burnMarks[part] ?? 0;
+        sinking.burnMarks[part] = node.charred;
+        if (Math.floor(before * 5) !== Math.floor(node.charred * 5)) {
+          marksChanged = true;
+        }
+      }
+      if (node.burning) burning = true;
+      const partProgress = boatPartBurnProgress(
+        node.charred, fireCoverage(node),
+      );
+      if (partProgress > progress) {
+        progress = partProgress;
+        worstPart = part;
+        const origin = node.origin ?? node;
+        const local = boatWorldToLocal(pl, origin.x, origin.z);
+        localX = local.x;
+        localZ = local.z;
+      }
+    }
+    return { worstPart, progress, localX, localZ, burning, marksChanged };
+  }
+
+  /** Solta o jogador do casco alagado: ele nada, não afunda junto. */
+  private releasePlayerFromSinkingBoat(
+    pl: PlacedStructure,
+    playerPos: THREE.Vector3,
+  ): void {
+    if (this.boatAboard !== pl && this.deckBoat !== pl) return;
+    const spec = isBoatKind(pl.kind) ? BOAT_DECK_SPECS[pl.kind] : null;
+    const side = this.boatSinking(pl)?.leakSide === 1 ? -1 : 1;
+    const at = spec
+      ? boatLocalToWorld(pl, side * (spec.halfWidth + 1.1), 0)
+      : { x: pl.x + 2, z: pl.z };
+    playerPos.set(at.x, CONFIG.player.swimEyeHeight, at.z);
+    this.lastPlayerPos.copy(playerPos);
+    this.prevPlayerPos.copy(playerPos);
+    this.hasPrevPos = true;
+    this.boatAboard = null;
+    this.deckBoat = null;
+    this.motorBraking = false;
+    this.onBoatMode?.(false);
+    this.hideMotorControls();
+    sounds.boat('desembarcar', pl, 0.9);
+    this.showTextPopup(
+      'O convés alagou — você se soltou e está nadando', pl.kind,
+    );
+    this.refreshHand();
+    this.refreshPrompt();
+  }
+
+  /**
+   * Avança vazamento/alagamento de todas as embarcações e os
+   * sons do evento real: rombo abrindo, água entrando, casco
+   * rangendo com o peso/inclinação, borbulho afundando e o
+   * pouso no fundo. O apagar do fogo ao descer até a água é
+   * do sistema de incêndio (nó encostando apaga chiando).
+   */
+  private updateBoatSinking(
+    dt: number,
+    playerPos: THREE.Vector3,
+  ): void {
+    let changed = false;
+    for (const pl of [...this.placed]) {
+      if (!isBoatKind(pl.kind) || !pl.boat) continue;
+      const sinking = this.boatSinking(pl)!;
+      const burn = this.boatBurnState(pl);
+      if (burn.marksChanged) {
+        this.rebuildPlaced();
+        changed = true;
+      }
+      const bottom = this.boatBottom(pl);
+      if (burn.burning && bottom.onWater && !sinking.wrecked) {
+        armBoatLeak(sinking, Math.random(), Math.random());
+      }
+      if (!sinking.leakPart && !burn.burning) continue;
+      if (sinking.wrecked) continue;
+      const spec = BOAT_DECK_SPECS[pl.kind];
+      const events = advanceBoatSinking(sinking, dt, {
+        worstPart: burn.worstPart,
+        burnProgress: burn.progress,
+        burnLocalX: burn.localX,
+        burnLocalZ: burn.localZ,
+        halfWidth: spec.halfWidth,
+        halfLength: spec.halfLength,
+        onWater: bottom.onWater,
+        bottomDepth: bottom.bottomDepth,
+        rollSide: Math.random(),
+      });
+      for (const event of events) {
+        changed = true;
+        if (event.kind === 'vazamento-abriu') {
+          sounds.boat('vazamento', pl, 0.85);
+          sounds.boat('rangendo', pl, 0.7);
+          const part = event.part
+            ? BOAT_PART_LABELS[event.part] : 'casco';
+          const side = sinking.leakSide > 0 ? 'estibordo' : 'bombordo';
+          const along = sinking.leakAlong > 0.3 ? ', para a proa'
+            : sinking.leakAlong < -0.3 ? ', para a popa' : '';
+          this.showTextPopup(
+            `O fogo abriu um vazamento no ${part} (${side}${along}) — água entrando!`,
+            pl.kind,
+          );
+          this.rebuildPlaced();
+        } else if (event.kind === 'convés-alagado') {
+          this.releasePlayerFromSinkingBoat(pl, playerPos);
+        } else if (event.kind === 'naufragou') {
+          pl.boat.speed = 0;
+          pl.boat.grounded = true;
+          if (pl.boat.throttle !== undefined) pl.boat.throttle = 0;
+          if (!sinking.salvageReady) {
+            sinking.salvage = boatSalvageYield(
+              pl.kind, sinking.burnMarks, pl.burnedParts ?? [],
+            );
+            sinking.salvageReady = true;
+            sinking.salvageTotal = Object.values(sinking.salvage)
+              .reduce((sum, qty) => sum + qty, 0);
+          }
+          // Carga solta no fundo junto do naufrágio.
+          const cargo = pl.boat.cargoLogId
+            ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
+          if (cargo) {
+            cargo.state = 'chao';
+            cargo.y = this.logRestY(cargo);
+            pl.boat.cargoLogId = null;
+            this.syncLogVisual(cargo);
+          }
+          this.releasePlayerFromSinkingBoat(pl, playerPos);
+          sounds.boat('naufragou', pl, 1);
+          this.showTextPopup(
+            'A embarcação naufragou no fundo — desmontável onde pousou',
+            pl.kind,
+          );
+          this.rebuildPlaced();
+        }
+      }
+      // Sons contínuos amarrados ao alagamento real, perto do
+      // jogador: água entrando pelo rombo, rangido conforme a
+      // inclinação muda e borbulho conforme desce.
+      if (sinking.leakPart && !sinking.wrecked && bottom.onWater) {
+        let timers = this.sinkingSoundT.get(pl);
+        if (!timers) {
+          timers = {
+            water: 0.4, creak: 1.6, sink: 1.1,
+            lastSink: sinking.sinkDepth, lastList: sinking.listRoll,
+          };
+          this.sinkingSoundT.set(pl, timers);
+        }
+        const near = Math.hypot(
+          pl.x - playerPos.x, pl.z - playerPos.z,
+        ) < 55;
+        timers.water -= dt;
+        timers.creak -= dt;
+        timers.sink -= dt;
+        if (near && timers.water <= 0) {
+          timers.water = 1.5 - sinking.flood * 0.7 + Math.random() * 0.7;
+          sounds.boat('agua-entrando', pl, 0.25 + sinking.flood * 0.75);
+        }
+        const listMoved = Math.abs(sinking.listRoll - timers.lastList)
+          + Math.abs(sinking.pitch) * 0.4;
+        if (near && timers.creak <= 0
+          && (listMoved > 0.035 || sinking.flood > 0.35)) {
+          timers.creak = 2.6 + Math.random() * 2.4;
+          timers.lastList = sinking.listRoll;
+          sounds.boat('rangendo', pl, 0.3 + sinking.flood * 0.7);
+        }
+        if (near && timers.sink <= 0
+          && sinking.sinkDepth > timers.lastSink + 0.05) {
+          timers.sink = 1.4 + Math.random() * 1.1;
+          timers.lastSink = sinking.sinkDepth;
+          sounds.boat('afundando', pl, 0.3 + sinking.flood * 0.7);
+        }
+        if (sinking.flood > 0.02) {
+          this.sinkingSaveT -= dt;
+          if (this.sinkingSaveT <= 0) {
+            this.sinkingSaveT = 2;
+            changed = true;
+          }
+        }
+      }
+    }
+    if (changed) this.save();
+  }
+
+  /** Próximo item desmontável do naufrágio e a ferramenta dele. */
+  private boatSalvageNext(pl: PlacedStructure): {
+    item: ItemId;
+    qty: number;
+    tools: string[];
+    toolLabel: string;
+  } | null {
+    const sinking = this.boatSinking(pl);
+    if (!sinking?.wrecked) return null;
+    const order: ItemId[] = ['tabua', 'madeira', 'corda', 'tecido', 'metal'];
+    for (const item of order) {
+      const qty = sinking.salvage[item] ?? 0;
+      if (qty <= 0) continue;
+      if (item === 'metal') {
+        return {
+          item, qty,
+          tools: ['martelo', 'martelo_pedra', 'picareta', 'picareta_reforcada'],
+          toolLabel: 'martelo ou picareta',
+        };
+      }
+      if (item === 'corda' || item === 'tecido') {
+        return {
+          item, qty,
+          tools: ['adaga', 'espada', 'espada_longa', 'faca', 'faca_pedra'],
+          toolLabel: 'adaga ou faca',
+        };
+      }
+      return {
+        item, qty,
+        tools: ['machado', 'machado_grande'],
+        toolLabel: 'machado',
+      };
+    }
+    return null;
+  }
+
+  private boatSalvagePrompt(pl: PlacedStructure): string {
+    const next = this.boatSalvageNext(pl);
+    if (!next) return 'Naufrágio queimado já desmontado';
+    const tool = this.equipped();
+    const label = ITEM_META[next.item].label.toLowerCase();
+    return tool && next.tools.includes(tool.kind)
+      ? `Desmontar o naufrágio queimado: ${label} (${next.qty} restantes)`
+      : `Naufrágio queimado: ${label} — precisa de ${next.toolLabel}`;
+  }
+
+  /** Clique com a ferramenta certa desmonta o naufrágio (v12). */
+  private salvageBoatWreck(pl: PlacedStructure, tool: CraftedItem): void {
+    const next = this.boatSalvageNext(pl);
+    if (!next) {
+      this.hitWithTool(tool, 'estrutura', pl, 0.02,
+        'Naufrágio já desmontado');
+      return;
+    }
+    if (!next.tools.includes(tool.kind)) {
+      this.hitWithTool(
+        tool, 'estrutura', pl, 0.03,
+        `${ITEM_META[next.item].label} do naufrágio — precisa de ${next.toolLabel}`,
+      );
+      return;
+    }
+    const sinking = this.boatSinking(pl)!;
+    sinking.salvage[next.item] = Math.max(
+      0, (sinking.salvage[next.item] ?? 0) - 1,
+    );
+    sounds.impact('madeira', pl);
+    this.wearTool(tool, 0.04);
+    this.gainItem(next.item, 1);
+    if (!this.boatSalvageNext(pl)) {
+      // Desmontou tudo: o casco some onde pousou, sem resíduo
+      // invisível bloqueando a água.
+      this.placed = this.placed.filter((other) => other !== pl);
+      this.sinkingSoundT.delete(pl);
+      if (this.aimedBoat === pl) this.aimedBoat = null;
+      this.syncFireNodes();
+      this.rebuildPlaced();
+      this.showTextPopup('O naufrágio foi todo desmontado', pl.kind);
+    } else {
+      this.rebuildPlaced();
+    }
+    this.refreshPrompt();
+    this.save();
+  }
+
   /**
    * Fogo que pega (Camada 6 · v9): registra os nós inflamáveis
    * das entidades reais — construções, embarcações (casco na
@@ -8857,6 +9238,7 @@ export class ResourceSystem {
       fuelSeconds: number;
       waterContact: boolean;
       external?: boolean;
+      shape?: FireShape;
       meta: {
         kind: 'placed' | 'log' | 'resource' | 'exploration' | 'village' | 'yard' | 'campfire' | 'remnant';
         pl?: PlacedStructure;
@@ -8869,6 +9251,16 @@ export class ResourceSystem {
     const desired: Desired[] = [];
     const waterAt = (x: number, y: number, z: number): boolean =>
       y <= 0.12 && this.groundHeightAt(x, z) < 0.12;
+    // Formato real da peça (v12): dimensões, disposição,
+    // espessura, exposição e veio mandam no caminho da frente.
+    const shape = (
+      hx: number, hy: number, hz: number, yaw: number,
+      thickness: number, exposure: number, grain: FireAxis,
+      pitch = 0, roll = 0,
+    ): FireShape => fireShapeBox({
+      half: { x: hx, y: hy, z: hz },
+      yaw, pitch, roll, thickness, exposure, grain,
+    });
     const kindCount = new Map<string, number>();
 
     for (const pl of this.placed) {
@@ -8879,38 +9271,69 @@ export class ResourceSystem {
       const add = (
         part: string, label: string, dy: number, radius: number,
         fuelSeconds: number, material: FlammableMaterial = 'madeira-seca',
-        external = false,
+        external = false, partShape?: FireShape,
+        localOffset: { x: number; z: number } = { x: 0, z: 0 },
       ): void => {
         if (burned.has(part)) return;
+        const at = boatLocalToWorld(pl, localOffset.x, localOffset.z);
         desired.push({
           id: `${base}:${part}`, label,
-          x: pl.x, y: pl.y + dy - (pl.drop ?? 0), z: pl.z,
-          radius, material, fuelSeconds, external,
-          waterContact: waterAt(pl.x, pl.y + dy - (pl.drop ?? 0), pl.z),
+          x: at.x, y: pl.y + dy - (pl.drop ?? 0), z: at.z,
+          radius, material, fuelSeconds, external, shape: partShape,
+          waterContact: waterAt(at.x, pl.y + dy - (pl.drop ?? 0), at.z),
           meta: { kind: external ? 'campfire' : 'placed', pl, part },
         });
       };
       if (isCampfireKind(pl.kind)) {
         add('madeira', 'Madeira da fogueira', 0.35,
-          Math.max(0.7, campfireRadius(pl.kind)), 9999, 'madeira-seca', true);
+          Math.max(0.7, campfireRadius(pl.kind)), 9999, 'madeira-seca', true,
+          shape(0.55, 0.28, 0.55, pl.rot, 0.12, 0.95, 'x'));
       } else if (!pl.collapsed) {
-        if (pl.kind === 'abrigo') add('estrutura', 'Abrigo', 1.0, 1.7, 190);
-        else if (pl.kind === 'abrigo_reforcado') add('estrutura', 'Abrigo reforçado', 1.1, 1.9, 280);
-        else if (pl.kind === 'mesa') add('estrutura', 'Mesa de trabalho', 0.7, 1.0, 100);
-        else if (pl.kind === 'prensa_papel') add('estrutura', 'Prensa de papel', 0.7, 1.0, 120);
-        else if (pl.kind === 'torre_vigia') add('estrutura', 'Torre de vigia', 2.2, 1.6, 260);
-        else if (pl.kind === 'lampiao') add('estrutura', 'Lampião', 0.5, 0.45, 45);
+        const boatPitch = pl.boat?.sinking?.pitch ?? 0;
+        const boatRoll = pl.boat?.sinking?.listRoll ?? 0;
+        if (pl.kind === 'abrigo') add('estrutura', 'Abrigo', 1.0, 1.7, 190,
+          'madeira-seca', false, shape(1.5, 1.0, 1.25, pl.rot, 0.16, 0.82, 'z'));
+        else if (pl.kind === 'abrigo_reforcado') add('estrutura', 'Abrigo reforçado', 1.1, 1.9, 280,
+          'madeira-seca', false, shape(1.8, 1.15, 1.5, pl.rot, 0.24, 0.75, 'z'));
+        else if (pl.kind === 'mesa') add('estrutura', 'Mesa de trabalho', 0.7, 1.0, 100,
+          'madeira-seca', false, shape(0.95, 0.45, 0.55, pl.rot, 0.13, 0.82, 'x'));
+        else if (pl.kind === 'prensa_papel') add('estrutura', 'Prensa de papel', 0.7, 1.0, 120,
+          'madeira-seca', false, shape(0.85, 0.5, 0.6, pl.rot, 0.15, 0.8, 'x'));
+        else if (pl.kind === 'torre_vigia') add('estrutura', 'Torre de vigia', 2.2, 1.6, 260,
+          'madeira-seca', false, shape(0.95, 2.6, 0.95, pl.rot, 0.22, 0.88, 'y'));
+        else if (pl.kind === 'lampiao') add('estrutura', 'Lampião', 0.5, 0.45, 45,
+          'madeira-seca', false, shape(0.24, 0.36, 0.24, pl.rot, 0.06, 0.9, 'y'));
         else if (pl.kind === 'barco') {
-          add('casco', 'Casco do barco', 0.18, 1.7, 210);
-          add('conves', 'Convés e banco do barco', 0.62, 1.25, 130);
+          add('casco', 'Casco do barco', 0.18, 1.7, 210,
+            'madeira-seca', false,
+            shape(0.9, 0.3, 2.45, pl.rot, 0.3, 0.55, 'z', boatPitch, boatRoll));
+          add('conves', 'Convés e banco do barco', 0.62, 1.25, 130,
+            'madeira-seca', false,
+            shape(0.78, 0.13, 2.0, pl.rot, 0.12, 0.86, 'z', boatPitch, boatRoll),
+            { x: 0, z: -0.3 });
         } else if (pl.kind === 'jangada') {
-          add('plataforma', 'Plataforma da jangada', 0.28, 1.8, 170);
-          add('mastro', 'Mastro da jangada', 1.7, 0.55, 95);
-          add('vela', 'Vela da jangada', 2.35, 1.15, 50, 'vela');
+          add('plataforma', 'Plataforma da jangada', 0.28, 1.8, 170,
+            'madeira-seca', false,
+            shape(1.3, 0.2, 2.7, pl.rot, 0.34, 0.72, 'z', boatPitch, boatRoll));
+          add('mastro', 'Mastro da jangada', 1.7, 0.55, 95,
+            'madeira-seca', false,
+            shape(0.1, 1.75, 0.1, pl.rot, 0.14, 0.92, 'y', boatPitch, boatRoll),
+            { x: 0, z: 0.7 });
+          add('vela', 'Vela da jangada', 2.35, 1.15, 50, 'vela', false,
+            shape(1.05, 1.05, 0.04, pl.rot, 0.025, 1, 'y', boatPitch, boatRoll),
+            { x: 0, z: 0.7 });
         } else if (pl.kind === 'barco_motor') {
-          add('casco', 'Casco do barco a motor', 0.2, 2.0, 300);
-          add('conves', 'Convés do barco a motor', 0.72, 1.4, 150);
-          add('cabine', 'Cabine do barco a motor', 1.25, 1.25, 170);
+          add('casco', 'Casco do barco a motor', 0.2, 2.0, 300,
+            'madeira-seca', false,
+            shape(1.05, 0.36, 3.0, pl.rot, 0.38, 0.5, 'z', boatPitch, boatRoll));
+          add('conves', 'Convés do barco a motor', 0.72, 1.4, 150,
+            'madeira-seca', false,
+            shape(0.95, 0.13, 2.6, pl.rot, 0.14, 0.86, 'z', boatPitch, boatRoll),
+            { x: 0, z: -0.4 });
+          add('cabine', 'Cabine do barco a motor', 1.25, 1.25, 170,
+            'madeira-seca', false,
+            shape(0.82, 0.68, 1.0, pl.rot, 0.16, 0.72, 'y', boatPitch, boatRoll),
+            { x: 0, z: 1.45 });
         }
       }
     }
@@ -8925,6 +9348,11 @@ export class ResourceSystem {
         material: green ? 'galho-verde' : 'madeira-seca',
         fuelSeconds: green ? 60 : log.size === 'medio' ? 150 : 230,
         waterContact: waterAt(log.x, log.y + 0.1, log.z),
+        shape: shape(
+          LOG_SPECS[log.size].radius, LOG_SPECS[log.size].radius,
+          LOG_SPECS[log.size].length / 2, log.rot,
+          LOG_SPECS[log.size].radius * 2, 0.68, 'z',
+        ),
         meta: { kind: 'log', log },
       });
     }
@@ -8946,6 +9374,10 @@ export class ResourceSystem {
         material: item.type === 'galho' ? 'galho-verde' : 'madeira-seca',
         fuelSeconds: 42,
         waterContact: waterAt(item.x, item.y + 0.05, item.z),
+        shape: shape(
+          0.07 * item.scale, 0.07 * item.scale, 0.55 * item.scale,
+          item.rotation, 0.09, 0.9, 'z',
+        ),
         meta: { kind: 'resource', item },
       });
     }
@@ -8961,6 +9393,7 @@ export class ResourceSystem {
         radius: anchor.radius, material: anchor.material,
         fuelSeconds: Math.max(20, anchor.maxUnits * secondsPerUnit),
         waterContact: waterAt(anchor.x, anchor.y - anchor.radius * 0.55, anchor.z),
+        shape: fireShapeBox(anchor.shape),
         meta: { kind: 'exploration', secondsPerUnit },
       });
     }
@@ -8972,6 +9405,7 @@ export class ResourceSystem {
         x: yard.x, y: yard.y + 0.7, z: yard.z, radius: 2.4,
         material: 'madeira-seca', fuelSeconds: 220,
         waterContact: waterAt(yard.x, yard.y + 0.2, yard.z),
+        shape: shape(3.6, 0.35, 3.6, yard.rot, 0.2, 0.8, 'x'),
         meta: { kind: 'yard', part: 'estrutura' },
       });
       if (yard.upgrades.elevacao) {
@@ -8979,7 +9413,9 @@ export class ResourceSystem {
           id: 'patio:elevacao', label: 'Elevação do aparato',
           x: yard.x, y: yard.y + 2.2, z: yard.z, radius: 1.8,
           material: 'madeira-seca', fuelSeconds: 200,
-          waterContact: false, meta: { kind: 'yard', part: 'elevacao' },
+          waterContact: false,
+          shape: shape(1.5, 1.9, 1.5, yard.rot, 0.24, 0.88, 'y'),
+          meta: { kind: 'yard', part: 'elevacao' },
         });
       }
       if (yard.upgrades.cobertura) {
@@ -8987,7 +9423,9 @@ export class ResourceSystem {
           id: 'patio:cobertura', label: 'Cobertura do aparato',
           x: yard.x, y: yard.y + 3.4, z: yard.z, radius: 2.2,
           material: 'madeira-seca', fuelSeconds: 180,
-          waterContact: false, meta: { kind: 'yard', part: 'cobertura' },
+          waterContact: false,
+          shape: shape(2.1, 0.35, 2.1, yard.rot, 0.12, 0.92, 'x'),
+          meta: { kind: 'yard', part: 'cobertura' },
         });
       }
     }
@@ -9000,6 +9438,10 @@ export class ResourceSystem {
           x: house.x, y: y + 1.7 * house.scale, z: house.z,
           radius: 3.5 * house.scale, material: 'madeira-seca',
           fuelSeconds: 460, waterContact: false,
+          shape: shape(
+            2.7 * house.scale, 1.9 * house.scale, 2.3 * house.scale,
+            house.rot, 0.22, 0.72, 'y',
+          ),
           meta: { kind: 'village' },
         });
       });
@@ -9010,7 +9452,9 @@ export class ResourceSystem {
           id: `vila:ponte:${Math.round(z)}`, label: 'Ponte do porto',
           x: VILLAGE_PORT.x, y: VILLAGE_PORT.deckY + 0.22, z,
           radius: 2.5, material: 'madeira-seca', fuelSeconds: 170,
-          waterContact: false, meta: { kind: 'village' },
+          waterContact: false,
+          shape: shape(1.35, 0.16, 3.2, 0, 0.18, 0.85, 'z'),
+          meta: { kind: 'village' },
         });
       }
       const crates: Array<[number, number, number]> = [
@@ -9025,6 +9469,7 @@ export class ResourceSystem {
           x, y: baseY + 0.55 + dy, z, radius: 0.75,
           material: 'madeira-seca', fuelSeconds: 85,
           waterContact: waterAt(x, baseY + 0.1, z),
+          shape: shape(0.46, 0.46, 0.46, i * 0.4, 0.12, 0.78, 'x'),
           meta: { kind: 'village' },
         });
       });
@@ -9039,6 +9484,7 @@ export class ResourceSystem {
           x, y: baseY + 0.55, z, radius: 0.6,
           material: 'madeira-seca', fuelSeconds: 80,
           waterContact: waterAt(x, baseY + 0.1, z),
+          shape: shape(0.42, 0.5, 0.42, 0, 0.16, 0.72, 'y'),
           meta: { kind: 'village' },
         });
       });
@@ -9050,6 +9496,7 @@ export class ResourceSystem {
           id: `vila:banca:${i}`, label: 'Banca da feira',
           x, y: this.groundHeightAt(x, z) + 1.5, z, radius: 1.7,
           material: 'vela', fuelSeconds: 95, waterContact: false,
+          shape: shape(1.45, 0.75, 0.95, 0, 0.04, 0.96, 'x'),
           meta: { kind: 'village' },
         });
       });
@@ -9058,7 +9505,9 @@ export class ResourceSystem {
         x: VILLAGE_CENTER.x,
         y: this.groundHeightAt(VILLAGE_CENTER.x, VILLAGE_CENTER.z) + 2.4,
         z: VILLAGE_CENTER.z, radius: 1.5, material: 'madeira-seca',
-        fuelSeconds: 120, waterContact: false, meta: { kind: 'village' },
+        fuelSeconds: 120, waterContact: false,
+        shape: shape(1.25, 0.42, 1.25, 0.4, 0.12, 0.9, 'x'),
+        meta: { kind: 'village' },
       });
     }
 
@@ -9115,17 +9564,12 @@ export class ResourceSystem {
           delete this.savedFire[want.id];
         }
       } else {
-        // Origem acompanha a peça em movimento (barco/tronco):
-        // a frente continua no mesmo canto dela, não flutuando
-        // no ponto do mundo onde a tocha encostou.
-        const dx = want.x - node.x;
-        const dy = want.y - node.y;
-        const dz = want.z - node.z;
-        if (node.origin) {
-          node.origin.x += dx;
-          node.origin.y += dy;
-          node.origin.z += dz;
-        }
+        // Origem acompanha a peça em movimento (barco/tronco,
+        // inclusive inclinando ao afundar): a frente continua
+        // no mesmo ponto do FORMATO dela, não flutuando no
+        // ponto do mundo onde a tocha encostou.
+        const originLocal = node.origin
+          ? fireWorldToLocal(node, node.origin) : null;
         node.label = want.label;
         node.x = want.x;
         node.y = want.y;
@@ -9134,6 +9578,8 @@ export class ResourceSystem {
         node.material = want.material;
         node.waterContact = want.waterContact;
         node.external = want.external === true;
+        if (want.shape) node.shape = want.shape;
+        if (originLocal) node.origin = fireLocalToWorld(node, originLocal);
       }
       this.fireMeta.set(want.id, want.meta);
       if (want.meta.kind === 'village') {
@@ -9337,7 +9783,33 @@ export class ResourceSystem {
       const pl = meta.pl;
       pl.burnedParts = [...new Set([...(pl.burnedParts ?? []), meta.part])];
       const hullGone = meta.part === 'casco' || meta.part === 'plataforma';
-      if (hullGone || pl.kind === 'lampiao' || meta.part === 'estrutura') {
+      const sinking = isBoatKind(pl.kind) ? this.boatSinking(pl) : null;
+      if (sinking) {
+        sinking.burnMarks[meta.part as BoatBurnPart] = 1;
+      }
+      if (hullGone && sinking && this.boatBottom(pl).onWater
+        && !sinking.wrecked) {
+        // Sobre a água o casco consumido não some no ar (v12):
+        // é o rombo máximo — alaga, inclina para o acúmulo,
+        // apaga descendo e pousa naufragado no fundo.
+        if (!sinking.leakPart) {
+          sinking.leakPart = meta.part as BoatBurnPart;
+          const local = boatWorldToLocal(
+            pl, node.origin?.x ?? node.x, node.origin?.z ?? node.z,
+          );
+          sinking.leakSide = local.x < 0 ? -1 : 1;
+          const spec = BOAT_DECK_SPECS[pl.kind as BoatKind];
+          sinking.leakAlong = Math.max(-0.92, Math.min(
+            0.92, local.z / Math.max(0.1, spec.halfLength),
+          ));
+          sounds.boat('vazamento', pl, 1);
+          this.showTextPopup(
+            'O casco queimou até abrir — água entrando!', pl.kind,
+          );
+        }
+        sinking.flood = Math.max(sinking.flood, 0.38);
+      } else if (hullGone || pl.kind === 'lampiao'
+        || meta.part === 'estrutura') {
         // Madeira/tecido consumido some de verdade (v10): casco,
         // abrigo, mesa, prensa e torre viram cinza e fumaça no
         // lugar, sem escombro carbonizado fingindo a peça.
@@ -9369,6 +9841,11 @@ export class ResourceSystem {
       const nodes = [...this.fireNodes.values()];
       const events = advanceFire(nodes, elapsed, {
         rainAt: (node) => this.rainHere(node.x, node.z),
+        wind: {
+          x: Math.cos(this.weatherWindAngle),
+          z: Math.sin(this.weatherWindAngle),
+          strength: this.weatherWind,
+        },
       });
       let changed = false;
       for (const event of events) {
@@ -9421,25 +9898,29 @@ export class ResourceSystem {
   }
 
   /**
-   * Partícula do fogo (Camada 6 · v10): línguas de chama
-   * achatadas com fase própria, núcleo brilhante, brasas
-   * subindo e fumaça abrindo — tudo nascendo dentro da FRENTE
-   * atual a partir do ponto encostado, pequeno no começo e
-   * alastrando com ela. Custo fechado por nó (14 línguas + 34
-   * brasas + 30 fumaças em Points), sem alocação por quadro:
-   * posições reusam os buffers. Consumido, a peça some e fica
-   * monte de cinza fumegando até assentar.
+   * Partícula do fogo (Camada 6 · v12): línguas de chama,
+   * brasas e fumaça moram em pontos reais do material e só
+   * aparecem quando a frente elipsoidal chega neles — borda
+   * viva mais quente/alta, miolo carbonizado mais baixo,
+   * núcleo e luz no centro quente da frente, carvão com o
+   * formato dela. Custo fechado por nó (18 línguas + 42
+   * brasas + 36 fumaças em Points), buffers reusados.
+   * Consumido, a peça some e fica cinza no formato dela.
    */
   private buildWildfireVisual(node: FireNode): {
     group: THREE.Group;
     tongues: Array<{
-      mesh: THREE.Mesh; angle: number; dist: number; phase: number;
+      mesh: THREE.Mesh; sample: [number, number, number]; phase: number;
     }>;
     core: THREE.Mesh;
     embers: THREE.Points;
-    emberData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    emberData: Array<{
+      phase: number; sample: [number, number, number]; speed: number;
+    }>;
     smoke: THREE.Points;
-    smokeData: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+    smokeData: Array<{
+      phase: number; sample: [number, number, number]; speed: number;
+    }>;
     char: THREE.Mesh;
     ash: THREE.Mesh;
     ashMound: THREE.Mesh;
@@ -9447,25 +9928,44 @@ export class ResourceSystem {
     const group = new THREE.Group();
     group.name = `incendio-${node.id}`;
     const flameColors = [0xd93c0e, 0xe64a12, 0xf0641e, 0xf5821f, 0xff9a2e, 0xffc95e];
+    // Pontos REAIS do material (v12): cada língua/brasa/fumaça
+    // mora num ponto do formato da peça e só aparece quando a
+    // frente chega nele — nada de emissor circular fixo.
+    const materialSample = (i: number, salt: number): [number, number, number] => {
+      const frac = (n: number): number => n - Math.floor(n);
+      return [
+        frac(i * 0.618034 + salt * 0.37) * 2 - 1,
+        frac(i * 0.754878 + salt * 0.53) * 2 - 1,
+        frac(i * 0.56984 + salt * 0.71) * 2 - 1,
+      ];
+    };
     const tongues: Array<{
-      mesh: THREE.Mesh; angle: number; dist: number; phase: number;
+      mesh: THREE.Mesh; sample: [number, number, number]; phase: number;
     }> = [];
-    for (let i = 0; i < 14; i++) {
-      const geo = new THREE.ConeGeometry(0.16, 1, 6);
+    for (let i = 0; i < 18; i++) {
+      const geo = new THREE.ConeGeometry(0.16, 1, 7);
       geo.translate(0, 0.5, 0);
       const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
         color: flameColors[i % flameColors.length],
         transparent: true,
-        opacity: i === 0 ? 0.72 : 0.5,
+        opacity: 0.55,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }));
       mesh.renderOrder = 9;
       group.add(mesh);
+      const originLocal = node.origin
+        ? fireWorldToLocal(node, node.origin) : { x: 0, y: 0, z: 0 };
       tongues.push({
         mesh,
-        angle: i * 2.399963, // ângulo áureo: espalha sem grade
-        dist: i === 0 ? 0 : 0.18 + ((i * 37) % 10) / 12,
+        // Língua 0 mora no ponto encostado; as outras, no material.
+        sample: i === 0
+          ? [
+            Math.max(-1, Math.min(1, originLocal.x / node.shape.half.x)),
+            Math.max(-1, Math.min(1, originLocal.y / node.shape.half.y)),
+            Math.max(-1, Math.min(1, originLocal.z / node.shape.half.z)),
+          ]
+          : materialSample(i, 1),
         phase: i * 1.73,
       });
     }
@@ -9483,13 +9983,14 @@ export class ResourceSystem {
       opacity: number, additive: boolean,
     ): {
       points: THREE.Points;
-      data: Array<{ phase: number; angle: number; dist: number; speed: number }>;
+      data: Array<{
+        phase: number; sample: [number, number, number]; speed: number;
+      }>;
     } => {
       const positions = new Float32Array(count * 3);
       const data = Array.from({ length: count }, (_, i) => ({
         phase: (i * 0.618034) % 1,
-        angle: i * 2.399963,
-        dist: Math.sqrt(((i * 37) % 17) / 17),
+        sample: materialSample(i + 3, additive ? 2 : 3),
         speed: 0.72 + ((i * 17) % 10) * 0.07,
       }));
       const geo = new THREE.BufferGeometry();
@@ -9505,8 +10006,8 @@ export class ResourceSystem {
       group.add(points);
       return { points, data };
     };
-    const embers = makePoints(34, 0xffa03c, 0.075, 0.95, true);
-    const smoke = makePoints(30, 0x8f979e, 0.9, 0.3, false);
+    const embers = makePoints(42, 0xffa03c, 0.075, 0.95, true);
+    const smoke = makePoints(36, 0x8f979e, 0.9, 0.3, false);
     // Mancha carbonizada acompanhando a frente (não a peça toda).
     const char = new THREE.Mesh(
       new THREE.SphereGeometry(1, 12, 8),
@@ -9571,68 +10072,105 @@ export class ResourceSystem {
         + Math.sin(now * 23.7 + node.z * 1.7) * 0.06
         + Math.sin(now * 5.1 + node.x * 0.4) * 0.04;
       const heightScale = (0.3 + node.intensity * 0.95)
-        * Math.min(1.9, 0.55 + node.radius * 0.42);
+        * Math.min(1.9, 0.55 + node.radius * 0.42)
+        * (0.75 + node.shape.exposure * 0.45);
+      const windX = Math.cos(this.weatherWindAngle) * this.weatherWind;
+      const windZ = Math.sin(this.weatherWindAngle) * this.weatherWind;
+      // Centroides reais da frente para núcleo/luz.
+      let hotX = 0; let hotY = 0; let hotZ = 0; let hotWeight = 0;
       for (const tongue of visual.tongues) {
-        // Língua só aparece quando a frente já chegou nela:
-        // nascimento é uma linguinha, não a peça em chamas.
-        const reached = tongue.dist <= coverage + 0.08;
-        tongue.mesh.visible = node.burning && reached;
+        // Língua mora num ponto do material e só acende quando
+        // a frente elipsoidal chega nele; a borda viva da
+        // frente queima mais alto que o miolo já carbonizado.
+        const sample = fireFrontSample(node, ...tongue.sample);
+        tongue.mesh.visible = node.burning && sample.reached;
         if (!tongue.mesh.visible) continue;
-        const local = Math.min(1, Math.max(0.18,
-          0.5 + (coverage - tongue.dist) * 1.5));
-        const r = Math.min(front, node.radius * 1.05) * tongue.dist * 0.92;
-        // Tecido/corda: a frente sobe pela peça; madeira: fica
-        // rente à superfície e alastra deitada.
-        const climb = node.material === 'vela' ? 0.62
-          : node.material === 'corda' ? 0.34 : 0.1;
-        tongue.mesh.position.set(
-          Math.cos(tongue.angle) * r,
-          -0.04 + Math.sin(tongue.angle * 3) * 0.03
-            + front * tongue.dist * climb * local,
-          Math.sin(tongue.angle) * r,
-        );
+        const heat = sample.heat;
+        hotX += sample.point.x * heat;
+        hotY += sample.point.y * heat;
+        hotZ += sample.point.z * heat;
+        hotWeight += heat;
         const wave = Math.sin(now * 9.5 + tongue.phase)
           + Math.sin(now * 17.3 + tongue.phase * 2.1) * 0.55;
-        const width = Math.min(0.38, 0.16 + Math.min(front, 1.25) * 0.17) * (0.45 + local * 0.55)
-          * (1 - wave * 0.08) * (0.7 + node.intensity * 0.5);
+        const width = (0.11 + Math.min(0.3, node.shape.thickness * 0.55))
+          * (0.55 + heat * 0.65) * (1 - wave * 0.08)
+          * (0.7 + node.intensity * 0.5);
+        tongue.mesh.position.set(
+          sample.point.x - origin.x,
+          sample.point.y - origin.y - 0.03,
+          sample.point.z - origin.z,
+        );
         tongue.mesh.scale.set(
           width / 0.16,
-          heightScale * local * flicker * (0.82 + wave * 0.16),
+          heightScale * (0.3 + heat * 0.68) * flicker
+            * (0.82 + wave * 0.16),
           (width / 0.16) * 0.55,
         );
+        // Chama sobe e deita a sotavento conforme o vento real.
         tongue.mesh.rotation.set(
-          Math.cos(now * 6.1 + tongue.phase) * 0.12
-            + this.weatherWind * 0.08,
-          tongue.angle,
-          Math.sin(now * 6.1 + tongue.phase) * 0.15
-            + this.weatherWind * 0.12,
+          Math.cos(now * 6.1 + tongue.phase) * 0.1 + windZ * 0.42,
+          tongue.phase,
+          Math.sin(now * 6.1 + tongue.phase) * 0.12 - windX * 0.42,
         );
-        (tongue.mesh.material as THREE.MeshBasicMaterial).opacity =
-          (tongue.dist === 0 ? 0.78 : 0.55) * Math.max(0.5, local)
+        const mat = tongue.mesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = (0.34 + heat * 0.5)
           * Math.min(1, 0.35 + node.intensity);
+        mat.color.setHex(
+          heat > 0.88 ? 0xffc95e
+            : heat > 0.72 ? 0xff9a2e
+              : heat > 0.58 ? 0xf0641e : 0xd93c0e,
+        );
       }
+      const frontCenter = hotWeight > 0.01
+        ? {
+          x: hotX / hotWeight, y: hotY / hotWeight, z: hotZ / hotWeight,
+        }
+        : origin;
       visual.core.visible = node.burning;
       if (node.burning) {
-        const coreR = Math.max(0.08, Math.min(front * 0.42, node.radius * 0.5));
-        visual.core.scale.set(coreR / 0.32, coreR * 0.55 / 0.32, coreR / 0.32);
-        visual.core.position.y = 0.05 + node.intensity * 0.08;
+        // Núcleo brilhante no centro quente da frente, com o
+        // tamanho da extensão dela — não um círculo fixo.
+        const coreR = Math.max(0.07, Math.min(
+          Math.max(node.frontExtent.x, node.frontExtent.z) * 0.36,
+          node.radius * 0.5,
+        ));
+        visual.core.scale.set(
+          coreR / 0.32,
+          Math.max(0.1, node.frontExtent.y * 0.3) / 0.32,
+          coreR / 0.32,
+        );
+        visual.core.position.set(
+          frontCenter.x - origin.x,
+          frontCenter.y - origin.y + 0.06 + node.intensity * 0.08,
+          frontCenter.z - origin.z,
+        );
         (visual.core.material as THREE.MeshBasicMaterial).opacity =
           0.42 * flicker * Math.min(1, 0.3 + node.intensity);
       }
-      // Brasas: sobem da frente, giram e derivam com o vento.
+      // Brasas: nascem nos pontos quentes do material já
+      // alcançados, sobem girando e derivam a sotavento.
       const emberPos = visual.embers.geometry
         .getAttribute('position') as THREE.BufferAttribute;
       visual.embers.visible = node.burning;
       if (node.burning) {
         visual.emberData.forEach((particle, i) => {
+          const sample = fireFrontSample(node, ...particle.sample);
+          if (!sample.reached) {
+            emberPos.setXYZ(i, 0, -50, 0);
+            return;
+          }
           const life = (now * 0.5 * particle.speed + particle.phase) % 1;
-          const r = Math.min(front, node.radius) * particle.dist * (0.35 + coverage * 0.65);
+          const swirl = 0.08 + life * 0.3;
           emberPos.setXYZ(
             i,
-            Math.cos(particle.angle + life * 5) * r
-              + life * life * (0.35 + this.weatherWind * 1.4),
-            0.12 + life * heightScale * 1.35,
-            Math.sin(particle.angle + life * 4) * r,
+            sample.point.x - origin.x
+              + Math.cos(particle.phase * 9 + life * 6) * swirl
+              + life * life * (0.25 + windX * 2.1),
+            sample.point.y - origin.y + 0.1
+              + life * heightScale * (0.9 + sample.heat * 0.8),
+            sample.point.z - origin.z
+              + Math.sin(particle.phase * 7 + life * 5) * swirl
+              + life * life * windZ * 2.1,
           );
         });
         emberPos.needsUpdate = true;
@@ -9640,10 +10178,11 @@ export class ResourceSystem {
           0.95 * Math.min(1, 0.25 + node.intensity)
           * Math.min(1, 0.3 + coverage * 1.4);
         (visual.embers.material as THREE.PointsMaterial).size =
-          0.05 + node.intensity * 0.045;
+          0.045 + node.intensity * 0.05;
       }
-      // Fumaça: queimando, apagado quente e cinza assentando —
-      // sobe, abre, escurece com tecido e deriva com o vento.
+      // Fumaça: sai do material queimado/queimando, sobe,
+      // abre e deriva com o vento; tecido/corda escurece,
+      // madeira molhada solta vapor mais claro.
       const smokeAmount = node.burning
         ? Math.min(1, 0.25 + coverage * 1.2) * Math.min(1, 0.3 + node.intensity)
         : node.consumed
@@ -9654,41 +10193,87 @@ export class ResourceSystem {
         const smokePos = visual.smoke.geometry
           .getAttribute('position') as THREE.BufferAttribute;
         visual.smokeData.forEach((particle, i) => {
+          const sample = fireFrontSample(node, ...particle.sample);
+          if (!sample.reached && !node.consumed) {
+            smokePos.setXYZ(i, 0, -50, 0);
+            return;
+          }
           const life = (now * 0.13 * particle.speed + particle.phase) % 1;
-          const r = Math.max(Math.min(front, node.radius), node.radius * coverage)
-            * particle.dist * (0.3 + life * 0.9);
+          const spread = 0.1 + life * (0.5 + coverage * 0.7);
           smokePos.setXYZ(
             i,
-            Math.cos(particle.angle + now * 0.35) * r
-              + life * life * (1.1 + this.weatherWind * 3.2),
-            0.35 + life * (1.6 + heightScale * 1.9),
-            Math.sin(particle.angle + now * 0.3) * r,
+            sample.point.x - origin.x
+              + Math.cos(particle.phase * 8 + now * 0.35) * spread
+              + life * life * (0.7 + windX * 4.2),
+            sample.point.y - origin.y + 0.3
+              + life * (1.5 + heightScale * 2.0),
+            sample.point.z - origin.z
+              + Math.sin(particle.phase * 6 + now * 0.3) * spread
+              + life * life * windZ * 4.2,
           );
         });
         smokePos.needsUpdate = true;
         const smokeMat = visual.smoke.material as THREE.PointsMaterial;
         smokeMat.opacity = 0.23 * smokeAmount;
-        smokeMat.size = 0.38 + coverage * 0.68 + node.radius * 0.08;
+        smokeMat.size = 0.36 + coverage * 0.72 + node.radius * 0.08;
         smokeMat.color.setHex(
-          node.material === 'vela' || node.material === 'corda'
-            ? 0x565d63 : 0x8f979e,
+          node.wetness > 0.45 ? 0xc7ced4
+            : node.material === 'vela' || node.material === 'corda'
+              ? 0x4c5359 : 0x8f979e,
         );
       }
-      // Carvão na frente e cinza sobre a pegada inteira quando
-      // consumiu: a peça some, o resíduo fica legível no lugar.
+      // Carvão com o formato da frente (elipsoide orientado
+      // pelos eixos da peça) e cinza sobre o formato inteiro
+      // quando consumiu: a peça some, o resíduo fica no lugar.
       const centerDx = node.x - origin.x;
       const centerDy = node.y - origin.y;
       const centerDz = node.z - origin.z;
-      const charR = Math.max(0.1, Math.min(front * 0.94, node.radius * 1.02));
+      const basis = new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(
+          node.shape.axisX.x, node.shape.axisX.y, node.shape.axisX.z,
+        ),
+        new THREE.Vector3(
+          node.shape.axisY.x, node.shape.axisY.y, node.shape.axisY.z,
+        ),
+        new THREE.Vector3(
+          node.shape.axisZ.x, node.shape.axisZ.y, node.shape.axisZ.z,
+        ),
+      );
+      const originLocal = fireWorldToLocal(node, origin);
+      const charCenter = fireLocalToWorld(node, {
+        x: originLocal.x + node.frontDrift.x,
+        y: originLocal.y + node.frontDrift.y,
+        z: originLocal.z + node.frontDrift.z,
+      });
       visual.char.visible = !node.consumed && node.charred > 0.02;
-      visual.char.position.set(centerDx * coverage, centerDy * coverage - node.radius * 0.12, centerDz * coverage);
-      visual.char.scale.set(charR, charR * 0.36, charR);
+      visual.char.position.set(
+        charCenter.x - origin.x,
+        charCenter.y - origin.y,
+        charCenter.z - origin.z,
+      );
+      visual.char.quaternion.setFromRotationMatrix(basis);
+      visual.char.scale.set(
+        Math.max(0.06, Math.min(
+          node.frontExtent.x, node.shape.half.x + 0.08,
+        )),
+        Math.max(0.05, Math.min(
+          node.frontExtent.y, node.shape.half.y + 0.08,
+        )),
+        Math.max(0.06, Math.min(
+          node.frontExtent.z, node.shape.half.z + 0.08,
+        )),
+      );
       (visual.char.material as THREE.MeshStandardMaterial).opacity =
-        Math.min(0.42, Math.max(node.charred, coverage * 0.72) * 0.52);
+        Math.min(0.2, Math.max(node.charred, coverage * 0.72) * 0.26);
       visual.ash.visible = node.consumed;
-      visual.ash.position.set(centerDx, centerDy - node.radius * 0.28, centerDz);
-      visual.ash.scale.set(node.radius * 0.68, node.radius * 0.26, node.radius * 0.68);
-      (visual.ash.material as THREE.MeshStandardMaterial).opacity = 0.52;
+      visual.ash.position.set(centerDx, centerDy, centerDz);
+      visual.ash.quaternion.setFromRotationMatrix(basis);
+      visual.ash.scale.set(
+        node.shape.half.x * 0.92,
+        Math.max(0.06, node.shape.half.y * 0.55),
+        node.shape.half.z * 0.92,
+      );
+      (visual.ash.material as THREE.MeshStandardMaterial).opacity = 0.34;
       visual.ashMound.visible = node.consumed;
       if (node.consumed) {
         const groundY = this.groundHeightAt(node.x, node.z);
@@ -9706,9 +10291,13 @@ export class ResourceSystem {
       }
     }
     if (nearest?.origin) {
-      this.fireLight.position.set(
-        nearest.origin.x, nearest.origin.y + 0.7, nearest.origin.z,
-      );
+      const originLocal = fireWorldToLocal(nearest, nearest.origin);
+      const hot = fireLocalToWorld(nearest, {
+        x: originLocal.x + nearest.frontDrift.x,
+        y: originLocal.y + nearest.frontDrift.y,
+        z: originLocal.z + nearest.frontDrift.z,
+      });
+      this.fireLight.position.set(hot.x, hot.y + 0.7, hot.z);
       this.fireLight.distance = 12 + fireCoverage(nearest) * 20;
       this.fireLight.intensity = 30 * nearest.intensity * (0.9 + Math.sin(now * 11) * 0.1 + Math.sin(now * 23) * 0.05);
       this.fireCrackleT -= dt;
@@ -9732,6 +10321,12 @@ export class ResourceSystem {
       consumed: node.consumed,
       intensity: Number(node.intensity.toFixed(3)),
       frontRadius: Number(node.frontRadius.toFixed(3)),
+      frontExtent: node.frontExtent,
+      frontDrift: node.frontDrift,
+      shape: {
+        half: node.shape.half, thickness: node.shape.thickness,
+        exposure: node.shape.exposure, grain: node.shape.grain,
+      },
       coverage: Number(fireCoverage(node).toFixed(3)),
       charred: Number(node.charred.toFixed(3)),
       origin: node.origin,
@@ -9889,6 +10484,132 @@ export class ResourceSystem {
     };
   }
 
+
+  /**
+   * Bancada v12: jangada sobre água funda pegando fogo —
+   * avança a simulação (fogo + vazamento + alagamento +
+   * inclinação para o acúmulo + pouso no fundo) em passos,
+   * para close/simulação queimando até afundar.
+   */
+  benchSinking(seconds = 0): Record<string, unknown> {
+    const p = this.lastPlayerPos;
+    const dir = tmpVec.set(this.lastCamDir.x, 0, this.lastCamDir.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    if (seconds <= 0 || !this.benchSinkingBoat
+      || !this.placed.includes(this.benchSinkingBoat)) {
+      this.placed = this.placed.filter((pl) => pl.kind !== 'jangada');
+      for (const id of [...this.fireNodes.keys()]) {
+        if (!id.startsWith('colocada:jangada:')) continue;
+        this.fireNodes.delete(id);
+        this.fireMeta.delete(id);
+        this.removeFireVisual(id);
+        delete this.savedFire[id];
+      }
+      // Água funda de verdade perto do jogador (preferindo a
+      // direção da vista), para o close ler o afundamento.
+      let spot: { x: number; z: number } | null = null;
+      let bestScore = Infinity;
+      for (let dist = 9; dist <= 105; dist += 3) {
+        for (let i = 0; i < 24; i++) {
+          const angle = (i / 24) * Math.PI * 2;
+          const x = p.x + Math.sin(angle) * dist;
+          const z = p.z + Math.cos(angle) * dist;
+          if (this.groundHeightAt(x, z) >= -2.6) continue;
+          const facing = Math.sin(angle) * dir.x + Math.cos(angle) * dir.z;
+          const score = dist + (1 - facing) * 22;
+          if (score < bestScore) {
+            bestScore = score;
+            spot = { x, z };
+          }
+        }
+      }
+      if (!spot) spot = { x: p.x + dir.x * 48, z: p.z + dir.z * 48 };
+      const boat: PlacedStructure = {
+        kind: 'jangada',
+        x: spot.x, y: -0.04, z: spot.z,
+        rot: Math.atan2(dir.x, dir.z) + 0.55,
+        boat: {
+          speed: 0, grounded: false, cargoLogId: null,
+          sinking: initialBoatSinking(),
+        },
+      };
+      this.benchSinkingBoat = boat;
+      this.placed.push(boat);
+      this.rebuildPlaced();
+      this.syncFireNodes();
+      const sail = [...this.fireNodes.values()]
+        .find((node) => node.id.endsWith(':vela'));
+      if (sail) {
+        const cos = Math.cos(boat.rot);
+        const sin = Math.sin(boat.rot);
+        const lx = 0.72;
+        const lz = 0.7;
+        this.torchSetFire(sail, {
+          x: boat.x + lx * cos + lz * sin,
+          y: boat.y + 1.5,
+          z: boat.z - lx * sin + lz * cos,
+        });
+      }
+    } else {
+      let remaining = seconds;
+      const player = p.clone();
+      while (remaining > 0) {
+        const step = Math.min(0.25, remaining);
+        remaining -= step;
+        this.syncFireNodes();
+        const events = advanceFire(
+          [...this.fireNodes.values()], step,
+          { rainAt: () => 0 },
+        );
+        for (const event of events) {
+          const node = this.fireNodes.get(event.nodeId);
+          if (event.kind === 'espalhou') sounds.wildfire('espalhou', event);
+          if (event.kind === 'apagou-agua' || event.kind === 'apagou-chuva') {
+            sounds.wildfire('apagou', event);
+          }
+          if (event.kind === 'consumiu' && node) {
+            sounds.wildfire('consumiu', event);
+            this.applyFireConsumed(node);
+          }
+        }
+        this.updateBoatSinking(step, player);
+        this.updateBoat(step, player);
+      }
+      this.syncFireNodes();
+    }
+    this.updateFireVisuals(0, p);
+    this.save();
+    const boat = this.benchSinkingBoat;
+    const sinking = boat?.boat?.sinking;
+    const burn = boat ? this.boatBurnState(boat) : null;
+    return {
+      boat: boat ? {
+        x: boat.x, y: boat.y, z: boat.z, rot: boat.rot,
+        ground: this.groundHeightAt(boat.x, boat.z),
+      } : null,
+      sinking: sinking ? { ...sinking } : null,
+      burnProgress: burn?.progress ?? 0,
+      worstPart: burn?.worstPart ?? null,
+      burning: burn?.burning ?? false,
+      burnedParts: boat?.burnedParts ?? [],
+      salvageNext: boat ? this.boatSalvageNext(boat) : null,
+      view: boat ? (() => {
+        const dx = p.x - boat.x;
+        const dz = p.z - boat.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const vx = boat.x + (dx / len) * 15;
+        const vz = boat.z + (dz / len) * 15;
+        return {
+          x: vx, y: 2.4, z: vz,
+          yaw: Math.atan2(-(boat.x - vx), -(boat.z - vz)), pitch: -0.1,
+        };
+      })() : null,
+      fire: this.fireState(),
+    };
+  }
+
+  /** Clique com tocha/lampião: acende (fogueira/fricção) ou apaga. */
   private togglePortableFire(tool: CraftedItem): void {
     const kind = tool.kind as 'tocha' | 'lampiao';
     if (tool.lit) {
@@ -10700,6 +11421,129 @@ export class ResourceSystem {
     window.addEventListener('blur', endBrake, { signal });
   }
 
+  /**
+   * Visual do alagamento (v12): água dentro do casco subindo
+   * com o flood, rombo escuro com espuma no lado/ponta do
+   * vazamento e manchas de queimadura nas partes marcadas.
+   * Criado uma vez por rebuild; sync só move/escala.
+   */
+  private buildBoatSinkingVisual(
+    pl: PlacedStructure,
+    group: THREE.Group,
+  ): void {
+    if (!isBoatKind(pl.kind)) return;
+    const spec = BOAT_DECK_SPECS[pl.kind];
+    const water = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        spec.halfWidth * 1.72, 0.07, spec.halfLength * 1.82,
+      ),
+      new THREE.MeshStandardMaterial({
+        color: 0x1d5f7a, transparent: true, opacity: 0.62,
+        roughness: 0.25, metalness: 0.05,
+      }),
+    );
+    water.name = 'agua-embarcacao';
+    group.add(water);
+    const hole = new THREE.Mesh(
+      new THREE.CircleGeometry(0.24, 10),
+      new THREE.MeshBasicMaterial({ color: 0x0d0906, side: THREE.DoubleSide }),
+    );
+    hole.name = 'rombo-embarcacao';
+    group.add(hole);
+    const foam = new THREE.Mesh(
+      new THREE.TorusGeometry(0.3, 0.055, 6, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0xeaf6ff, transparent: true, opacity: 0.75,
+      }),
+    );
+    foam.name = 'espuma-vazamento';
+    group.add(foam);
+    // Manchas de queimadura: discos escuros achatados sobre
+    // casco/convés/cabine/vela conforme a marca de cada parte.
+    const sinking = pl.boat?.sinking;
+    const patchAt: Array<[BoatBurnPart, number, number, number, number]> = [
+      ['casco', 0.82, 0.34, -0.8, 0.85],
+      ['casco', -0.82, 0.34, 0.9, 0.7],
+      ['plataforma', 0.7, 0.4, -0.6, 0.9],
+      ['conves', 0.25, 0.56, -0.4, 0.65],
+      ['cabine', 0.58, 0.85, 1.45, 0.6],
+      ['vela', 0.3, 2.1, 0.72, 0.75],
+      ['mastro', 0.08, 1.6, 0.7, 0.4],
+    ];
+    for (const [part, x, y, z, radius] of patchAt) {
+      const mark = (pl.burnedParts ?? []).includes(part)
+        ? 1 : (sinking?.burnMarks[part] ?? 0);
+      if (mark <= 0.04) continue;
+      const patch = new THREE.Mesh(
+        new THREE.CircleGeometry(radius * (0.45 + mark * 0.65), 9),
+        new THREE.MeshBasicMaterial({
+          color: 0x120d09, transparent: true,
+          opacity: 0.35 + mark * 0.55, side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      patch.name = `marca-queimadura-${part}`;
+      patch.position.set(
+        x * (spec.halfWidth / 0.9), y, z * (spec.halfLength / 2.4),
+      );
+      patch.rotation.set(-Math.PI / 2.6, 0, x > 0 ? 0.5 : -0.5);
+      group.add(patch);
+    }
+  }
+
+  private syncBoatSinkingVisual(
+    pl: PlacedStructure,
+    group: THREE.Group,
+  ): void {
+    if (!isBoatKind(pl.kind) || !pl.boat) return;
+    const sinking = pl.boat.sinking;
+    const spec = BOAT_DECK_SPECS[pl.kind];
+    const water = group.getObjectByName('agua-embarcacao');
+    if (water) {
+      const flood = sinking?.flood ?? 0;
+      water.visible = flood > 0.015;
+      // Superfície da água interna procura o nível: contrapõe
+      // a inclinação do casco e sobe com o alagamento.
+      water.position.set(
+        (sinking?.leakSide ?? 1) * flood * spec.halfWidth * 0.22,
+        0.16 + flood * 0.42,
+        (sinking?.leakAlong ?? 0) * flood * spec.halfLength * 0.16,
+      );
+      water.rotation.set(
+        -(sinking?.pitch ?? 0) * 0.82, 0, -(sinking?.listRoll ?? 0) * 0.82,
+      );
+      const scale = 0.55 + flood * 0.45;
+      water.scale.set(scale, 1, scale);
+    }
+    if (sinking?.wrecked && sinking.salvageTotal > 0) {
+      const left = Object.values(sinking.salvage)
+        .reduce((sum, qty) => sum + qty, 0);
+      const fraction = Math.max(0, Math.min(1, left / sinking.salvageTotal));
+      group.scale.set(
+        0.62 + fraction * 0.38, 0.5 + fraction * 0.5, 0.62 + fraction * 0.38,
+      );
+    } else {
+      group.scale.set(1, 1, 1);
+    }
+    const hole = group.getObjectByName('rombo-embarcacao');
+    const foam = group.getObjectByName('espuma-vazamento');
+    const leaking = !!sinking?.leakPart && !sinking.wrecked;
+    const leakX = (sinking?.leakSide ?? 1) * (spec.halfWidth + 0.16);
+    const leakZ = (sinking?.leakAlong ?? 0) * spec.halfLength * 0.84;
+    if (hole) {
+      hole.visible = !!sinking?.leakPart;
+      hole.position.set(leakX, 0.2, leakZ);
+      hole.rotation.set(0, sinking?.leakSide === 1 ? Math.PI / 2 : -Math.PI / 2, 0);
+    }
+    if (foam) {
+      foam.visible = leaking;
+      const pulse = 1 + Math.sin(performance.now() * 0.006) * 0.16;
+      foam.position.set(leakX * 1.04, 0.14, leakZ);
+      foam.rotation.set(Math.PI / 2, 0, 0);
+      foam.scale.setScalar(pulse * (0.7 + (sinking?.flood ?? 0) * 0.6));
+    }
+  }
+
   private syncBoatVisual(pl: PlacedStructure): void {
     if (!isBoatKind(pl.kind) || !pl.boat) return;
     const group = this.placedGroups.get(pl);
@@ -10707,6 +11551,10 @@ export class ResourceSystem {
       group.position.set(pl.x, pl.y, pl.z);
       group.rotation.order = 'YXZ';
       group.rotation.y = pl.rot;
+      const sinking = pl.boat.sinking;
+      group.rotation.x = sinking?.pitch ?? 0;
+      group.rotation.z = sinking?.listRoll ?? 0;
+      this.syncBoatSinkingVisual(pl, group);
     }
     const cargo = pl.boat.cargoLogId
       ? this.logs.find((l) => l.id === pl.boat!.cargoLogId) : null;
@@ -10736,7 +11584,10 @@ export class ResourceSystem {
     this.boatCollisionSoundT -= dt;
     const boats = this.placed.filter(
       (pl): pl is PlacedStructure & { kind: BoatKind } =>
-        isBoatKind(pl.kind) && !!pl.boat,
+        isBoatKind(pl.kind) && !!pl.boat
+        // Naufrágio fundo não é parede na superfície (v12);
+        // raso continua sólido onde pousou.
+        && pl.y + BOAT_DECK_SPECS[pl.kind].deckY > -1.05,
     );
     if (boats.length === 0) return;
     const playerBoat = this.boatAboard ?? this.deckBoat;
@@ -10806,6 +11657,15 @@ export class ResourceSystem {
 
   private boardBoat(pl: PlacedStructure): void {
     if (!pl.boat || this.boatAboard) return;
+    if (pl.boat.sinking?.wrecked || (pl.boat.sinking?.flood ?? 0) >= 0.72) {
+      this.showTextPopup(
+        pl.boat.sinking?.wrecked
+          ? 'Naufragado — desmonte com a ferramenta certa'
+          : 'O convés já alagou — não dá para embarcar',
+        pl.kind,
+      );
+      return;
+    }
     // Voltar ao leme estando sobre o convés (v4): o casco não
     // freia nem muda de direção por isso.
     const fromDeck = this.deckBoat === pl;
@@ -11046,6 +11906,15 @@ export class ResourceSystem {
       const onDeck = this.deckBoat === pl;
       const isMotor = pl.kind === 'barco_motor';
       const isRaft = pl.kind === 'jangada';
+      // Alagamento (v12): água dentro pesa — força, resposta e
+      // velocidade caem; naufrágio não navega mais.
+      const sinking = boat.sinking;
+      const flood = sinking?.flood ?? 0;
+      const wrecked = sinking?.wrecked === true;
+      if (wrecked) {
+        boat.speed = 0;
+        boat.grounded = true;
+      }
       // Pose anterior: quem está sobre o convés é carregado
       // pela diferença, preservando a posição relativa.
       const prevPose = { x: pl.x, y: pl.y, z: pl.z, rot: pl.rot };
@@ -11060,7 +11929,8 @@ export class ResourceSystem {
         // timão guardado continua virando enquanto anda.
         const throttle = normalizeMotorThrottle(boat.throttle);
         const rudder = normalizeMotorRudder(boat.rudder);
-        const fueled = CREATIVE_MODE || (boat.fuel ?? 0) > 0;
+        const fueled = !wrecked && flood < 0.45
+          && (CREATIVE_MODE || (boat.fuel ?? 0) > 0);
         const braking = atHelm && this.motorBraking;
         const advanced = advanceMotorSpeed(boat.speed, throttle, dt, {
           fueled, braking, grounded: boat.grounded,
@@ -11090,17 +11960,19 @@ export class ResourceSystem {
         }
         if (throttle === 0) this.motorNoFuelWarned = false;
         if (throttle !== 0 || Math.abs(boat.speed) > 0.2) {
-          pl.rot += motorTurnRate(boat.speed, rudder) * dt;
+          pl.rot += motorTurnRate(boat.speed, rudder)
+            * (1 - flood * 0.65) * dt;
         }
-      } else if (atHelm) {
-        const accel = isRaft ? 0.85 : 1.55;
+      } else if (atHelm && !wrecked) {
+        const accel = (isRaft ? 0.85 : 1.55) * (1 - flood * 0.72);
         if (forward > 0.05) {
           boat.speed += (boat.grounded ? 0.25 : accel) * forward * dt;
         } else if (forward < -0.05) {
           boat.speed += 1.1 * forward * dt; // freio e ré
         }
         // Virar: mais velocidade, mais resposta; parado, devagar.
-        const turnRate = 0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16;
+        const turnRate = (0.22 + Math.min(Math.abs(boat.speed), 3) * 0.16)
+          * (1 - flood * 0.6);
         pl.rot -= input.x * turnRate * dt * (boat.speed < -0.1 ? -1 : 1);
       }
       // Inércia: o casco desliza e perde velocidade devagar.
@@ -11108,8 +11980,12 @@ export class ResourceSystem {
       if (!motorDriving && !(isMotor && atHelm && this.motorBraking)) {
         boat.speed = boatCoastSpeed(boat.speed, dt, boat.grounded);
       }
-      const maxSpeed = pl.kind === 'barco' && atHelm && !input.run
-        ? 4.2 : spec.maxSpeed;
+      if (flood > 0) {
+        // Arrasto do casco cheio de água.
+        boat.speed *= Math.exp(-dt * (0.12 + flood * 0.85));
+      }
+      const maxSpeed = (pl.kind === 'barco' && atHelm && !input.run
+        ? 4.2 : spec.maxSpeed) * (1 - flood * 0.68);
       boat.speed = Math.max(
         -spec.maxReverseSpeed, Math.min(maxSpeed, boat.speed),
       );
@@ -11143,7 +12019,7 @@ export class ResourceSystem {
       // Travessia contínua (v16): só cruza com o jogador junto —
       // no leme ou sobre o convés. Casco sozinho não troca a
       // ilha nem some para o outro save.
-      if (atHelm || onDeck) {
+      if ((atHelm || onDeck) && !wrecked && flood < 0.72) {
         const destination = crossingDestination(this.islandId, pl.x, pl.z);
         if (destination && Math.abs(pl.x) <= CROSSING_ROUTE_HALF_WIDTH) {
           if (this.requestCrossing(destination, pl)) return;
@@ -11200,20 +12076,32 @@ export class ResourceSystem {
       }
 
       // Flutuação/balanço e visual acompanhando a pose nova.
+      // Alagando (v12), o casco desce o sinkDepth abaixo da
+      // flutuação e inclina para onde a água acumula; o
+      // balanço de onda morre conforme enche. No fundo, pousa.
       const ground = this.groundHeightAt(pl.x, pl.z);
       const now = performance.now() * 0.001;
-      pl.y = Math.max(ground + 0.08, -0.04)
-        + (ground < -0.4 ? Math.sin(now * 1.4 + pl.x) * 0.035 : 0);
+      const bottomY = ground + 0.08;
+      const bob = ground < -0.4
+        ? Math.sin(now * 1.4 + pl.x) * 0.035 * (1 - flood) : 0;
+      pl.y = wrecked
+        ? bottomY
+        : Math.max(
+          bottomY,
+          Math.max(ground + 0.08, -0.04)
+            - (sinking?.sinkDepth ?? 0) + bob,
+        );
       const group = this.placedGroups.get(pl);
       if (group) {
         group.position.set(pl.x, pl.y, pl.z);
         group.rotation.order = 'YXZ';
         group.rotation.y = pl.rot;
-        group.rotation.x = ground < -0.4
-          ? Math.sin(now * 1.1 + pl.z) * 0.02
-            - (boat.speed ?? 0) * 0.012 : 0;
-        group.rotation.z = ground < -0.4
-          ? Math.sin(now * 0.9 + pl.x * 0.7) * 0.025 : 0;
+        group.rotation.x = (sinking?.pitch ?? 0) + (ground < -0.4
+          ? (Math.sin(now * 1.1 + pl.z) * 0.02
+            - (boat.speed ?? 0) * 0.012) * (1 - flood) : 0);
+        group.rotation.z = (sinking?.listRoll ?? 0) + (ground < -0.4
+          ? Math.sin(now * 0.9 + pl.x * 0.7) * 0.025 * (1 - flood) : 0);
+        this.syncBoatSinkingVisual(pl, group);
       }
       const cargo = boat.cargoLogId
         ? this.logs.find((l) => l.id === boat.cargoLogId) : null;
@@ -11309,6 +12197,7 @@ export class ResourceSystem {
       const feetY = playerPos.y - CONFIG.player.eyeHeight;
       for (const pl of this.placed) {
         if (!isBoatKind(pl.kind) || !pl.boat) continue;
+        if (pl.boat.sinking?.wrecked) continue;
         const deck = boatDeckHeightAt(
           pl.kind, pl, playerPos.x, playerPos.z, feetY,
         );
@@ -11885,6 +12774,15 @@ export class ResourceSystem {
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, flatShading: true, roughness: 1 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x557f3a, flatShading: true, roughness: 1 });
     const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8578, flatShading: true, roughness: 1 });
+    // Marca de queimadura (v12): a madeira escurece conforme a
+    // parte queimou e continua assim depois do fogo apagado.
+    const scorched = (hex: number, mark: number): number =>
+      new THREE.Color(hex).lerp(
+        new THREE.Color(0x17110d), Math.min(1, mark) * 0.84,
+      ).getHex();
+    const burnMark = (pl: PlacedStructure, part: BoatBurnPart): number =>
+      (pl.burnedParts ?? []).includes(part)
+        ? 1 : (pl.boat?.sinking?.burnMarks[part] ?? 0);
     for (const pl of this.placed) {
       if (isCampfireKind(pl.kind)) {
         const fireGroup = this.buildCampfireVisual(pl);
@@ -11947,10 +12845,12 @@ export class ResourceSystem {
         // longitudinais, bordas levantadas, proa/popa estreitas,
         // banco e remo. Eixo local Z, proa em +Z.
         const hullMat = new THREE.MeshStandardMaterial({
-          color: 0xa97c4c, flatShading: true, roughness: 1,
+          color: scorched(0xa97c4c, burnMark(pl, 'casco')),
+          flatShading: true, roughness: 1,
         });
         const darkMat = new THREE.MeshStandardMaterial({
-          color: 0x6e4c28, flatShading: true, roughness: 1,
+          color: scorched(0x6e4c28, burnMark(pl, 'conves')),
+          flatShading: true, roughness: 1,
         });
         for (let i = -2; i <= 2; i++) {
           const plank = new THREE.Mesh(
@@ -12014,10 +12914,18 @@ export class ResourceSystem {
         // mastros e vela de tecido; barco a motor de casco maior
         // com caldeira, chaminé e hélice. Eixo local Z, proa +Z.
         const hullMat = new THREE.MeshStandardMaterial({
-          color: 0xa97c4c, flatShading: true, roughness: 1,
+          color: scorched(
+            0xa97c4c,
+            burnMark(pl, pl.kind === 'jangada' ? 'plataforma' : 'casco'),
+          ),
+          flatShading: true, roughness: 1,
         });
         const darkMat = new THREE.MeshStandardMaterial({
-          color: 0x6e4c28, flatShading: true, roughness: 1,
+          color: scorched(
+            0x6e4c28,
+            burnMark(pl, pl.kind === 'jangada' ? 'mastro' : 'cabine'),
+          ),
+          flatShading: true, roughness: 1,
         });
         const metalMat = new THREE.MeshStandardMaterial({
           color: 0x7d766c, flatShading: true, roughness: 0.55, metalness: 0.35,
@@ -12069,7 +12977,8 @@ export class ResourceSystem {
             ));
             sailGeo.computeVertexNormals();
             const sail = new THREE.Mesh(sailGeo, new THREE.MeshStandardMaterial({
-              color: 0xefe3c2, flatShading: true, roughness: 1,
+              color: scorched(0xefe3c2, burnMark(pl, 'vela')),
+              flatShading: true, roughness: 1,
               side: THREE.DoubleSide,
             }));
             sail.castShadow = true;
@@ -12502,9 +13411,11 @@ export class ResourceSystem {
         ridge.position.y = 1.78;
         g.add(ridge);
       }
+      if (isBoatKind(pl.kind)) this.buildBoatSinkingVisual(pl, g);
       this.placedGroups.set(pl, g);
       this.placedGroup.add(g);
       this.applyPlacedPose(pl);
+      if (isBoatKind(pl.kind)) this.syncBoatSinkingVisual(pl, g);
     }
     // Impostor de cada estrutura colocada (v7): longe vira a
     // imagem dela; perto, modelo de verdade com pose e fogo.
@@ -13987,6 +14898,7 @@ export class ResourceSystem {
     }
     this.updatePortableFire(dt, playerPos);
     this.updateWildfire(dt, playerPos);
+    this.updateBoatSinking(dt, playerPos);
     this.updateFishing(dt, playerPos);
     this.updateBoat(dt, playerPos);
     if (!this.active) return; // rebasing trocou a ilha neste quadro

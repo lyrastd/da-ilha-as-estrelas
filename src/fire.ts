@@ -15,10 +15,17 @@
  * calor acumulado do vizinho queimando e estado de queima. Na
  * v10 o fogo nasce pequeno no ponto encostado (origem) e a
  * frente de queima alastra a partir dali: chama, fumaça, luz e
- * propagação leem a frente, não o nó inteiro de uma vez. O jogo
- * (resources.ts) registra os nós das entidades reais, alimenta
- * chuva/contato com a água por nó e aplica as consequências
- * (consumir componente, desabar, virar cinza) pelos eventos daqui.
+ * propagação leem a frente, não o nó inteiro de uma vez. Na
+ * v12 a frente é física do formato: cada peça registra suas
+ * dimensões, disposição, espessura, exposição e veio, e a
+ * frente elipsoidal anda por esse formato — sobe mais rápido
+ * que desce, corre ao longo do veio, material fino/exposto
+ * alastra e consome antes do grosso/abafado, vento empurra a
+ * frente e o calor para sotavento. Construção, casa,
+ * embarcação e item queimam diferente segundo a origem e o
+ * caminho. O jogo registra os nós das entidades reais,
+ * alimenta chuva/contato/vento e aplica as consequências
+ * (consumir, desabar, afundar, virar cinza) pelos eventos.
  */
 
 export type FlammableMaterial =
@@ -26,6 +33,8 @@ export type FlammableMaterial =
   | 'vela'
   | 'corda'
   | 'galho-verde';
+
+export interface FirePoint { x: number; y: number; z: number }
 
 export interface FireNode {
   id: string;
@@ -59,6 +68,12 @@ export interface FireNode {
   burnAge: number;
   /** Raio da frente de queima a partir da origem, em metros (v10). */
   frontRadius: number;
+  /** Formato/disposição reais da peça (v12). */
+  shape: FireShape;
+  /** Extensão da frente elipsoidal por eixo local, em metros. */
+  frontExtent: FirePoint;
+  /** Deslocamento do centro da frente: sobe e vai a sotavento. */
+  frontDrift: FirePoint;
   /** Segundos desde que consumiu: cinza fumegando e assentando. */
   ashAge: number;
   /**
@@ -80,9 +95,8 @@ export interface FireNodeSpec {
   wetness?: number;
   waterContact?: boolean;
   external?: boolean;
+  shape?: FireShape;
 }
-
-export interface FirePoint { x: number; y: number; z: number }
 
 export function createFireNode(spec: FireNodeSpec): FireNode {
   return {
@@ -106,6 +120,11 @@ export function createFireNode(spec: FireNodeSpec): FireNode {
     origin: null,
     burnAge: 0,
     frontRadius: 0,
+    shape: normalizeFireShape(
+      spec.shape, Math.max(0.15, spec.radius), spec.material,
+    ),
+    frontExtent: { x: 0, y: 0, z: 0 },
+    frontDrift: { x: 0, y: 0, z: 0 },
     ashAge: 0,
   };
 }
@@ -113,6 +132,196 @@ export function createFireNode(spec: FireNodeSpec): FireNode {
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
 }
+
+/**
+ * Formato real da peça combustível (Camada 6 · v12, regra do
+ * Thiago): nada de animação fixa — a frente anda pelo formato
+ * e pela disposição do material. `half` são as semi-dimensões
+ * nos eixos locais da peça (vela fina e alta, convés largo e
+ * deitado, mastro estreito e vertical, parede, telhado, casco
+ * comprido), os eixos dizem como a peça está disposta no mundo,
+ * `thickness` é a espessura do material, `exposure` quanto ar
+ * ele recebe e `grain` o eixo do veio/fibra. Origem no canto,
+ * no centro, embaixo ou em cima produz caminhos diferentes.
+ */
+export type FireAxis = 'x' | 'y' | 'z';
+
+export interface FireShape {
+  half: FirePoint;
+  axisX: FirePoint;
+  axisY: FirePoint;
+  axisZ: FirePoint;
+  thickness: number;
+  exposure: number;
+  grain: FireAxis;
+}
+
+export interface FireShapeSpec {
+  half: FirePoint;
+  /** Giro no plano (rad), convenção do jogo: eixo local Z = proa. */
+  yaw?: number;
+  /** Inclinação longitudinal/lateral da disposição (rad). */
+  pitch?: number;
+  roll?: number;
+  thickness?: number;
+  exposure?: number;
+  grain?: FireAxis;
+}
+
+/** Caixa orientada: base dos formatos registrados pelo jogo. */
+export function fireShapeBox(spec: FireShapeSpec): FireShape {
+  const yaw = spec.yaw ?? 0;
+  const pitch = spec.pitch ?? 0;
+  const roll = spec.roll ?? 0;
+  const cy = Math.cos(yaw); const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch); const sp = Math.sin(pitch);
+  const cr = Math.cos(roll); const sr = Math.sin(roll);
+  // Euler YXZ (mesma ordem dos grupos do jogo).
+  const axisX = {
+    x: cy * cr + sy * sp * sr,
+    y: cp * sr,
+    z: -sy * cr + cy * sp * sr,
+  };
+  const axisY = {
+    x: -cy * sr + sy * sp * cr,
+    y: cp * cr,
+    z: sy * sr + cy * sp * cr,
+  };
+  const axisZ = { x: sy * cp, y: -sp, z: cy * cp };
+  return {
+    half: {
+      x: Math.max(0.02, Math.abs(spec.half.x)),
+      y: Math.max(0.02, Math.abs(spec.half.y)),
+      z: Math.max(0.02, Math.abs(spec.half.z)),
+    },
+    axisX, axisY, axisZ,
+    thickness: Math.max(0.015, spec.thickness ?? 0.16),
+    exposure: clamp01(spec.exposure ?? 0.7),
+    grain: spec.grain ?? 'z',
+  };
+}
+
+function defaultFireShape(
+  radius: number, material: FlammableMaterial,
+): FireShape {
+  return fireShapeBox({
+    half: { x: radius, y: radius, z: radius },
+    thickness: material === 'vela' ? 0.03
+      : material === 'corda' ? 0.06 : 0.18,
+    exposure: material === 'vela' ? 1 : 0.7,
+    grain: material === 'vela' || material === 'corda' ? 'y' : 'z',
+  });
+}
+
+function normalizeFireShape(
+  shape: FireShape | undefined,
+  radius: number,
+  material: FlammableMaterial,
+): FireShape {
+  if (!shape) return defaultFireShape(radius, material);
+  const unit = (v: FirePoint, fallback: FirePoint): FirePoint => {
+    const len = Math.hypot(v.x, v.y, v.z);
+    return len > 0.001 && Number.isFinite(len)
+      ? { x: v.x / len, y: v.y / len, z: v.z / len } : fallback;
+  };
+  return {
+    half: {
+      x: Math.max(0.02, Math.abs(shape.half.x) || radius),
+      y: Math.max(0.02, Math.abs(shape.half.y) || radius),
+      z: Math.max(0.02, Math.abs(shape.half.z) || radius),
+    },
+    axisX: unit(shape.axisX, { x: 1, y: 0, z: 0 }),
+    axisY: unit(shape.axisY, { x: 0, y: 1, z: 0 }),
+    axisZ: unit(shape.axisZ, { x: 0, y: 0, z: 1 }),
+    thickness: Math.max(0.015, shape.thickness || 0.16),
+    exposure: clamp01(shape.exposure ?? 0.7),
+    grain: shape.grain ?? 'z',
+  };
+}
+
+const AXES: FireAxis[] = ['x', 'y', 'z'];
+
+function shapeAxis(shape: FireShape, axis: FireAxis): FirePoint {
+  return axis === 'x' ? shape.axisX : axis === 'y' ? shape.axisY : shape.axisZ;
+}
+
+/** Ponto do mundo em coordenadas locais da peça. */
+export function fireWorldToLocal(node: FireNode, point: FirePoint): FirePoint {
+  const dx = point.x - node.x;
+  const dy = point.y - node.y;
+  const dz = point.z - node.z;
+  const dot = (axis: FirePoint): number =>
+    dx * axis.x + dy * axis.y + dz * axis.z;
+  return {
+    x: dot(node.shape.axisX),
+    y: dot(node.shape.axisY),
+    z: dot(node.shape.axisZ),
+  };
+}
+
+/** Ponto local da peça no mundo. */
+export function fireLocalToWorld(node: FireNode, local: FirePoint): FirePoint {
+  const { axisX, axisY, axisZ } = node.shape;
+  return {
+    x: node.x + local.x * axisX.x + local.y * axisY.x + local.z * axisZ.x,
+    y: node.y + local.x * axisX.y + local.y * axisY.y + local.z * axisZ.y,
+    z: node.z + local.x * axisX.z + local.y * axisY.z + local.z * axisZ.z,
+  };
+}
+
+/**
+ * Distância normalizada do ponto local à frente elipsoidal:
+ * <= 1 já foi alcançado pelo fogo; perto de 1 é a borda viva
+ * da frente (mais quente), perto de 0 é o miolo já queimando.
+ */
+export function fireFrontDistance(node: FireNode, local: FirePoint): number {
+  if (!node.origin) return Infinity;
+  const origin = fireWorldToLocal(node, node.origin);
+  const dx = (local.x - origin.x - node.frontDrift.x)
+    / Math.max(0.03, node.frontExtent.x);
+  const dy = (local.y - origin.y - node.frontDrift.y)
+    / Math.max(0.03, node.frontExtent.y);
+  const dz = (local.z - origin.z - node.frontDrift.z)
+    / Math.max(0.03, node.frontExtent.z);
+  return Math.hypot(dx, dy, dz);
+}
+
+export interface FireFrontSample {
+  point: FirePoint;
+  local: FirePoint;
+  /** Distância normalizada à frente (<= 1 alcançado). */
+  distance: number;
+  reached: boolean;
+  /** Calor no ponto: pico na borda da frente, menor no miolo. */
+  heat: number;
+}
+
+/**
+ * Amostra um ponto REAL do material (u,v,w em -1..1 dentro do
+ * formato) e diz se a frente já chegou nele — é daqui que
+ * chama, brasa e fumaça nascem, acompanhando a frente.
+ */
+export function fireFrontSample(
+  node: FireNode, u: number, v: number, w: number,
+): FireFrontSample {
+  const local = {
+    x: Math.max(-1, Math.min(1, u)) * node.shape.half.x,
+    y: Math.max(-1, Math.min(1, v)) * node.shape.half.y,
+    z: Math.max(-1, Math.min(1, w)) * node.shape.half.z,
+  };
+  const distance = fireFrontDistance(node, local);
+  const reached = distance <= 1;
+  const edge = reached
+    ? 0.45 + 0.55 * Math.exp(-Math.pow((distance - 0.86) / 0.3, 2))
+    : 0;
+  return {
+    point: fireLocalToWorld(node, local),
+    local, distance, reached, heat: edge,
+  };
+}
+
+/** Amostras do volume do formato para a cobertura da frente. */
+const COVERAGE_STEPS = [-0.82, -0.41, 0, 0.41, 0.82];
 
 /** Umidade a partir da qual a madeira não pega mais. */
 export const WET_IGNITION_LIMIT = 0.55;
@@ -156,49 +365,72 @@ export function canIgnite(node: FireNode): boolean {
 }
 
 /**
- * Ponto de contato preso à pegada do nó: a tocha encosta numa
- * borda/canto da peça e é ali que a chama nasce — nunca no
- * centro por teleporte, nunca fora da peça.
+ * Ponto de contato preso ao FORMATO da peça: a tocha encosta
+ * numa borda/canto dela e é ali que a chama nasce — nunca no
+ * centro por teleporte, nunca fora do material.
  */
 export function clampFireOrigin(node: FireNode, point?: FirePoint): FirePoint {
   if (!point || !Number.isFinite(point.x + point.y + point.z)) {
     return { x: node.x, y: node.y, z: node.z };
   }
-  const dx = point.x - node.x;
-  const dy = point.y - node.y;
-  const dz = point.z - node.z;
-  const dist = Math.hypot(dx, dy, dz);
-  const max = node.radius * 0.96;
-  if (dist <= max || dist < 0.0001) return { ...point };
-  const k = max / dist;
-  return { x: node.x + dx * k, y: node.y + dy * k, z: node.z + dz * k };
+  const local = fireWorldToLocal(node, point);
+  const clamped = {
+    x: Math.max(-node.shape.half.x * 0.98,
+      Math.min(node.shape.half.x * 0.98, local.x)),
+    y: Math.max(-node.shape.half.y * 0.98,
+      Math.min(node.shape.half.y * 0.98, local.y)),
+    z: Math.max(-node.shape.half.z * 0.98,
+      Math.min(node.shape.half.z * 0.98, local.z)),
+  };
+  return fireLocalToWorld(node, clamped);
 }
 
-/** Distância da origem até a borda mais distante da peça. */
+/** Distância da origem até o canto mais distante do formato. */
 export function fireFrontMax(node: FireNode): number {
-  if (!node.origin) return node.radius;
-  return node.radius + Math.hypot(
-    node.origin.x - node.x, node.origin.y - node.y, node.origin.z - node.z,
+  if (!node.origin) {
+    return Math.hypot(
+      node.shape.half.x, node.shape.half.y, node.shape.half.z,
+    );
+  }
+  const o = fireWorldToLocal(node, node.origin);
+  return Math.hypot(
+    node.shape.half.x + Math.abs(o.x),
+    node.shape.half.y + Math.abs(o.y),
+    node.shape.half.z + Math.abs(o.z),
   );
 }
 
 /**
- * Fração da peça já tomada pela frente (0..1). Área, não raio:
- * frente a meio caminho já cobre boa parte, mas o nascimento
- * continua pequeno e legível no ponto encostado.
+ * Fração do formato já tomada pela frente elipsoidal (0..1),
+ * amostrada no volume real da peça: origem no canto cobre
+ * devagar e por um caminho; no centro, rápido e para todos os
+ * lados; peça comprida/fina cobre ao longo dela. É cobertura
+ * do material, não animação com tempo fixo.
  */
 export function fireCoverage(node: FireNode): number {
   if (node.consumed) return 1;
-  if (!node.origin || node.frontRadius <= 0) return 0;
-  const linear = Math.min(1, node.frontRadius / Math.max(0.2, fireFrontMax(node)));
-  return Math.min(1, Math.pow(linear, 1.35) * 1.12);
+  if (!node.origin) return 0;
+  if (node.frontExtent.x <= 0 && node.frontExtent.y <= 0
+    && node.frontExtent.z <= 0) return 0;
+  let reached = 0;
+  let total = 0;
+  for (const u of COVERAGE_STEPS) {
+    for (const v of COVERAGE_STEPS) {
+      for (const w of COVERAGE_STEPS) {
+        total++;
+        const sample = fireFrontSample(node, u, v, w);
+        if (sample.reached) reached++;
+      }
+    }
+  }
+  return reached / total;
 }
 
 /**
  * Encosta a tocha: pega pequeno no ponto encostado, se estiver
  * seca e fora da água. Reacender peça já carbonizada retoma a
- * frente de onde o carvão já tinha chegado, sem voltar ao zero
- * nem pular para a peça inteira.
+ * frente de onde o carvão já tinha chegado no formato, sem
+ * voltar ao zero nem pular para a peça inteira.
  */
 export function igniteNode(
   node: FireNode, point?: FirePoint,
@@ -209,10 +441,21 @@ export function igniteNode(
   node.burning = true;
   node.burnAge = 0;
   node.ashAge = 0;
+  const start = Math.max(0.07, Math.min(0.16, node.radius * 0.1));
   const resumed = node.charred > 0.02
-    ? fireFrontMax(node) * Math.pow(node.charred / 1.12, 1 / 1.35) * 0.85
-    : 0;
-  node.frontRadius = Math.max(0.1, Math.min(0.22, node.radius * 0.14), resumed);
+    ? Math.min(0.92, Math.pow(node.charred, 0.62)) : 0;
+  for (const axis of AXES) {
+    node.frontExtent[axis] = Math.max(
+      start,
+      (node.shape.half[axis] + Math.abs(
+        fireWorldToLocal(node, node.origin)[axis],
+      )) * resumed,
+    );
+  }
+  node.frontDrift = { x: 0, y: 0, z: 0 };
+  node.frontRadius = Math.max(
+    node.frontExtent.x, node.frontExtent.y, node.frontExtent.z,
+  );
   node.intensity = Math.max(0.07, 0.1 + fireCoverage(node) * 0.35);
   node.heat = 0;
   return null;
@@ -239,6 +482,8 @@ export interface FireEvent {
 export interface FireEnvironment {
   /** Chuva local 0..1 no nó (cortina da nuvem sobre ele). */
   rainAt: (node: FireNode) => number;
+  /** Vento do mundo: direção para onde sopra + força 0..1. */
+  wind?: { x: number; z: number; strength: number };
 }
 
 /**
@@ -345,22 +590,62 @@ export function advanceFire(
     const spec = FIRE_MATERIALS[node.material];
     node.burnAge += dt;
     if (!node.origin) node.origin = { x: node.x, y: node.y, z: node.z };
-    // Frente alastrando a partir do ponto encostado: tecido
-    // corre, tábua grossa anda devagar, umidade e chuva seguram.
-    // Os primeiros instantes são só a linguinha no contato.
+    // Frente física do formato (v12): velocidade por eixo local
+    // conforme material, espessura, exposição, veio e disposição.
+    // Tecido fino exposto corre; tábua grossa/abafada anda
+    // devagar; ao longo do veio alastra antes de atravessar;
+    // eixo vertical sobe (chama lambe para cima) e o centro da
+    // frente deriva para cima e a sotavento — descer é o
+    // caminho lento. Umidade e chuva seguram tudo.
     const wetDrag = 1 - node.wetness * 0.55;
     const rainDrag = rain > RAIN_DOUSE_START ? 0.45 : 1;
     const kindling = Math.min(1, 0.35 + node.burnAge / 2.5);
-    node.frontRadius = Math.min(
-      fireFrontMax(node),
-      node.frontRadius + dt * spec.spreadSpeed * wetDrag * rainDrag * kindling
-        * (0.55 + node.intensity * 0.65),
+    const thicknessFactor = Math.max(0.42, Math.min(2.25,
+      Math.sqrt(0.15 / node.shape.thickness),
+    ));
+    const exposureFactor = 0.55 + node.shape.exposure * 0.8;
+    const baseSpeed = spec.spreadSpeed * thicknessFactor * exposureFactor
+      * wetDrag * rainDrag * kindling
+      * (0.55 + node.intensity * 0.65);
+    const originLocal = fireWorldToLocal(node, node.origin);
+    const wind = env.wind;
+    const windStrength = wind ? clamp01(wind.strength) : 0;
+    for (const axis of AXES) {
+      const direction = shapeAxis(node.shape, axis);
+      const grainFactor = axis === node.shape.grain ? 1.38 : 0.74;
+      const verticalFactor = 1 + Math.abs(direction.y) * 0.5;
+      const windAlong = wind
+        ? Math.abs(direction.x * wind.x + direction.z * wind.z)
+          * windStrength * 0.35 : 0;
+      const speed = baseSpeed * grainFactor * verticalFactor
+        * (1 + windAlong);
+      const cap = node.shape.half[axis] + Math.abs(originLocal[axis]) + 0.25;
+      node.frontExtent[axis] = Math.min(
+        cap, node.frontExtent[axis] + dt * speed,
+      );
+      // Deriva do centro: para cima no eixo mais vertical e a
+      // sotavento nos eixos horizontais.
+      node.frontDrift[axis] += dt * speed * direction.y * 0.3;
+      if (wind) {
+        node.frontDrift[axis] += dt * baseSpeed * windStrength * 0.4
+          * (direction.x * wind.x + direction.z * wind.z);
+      }
+      const driftCap = node.frontExtent[axis] * 0.55;
+      node.frontDrift[axis] = Math.max(
+        -driftCap, Math.min(driftCap, node.frontDrift[axis]),
+      );
+    }
+    node.frontRadius = Math.max(
+      node.frontExtent.x, node.frontExtent.y, node.frontExtent.z,
     );
     const coverage = fireCoverage(node);
-    // Chama cresce com a área tomada até o teto do material;
-    // madeira úmida (abaixo do limite) queima mais fraca.
+    // Chama cresce com o formato tomado, exposição e finura:
+    // vela exposta levanta chama alta; casco grosso/abafado
+    // queima rente e pesado. Úmida queima mais fraca.
     const target = spec.maxIntensity * wetDrag
-      * (0.16 + coverage * 0.84)
+      * (0.14 + coverage * 0.86)
+      * (0.72 + node.shape.exposure * 0.45)
+      * Math.max(0.7, Math.min(1.25, thicknessFactor))
       * (rain > RAIN_DOUSE_START ? 0.55 : 1);
     node.intensity += Math.sign(target - node.intensity)
       * Math.min(Math.abs(target - node.intensity), dt * 0.3);
@@ -369,10 +654,14 @@ export function advanceFire(
     node.wetness = clamp01(node.wetness - dt * 0.03);
 
     if (!node.external) {
-      // Consumo acompanha a frente: linguinha no canto não
-      // devora a casa inteira; peça tomada consome de verdade.
-      node.remaining -= dt * (0.18 + coverage * 1.05)
-        * (0.55 + node.intensity * 0.75) * wetDrag;
+      // Consumo acompanha a frente e a espessura: linguinha no
+      // canto não devora a casa; formato tomado consome, fino
+      // antes do grosso.
+      const consumeFactor = Math.max(0.5, Math.min(1.9,
+        Math.sqrt(0.16 / node.shape.thickness),
+      )) * (0.72 + node.shape.exposure * 0.45);
+      node.remaining -= dt * (0.16 + coverage * 1.08)
+        * (0.55 + node.intensity * 0.75) * wetDrag * consumeFactor;
       node.charred = clamp01(1 - node.remaining / node.fuelSeconds);
       if (node.remaining <= 0) {
         node.remaining = 0;
@@ -380,6 +669,10 @@ export function advanceFire(
         node.intensity = 0;
         node.burnAge = 0;
         node.ashAge = 0;
+        for (const axis of AXES) {
+          node.frontExtent[axis] = node.shape.half[axis]
+            + Math.abs(originLocal[axis]) + 0.25;
+        }
         node.frontRadius = fireFrontMax(node);
         node.consumed = true;
         node.charred = 1;
@@ -388,45 +681,92 @@ export function advanceFire(
     }
   }
 
-  // Propagação (v10): o vizinho só esquenta quando a FRENTE da
-  // peça em chamas chega perto dele — fogo no canto oposto da
-  // casa não acende a banca do outro lado por teleporte. Ao
-  // pegar, nasce no ponto do vizinho voltado para a frente que
-  // chegou, pequeno, e alastra dali.
+  // Propagação pelo formato (v12): o vizinho só esquenta
+  // quando a FRENTE elipsoidal da peça em chamas chega perto
+  // do formato dele — fogo no canto oposto da casa não acende
+  // a banca do outro lado. Calor sobe (vizinho acima pega
+  // antes do de baixo), vento leva calor a sotavento e peça
+  // fina/exposta pega antes da grossa/abafada. Ao pegar, nasce
+  // no ponto do formato vizinho voltado para a frente.
   for (const source of burning) {
     if (!source.burning || source.consumed) continue;
     const origin = source.origin ?? source;
     for (const target of nodes) {
       if (target === source || target.burning || target.consumed) continue;
       if (!canIgnite(target)) continue;
-      const dist = Math.hypot(
-        target.x - source.x, target.y - source.y, target.z - source.z,
-      );
-      if (dist > spreadReach(source, target)) continue;
-      const frontDist = Math.hypot(
-        target.x - origin.x, target.y - origin.y, target.z - origin.z,
-      );
+      const dx = target.x - origin.x;
+      const dy = target.y - origin.y;
+      const dz = target.z - origin.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > spreadReach(source, target) + source.frontRadius) continue;
+      const dir = dist > 0.001
+        ? { x: dx / dist, y: dy / dist, z: dz / dist }
+        : { x: 0, y: 1, z: 0 };
+      // Alcance da frente elipsoidal na direção do vizinho.
+      const localDir = {
+        x: dir.x * source.shape.axisX.x + dir.y * source.shape.axisX.y
+          + dir.z * source.shape.axisX.z,
+        y: dir.x * source.shape.axisY.x + dir.y * source.shape.axisY.y
+          + dir.z * source.shape.axisY.z,
+        z: dir.x * source.shape.axisZ.x + dir.y * source.shape.axisZ.y
+          + dir.z * source.shape.axisZ.z,
+      };
+      const frontReach = Math.hypot(
+        source.frontExtent.x * localDir.x,
+        source.frontExtent.y * localDir.y,
+        source.frontExtent.z * localDir.z,
+      ) + source.frontDrift.x * localDir.x
+        + source.frontDrift.y * localDir.y
+        + source.frontDrift.z * localDir.z;
+      // Meia-extensão do formato vizinho na direção da fonte.
+      const targetLocalDir = {
+        x: dir.x * target.shape.axisX.x + dir.y * target.shape.axisX.y
+          + dir.z * target.shape.axisX.z,
+        y: dir.x * target.shape.axisY.x + dir.y * target.shape.axisY.y
+          + dir.z * target.shape.axisY.z,
+        z: dir.x * target.shape.axisZ.x + dir.y * target.shape.axisZ.y
+          + dir.z * target.shape.axisZ.z,
+      };
+      const targetReach = Math.abs(target.shape.half.x * targetLocalDir.x)
+        + Math.abs(target.shape.half.y * targetLocalDir.y)
+        + Math.abs(target.shape.half.z * targetLocalDir.z);
+      const gap = dist - frontReach - targetReach;
       // Folga de calor radiante além da frente, curta de propósito.
-      const heatReach = source.frontRadius + target.radius + 0.85;
-      if (frontDist > heatReach) continue;
-      const closeness = Math.max(0, 1 - frontDist / heatReach);
+      if (gap > 0.95) continue;
+      const closeness = Math.max(0, 1 - Math.max(0, gap) / 0.95);
       const spec = FIRE_MATERIALS[target.material];
+      const riseFactor = 1 + Math.max(-0.45, Math.min(0.55, dir.y * 0.65));
+      const wind = env.wind;
+      const windFactor = wind
+        ? 1 + clamp01(wind.strength) * 0.9
+          * Math.max(-0.7, dir.x * wind.x + dir.z * wind.z)
+        : 1;
+      const targetFactor = Math.max(0.45, Math.min(2.1,
+        Math.sqrt(0.15 / target.shape.thickness),
+      )) * (0.6 + target.shape.exposure * 0.65);
       target.heat += dt * source.intensity * spec.igniteEase
-        * (0.18 + closeness * 1.65)
-        * (1 - target.wetness * 0.8);
-      // ~4–10 s de calor forte para a madeira vizinha pegar.
+        * (0.16 + closeness * 1.7)
+        * (1 - target.wetness * 0.8)
+        * riseFactor * windFactor * targetFactor;
       if (target.heat >= 3.2) {
         target.heat = 0;
-        // Ponto de contato: borda do vizinho virada para a frente.
-        const dx = origin.x - target.x;
-        const dy = origin.y - target.y;
-        const dz = origin.z - target.z;
-        const len = Math.hypot(dx, dy, dz) || 1;
-        const contact = {
-          x: target.x + (dx / len) * target.radius * 0.9,
-          y: target.y + (dy / len) * target.radius * 0.9,
-          z: target.z + (dz / len) * target.radius * 0.9,
+        // Contato na superfície do formato vizinho, do lado da
+        // frente que chegou — não no centro da peça.
+        const toward = {
+          x: -targetLocalDir.x, y: -targetLocalDir.y, z: -targetLocalDir.z,
         };
+        let scale = Infinity;
+        for (const axis of AXES) {
+          if (Math.abs(toward[axis]) > 0.001) {
+            scale = Math.min(
+              scale, (target.shape.half[axis] * 0.94) / Math.abs(toward[axis]),
+            );
+          }
+        }
+        if (!Number.isFinite(scale)) scale = 0;
+        const contact = fireLocalToWorld(target, {
+          x: toward.x * scale, y: toward.y * scale, z: toward.z * scale,
+        });
         if (igniteNode(target, contact) === null) {
           events.push({ ...eventOf('espalhou', target), fromId: source.id });
         }
@@ -453,6 +793,9 @@ export interface SavedFireNode {
   /** Origem/frente (v10) e retrato p/ cinza de peça que sumiu. */
   origin?: FirePoint | null;
   frontRadius?: number;
+  /** Frente elipsoidal e deriva (v12). */
+  frontExtent?: FirePoint;
+  frontDrift?: FirePoint;
   burnAge?: number;
   ashAge?: number;
   label?: string;
@@ -473,6 +816,8 @@ export function saveFireNode(node: FireNode): SavedFireNode {
     consumed: node.consumed,
     origin: node.origin ? { ...node.origin } : null,
     frontRadius: node.frontRadius,
+    frontExtent: { ...node.frontExtent },
+    frontDrift: { ...node.frontDrift },
     burnAge: node.burnAge,
     ashAge: node.ashAge,
     label: node.label,
@@ -499,6 +844,24 @@ export function restoreFireNode(
   node.frontRadius = typeof saved.frontRadius === 'number'
     && Number.isFinite(saved.frontRadius)
     ? Math.min(fireFrontMax(node), Math.max(0, saved.frontRadius)) : 0;
+  const savedExtent = saved.frontExtent;
+  if (savedExtent
+    && Number.isFinite(savedExtent.x + savedExtent.y + savedExtent.z)) {
+    node.frontExtent = {
+      x: Math.max(0, savedExtent.x),
+      y: Math.max(0, savedExtent.y),
+      z: Math.max(0, savedExtent.z),
+    };
+  } else if (node.frontRadius > 0) {
+    // Save antigo só com raio: frente redonda equivalente.
+    node.frontExtent = {
+      x: node.frontRadius, y: node.frontRadius, z: node.frontRadius,
+    };
+  }
+  const savedDrift = saved.frontDrift;
+  node.frontDrift = savedDrift
+    && Number.isFinite(savedDrift.x + savedDrift.y + savedDrift.z)
+    ? { ...savedDrift } : { x: 0, y: 0, z: 0 };
   node.burnAge = typeof saved.burnAge === 'number'
     && Number.isFinite(saved.burnAge) ? Math.max(0, saved.burnAge) : 0;
   node.ashAge = typeof saved.ashAge === 'number'
@@ -508,6 +871,11 @@ export function restoreFireNode(
   if (node.burning && !node.origin) {
     node.origin = { x: node.x, y: node.y, z: node.z };
     node.frontRadius = Math.max(node.frontRadius, node.radius * 0.5);
+    for (const axis of AXES) {
+      node.frontExtent[axis] = Math.max(
+        node.frontExtent[axis], node.shape.half[axis] * 0.5,
+      );
+    }
   }
   node.intensity = node.burning
     ? Math.max(0.08, 0.16 + fireCoverage(node) * 0.7) : 0;
@@ -538,6 +906,16 @@ export function normalizeSavedFire(
         ? { x: v.origin.x, y: v.origin.y, z: v.origin.z } : null,
       frontRadius: typeof v.frontRadius === 'number'
         && Number.isFinite(v.frontRadius) ? Math.max(0, v.frontRadius) : 0,
+      frontExtent: v.frontExtent
+        && Number.isFinite(v.frontExtent.x + v.frontExtent.y + v.frontExtent.z)
+        ? {
+          x: Math.max(0, v.frontExtent.x),
+          y: Math.max(0, v.frontExtent.y),
+          z: Math.max(0, v.frontExtent.z),
+        } : undefined,
+      frontDrift: v.frontDrift
+        && Number.isFinite(v.frontDrift.x + v.frontDrift.y + v.frontDrift.z)
+        ? { ...v.frontDrift } : undefined,
       burnAge: typeof v.burnAge === 'number' && Number.isFinite(v.burnAge)
         ? Math.max(0, v.burnAge) : 0,
       ashAge: typeof v.ashAge === 'number' && Number.isFinite(v.ashAge)
