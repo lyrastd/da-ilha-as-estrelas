@@ -394,36 +394,76 @@ export const VILLAGE_PORT = {
 } as const;
 export interface VillageHouse {
   x: number; z: number; rot: number; scale: number; palette: number;
+  /** Espelho da planta (v27): -1 inverte sala/cozinha de lado. */
+  mirror: 1 | -1;
+  /** Conjunto de mobília individual da casa (v27): 0, 1 ou 2. */
+  variant: 0 | 1 | 2;
 }
 export const VILLAGE_HOUSES: VillageHouse[] = [
-  { x: -16, z: 22, rot: 0.55, scale: 1.05, palette: 0 },
-  { x: -23, z: 37, rot: 1.25, scale: 0.95, palette: 1 },
-  { x: -15, z: 51, rot: 0.2, scale: 1.12, palette: 2 },
-  { x: 16, z: 20, rot: -0.55, scale: 1.0, palette: 3 },
-  { x: 24, z: 36, rot: -1.15, scale: 1.08, palette: 1 },
-  { x: 15, z: 51, rot: -0.2, scale: 0.92, palette: 0 },
-  { x: -7, z: 11, rot: 0.12, scale: 0.9, palette: 3 },
-  { x: 8, z: 10, rot: -0.14, scale: 1.02, palette: 2 },
-  { x: -29, z: 17, rot: 0.9, scale: 0.88, palette: 2 },
-  { x: 29, z: 17, rot: -0.9, scale: 0.94, palette: 0 },
+  { x: -16, z: 22, rot: 0.55, scale: 1.05, palette: 0, mirror: 1, variant: 0 },
+  { x: -23, z: 37, rot: 1.25, scale: 0.95, palette: 1, mirror: -1, variant: 1 },
+  { x: -15, z: 51, rot: 0.2, scale: 1.12, palette: 2, mirror: 1, variant: 2 },
+  { x: 16, z: 20, rot: -0.55, scale: 1.0, palette: 3, mirror: -1, variant: 0 },
+  { x: 24, z: 36, rot: -1.15, scale: 1.08, palette: 1, mirror: 1, variant: 1 },
+  { x: 15, z: 51, rot: -0.2, scale: 0.92, palette: 0, mirror: -1, variant: 2 },
+  { x: -7, z: 11, rot: 0.12, scale: 0.9, palette: 3, mirror: 1, variant: 1 },
+  { x: 8, z: 10, rot: -0.14, scale: 1.02, palette: 2, mirror: -1, variant: 2 },
+  { x: -29, z: 17, rot: 0.9, scale: 0.88, palette: 2, mirror: 1, variant: 2 },
+  { x: 29, z: 17, rot: -0.9, scale: 0.94, palette: 0, mirror: -1, variant: 1 },
 ];
 
-/** Ponto dentro de casa/porto/caminho principal da vila? */
-export function insideVillageBuiltArea(x: number, z: number): boolean {
-  if (Math.abs(x - VILLAGE_PORT.x) < 4.2
-    && z > VILLAGE_PORT.landZ - 4 && z < VILLAGE_PORT.seaZ + 2) return true;
-  if (Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z) < 7) return true;
-  return VILLAGE_HOUSES.some((house) => Math.hypot(x - house.x, z - house.z)
-    < 5.2 * house.scale);
-}
+/**
+ * Planta da casa da vila (Camada 7 · v27, desenho do Thiago:
+ * modelos maiores, mais cômodos acessíveis, casa sem mobília
+ * embutida e mobília individual de outros modelos).
+ *
+ * A casca cresceu de 5,4×4,6 m (um cômodo só) para 7,6×6,2 m
+ * com quatro cômodos em anel — sala, cozinha, quarto e
+ * banheiro — ligados por vãos de porta de verdade: entra-se
+ * pela sala e circula-se por todos sem beco. A planta é a
+ * mesma em coordenadas locais (antes da escala/espelho):
+ * frente em +Z com a porta da sala, divisória vertical em
+ * x=0,4 e horizontal em z=0,2. Modelo importado de casa com
+ * interior acessível não existe nos kits livres pesquisados
+ * (são cascas de exterior); a casca continua procedural do
+ * jogo, maior e compartimentada, e a mobília é importada
+ * peça a peça (src/furniture-models.ts).
+ */
+export const VILLAGE_HOUSE_PLAN = {
+  halfWidth: 3.8,
+  halfDepth: 3.1,
+  wallTop: 2.76,
+  floorTop: 0.24,
+  doorX: -1.7,
+  doorWidth: 1.1,
+  partitionX: 0.4,
+  partitionZ: 0.2,
+  /** Vãos internos: centro e largura de cada porta de cômodo. */
+  innerDoors: {
+    salaQuarto: -1.7,
+    cozinhaBanheiro: 2.1,
+    salaCozinha: 1.65,
+    quartoBanheiro: -1.45,
+    width: 1.0,
+  },
+  gardenX: -6.0,
+  gardenZ: 0.6,
+} as const;
 
-/** Colisor circular da vila (lógica pura, sem Three). */
-export interface VillageCollider {
-  x: number;
-  z: number;
-  radius: number;
-  topY?: number;
-  animalOnly?: boolean;
+export type VillageRoom = 'sala' | 'cozinha' | 'quarto' | 'banheiro';
+
+/** Cômodo da planta num ponto local (antes do espelho). */
+export function villageRoomAtLocal(
+  lx: number, lz: number,
+): VillageRoom | null {
+  const plan = VILLAGE_HOUSE_PLAN;
+  if (Math.abs(lx) > plan.halfWidth || Math.abs(lz) > plan.halfDepth) {
+    return null;
+  }
+  const front = lz > plan.partitionZ;
+  const left = lx < plan.partitionX;
+  return front ? (left ? 'sala' : 'cozinha')
+    : (left ? 'quarto' : 'banheiro');
 }
 
 /** Ponto local da casa (antes da escala) para o mundo. */
@@ -438,47 +478,266 @@ export function villageHouseLocalToWorld(
   };
 }
 
+/** Mundo para o local da planta (desfaz escala, rotação e espelho). */
+export function villageHouseWorldToLocal(
+  house: VillageHouse, x: number, z: number,
+): { lx: number; lz: number } {
+  const dx = (x - house.x) / house.scale;
+  const dz = (z - house.z) / house.scale;
+  const cos = Math.cos(house.rot);
+  const sin = Math.sin(house.rot);
+  return {
+    lx: (dx * cos - dz * sin) * house.mirror,
+    lz: dx * sin + dz * cos,
+  };
+}
+
+/** Cômodo onde um ponto do mundo está, ou null fora da casa. */
+export function villageHouseRoomAt(
+  house: VillageHouse, x: number, z: number,
+): VillageRoom | null {
+  const local = villageHouseWorldToLocal(house, x, z);
+  return villageRoomAtLocal(local.lx, local.lz);
+}
+
+/** Ponto dentro de casa/porto/caminho principal da vila? */
+export function insideVillageBuiltArea(x: number, z: number): boolean {
+  if (Math.abs(x - VILLAGE_PORT.x) < 4.2
+    && z > VILLAGE_PORT.landZ - 4 && z < VILLAGE_PORT.seaZ + 2) return true;
+  if (Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z) < 7) return true;
+  return VILLAGE_HOUSES.some((house) => Math.hypot(x - house.x, z - house.z)
+    < 6.9 * house.scale);
+}
+
+/** Colisor circular da vila (lógica pura, sem Three). */
+export interface VillageCollider {
+  x: number;
+  z: number;
+  radius: number;
+  topY?: number;
+  animalOnly?: boolean;
+}
+
 /**
- * Colisores de uma casa da vila (Camada 6 · v2): paredes,
- * mobília e postes da varanda sólidos para todos; o vão da
- * porta é livre para o jogador e fechado só para bicho
- * (animalOnly) — fugindo, ele contorna a casa, não entra nem
- * atravessa. A horta ao lado também é só-de-bicho.
+ * Uma mobília individual da casa (v27): modelo próprio do
+ * Furniture Kit de Kenney (CC0), posto um a um no cômodo.
+ * `lx/lz/yaw` são da planta sem espelho (yaw 0 = frente do
+ * modelo para +Z, a frente da casa); `hw/hd` é a meia-planta
+ * da peça já na escala do jogo e `top` o topo pisável, ambos
+ * em metros da planta — colisor, apoio e visual leem a mesma
+ * lista, então a peça sólida é a peça desenhada.
+ */
+export interface VillageFurniturePiece {
+  model: string;
+  room: VillageRoom;
+  lx: number;
+  lz: number;
+  yaw: number;
+  hw: number;
+  hd: number;
+  top: number;
+  /** Altura da base sobre o piso (peça sobre outra/parede). */
+  lift?: number;
+  /** Escala do modelo (padrão 2, o porte real do kit). */
+  modelScale?: number;
+  /** Tapete/livro/armário de parede não empurram o jogador. */
+  solid: boolean;
+}
+
+const F = (
+  model: string, room: VillageRoom, lx: number, lz: number,
+  yaw: number, hw: number, hd: number, top: number,
+  extra: Partial<VillageFurniturePiece> = {},
+): VillageFurniturePiece => ({
+  model, room, lx, lz, yaw, hw, hd, top, solid: true, ...extra,
+});
+const HALF_PI = Math.PI / 2;
+
+/**
+ * Mobília de cada conjunto (v27): três arranjos que rodam
+ * pelas dez casas, sempre peça individual por cômodo —
+ * sala com sofá/mesa de centro/estante, cozinha com bancada
+ * completa, quarto com cama/escrivaninha e banheiro com
+ * banheira/vaso/pia. Nada nasce dentro dos vãos de porta.
+ */
+export function villageFurniture(
+  variant: 0 | 1 | 2,
+): VillageFurniturePiece[] {
+  const sala: VillageFurniturePiece[] = [
+    F('rugRectangle', 'sala', -1.75, 1.7, 0, 1.02, 0.6, 0.27,
+      { solid: false, modelScale: 1.3 }),
+    F('loungeSofa', 'sala', -3.36, 1.7, HALF_PI, 0.98, 0.41, 1.16),
+    F('tableCoffee', 'sala', -2.35, 1.7, HALF_PI, 0.66, 0.4, 0.7),
+    F('loungeChair', 'sala', -0.7, 0.65, -HALF_PI + 0.5, 0.49, 0.41, 1.16),
+    F(variant === 1 ? 'bookcaseClosed' : 'bookcaseOpen',
+      'sala', -3.3, 0.45, 0, 0.4, 0.25, 2.0),
+    F('lampRoundFloor', 'sala', 0.05, 0.55, 0, 0.15, 0.18, 1.96),
+    F('coatRackStanding', 'sala', -0.55, 2.8, 0, 0.27, 0.27, 1.78),
+    F('pottedPlant', 'sala', -0.02, 2.55, 0, 0.21, 0.24, 1.54),
+  ];
+  if (variant === 2) {
+    sala.push(F('books', 'sala', -2.35, 1.45, 0.4, 0.15, 0.09, 0.9,
+      { solid: false, lift: 0.46 }));
+  }
+  const cozinha: VillageFurniturePiece[] = [
+    F('kitchenCabinet', 'cozinha', 3.35, 0.75, -HALF_PI, 0.43, 0.45, 1.14),
+    F('kitchenSink', 'cozinha', 3.35, 1.62, -HALF_PI, 0.43, 0.45, 1.22),
+    F('kitchenStove', 'cozinha', 3.35, 2.49, -HALF_PI, 0.43, 0.45, 1.14),
+    F('kitchenFridge', 'cozinha', 1.05, 0.49, 0, 0.43, 0.29, 2.08),
+  ];
+  if (variant === 1) {
+    cozinha.push(
+      F('kitchenBar', 'cozinha', 1.6, 2.85, Math.PI, 0.43, 0.21, 1.08),
+      F('kitchenCabinetDrawer', 'cozinha', 2.46, 2.85, Math.PI,
+        0.43, 0.45, 1.14),
+      F('stoolBar', 'cozinha', 1.3, 2.3, 0, 0.27, 0.23, 1.1),
+      F('stoolBar', 'cozinha', 2.0, 2.3, 0, 0.27, 0.23, 1.1),
+    );
+  } else {
+    cozinha.push(
+      F('table', 'cozinha', 2.0, 1.85, 0, 0.84, 0.45, 0.9),
+      F('chair', 'cozinha', 1.55, 1.08, 0, 0.2, 0.2, 1.18),
+      F('chair', 'cozinha', 2.45, 2.62, Math.PI, 0.2, 0.2, 1.18),
+    );
+    if (variant === 2) {
+      cozinha.push(F('stoolBar', 'cozinha', 2.55, 1.05, 0,
+        0.27, 0.23, 1.1));
+    }
+  }
+  const quarto: VillageFurniturePiece[] = variant === 1 ? [
+    F('bedSingle', 'quarto', -3.15, -1.98, 0, 0.57, 1.12, 0.98),
+    F('cabinetBedDrawerTable', 'quarto', -2.2, -2.8, 0, 0.27, 0.22, 0.76),
+    F('lampSquareTable', 'quarto', -2.2, -2.8, 0, 0.12, 0.12, 1.34,
+      { solid: false, lift: 0.52 }),
+    F('rugRectangle', 'quarto', -1.9, -1.2, HALF_PI, 1.02, 0.6, 0.27,
+      { solid: false, modelScale: 1.3 }),
+    F('bookcaseOpen', 'quarto', -3.3, -0.05, Math.PI, 0.4, 0.25, 2.0),
+    F('desk', 'quarto', -0.35, -2.7, 0, 0.73, 0.39, 1.0),
+    F('chair', 'quarto', -0.35, -1.95, Math.PI, 0.2, 0.2, 1.18),
+    F('books', 'quarto', -0.65, -2.7, -0.3, 0.15, 0.09, 1.2,
+      { solid: false, lift: 0.76 }),
+  ] : [
+    F('bedDouble', 'quarto', -2.75, -1.98, 0, 0.96, 1.12, 1.0),
+    F('cabinetBedDrawerTable', 'quarto', -1.48, -2.8, 0, 0.27, 0.22, 0.76),
+    F('lampSquareTable', 'quarto', -1.48, -2.8, 0, 0.12, 0.12, 1.34,
+      { solid: false, lift: 0.52 }),
+    F('rugRound', 'quarto', -1.7, -0.85, 0, 0.74, 0.74, 0.27,
+      { solid: false, modelScale: 1.6 }),
+    F(variant === 2 ? 'bookcaseOpen' : 'bookcaseClosed',
+      'quarto', -3.3, -0.05, Math.PI, 0.4, 0.25, 2.0),
+    F('desk', 'quarto', -0.35, -2.7, 0, 0.73, 0.39, 1.0),
+    F('chair', 'quarto', -0.35, -1.95, Math.PI, 0.2, 0.2, 1.18),
+    F('books', 'quarto', -0.65, -2.7, -0.3, 0.15, 0.09, 1.2,
+      { solid: false, lift: 0.76 }),
+  ];
+  if (variant === 2) {
+    quarto.push(F('sideTable', 'quarto', -2.75, -0.5, 0,
+      0.53, 0.22, 1.0));
+  }
+  const banheiro: VillageFurniturePiece[] = [
+    F('bathtub', 'banheiro', 1.6, -2.5, 0, 1.19, 0.56, 1.08),
+    F('toilet', 'banheiro', 3.3, -2.55, -HALF_PI, 0.31, 0.48, 1.14),
+    F('bathroomSinkSquare', 'banheiro', 3.48, -1.45, -HALF_PI,
+      0.43, 0.3, 1.4),
+    F('bathroomCabinet', 'banheiro', 3.3, -2.95, 0,
+      0.23, 0.13, 2.27, { solid: false, lift: 1.25 }),
+    F('rugRound', 'banheiro', 2.1, -1.15, 0, 0.46, 0.46, 0.27,
+      { solid: false, modelScale: 1.0 }),
+    F('pottedPlant', 'banheiro', 0.75, -0.25, 0, 0.21, 0.24, 1.54),
+  ];
+  return [...sala, ...cozinha, ...quarto, ...banheiro];
+}
+
+/**
+ * Colisores de uma casa da vila (Camada 6 · v2; planta maior
+ * com cômodos na v27): paredes externas e divisórias sólidas
+ * fora dos vãos, mobília individual sólida, postes da
+ * varanda; o vão da porta da frente é livre para o jogador e
+ * fechado só para bicho (animalOnly) — fugindo, ele contorna
+ * a casa, não entra nem atravessa. A horta ao lado também é
+ * só-de-bicho. Os vãos internos são livres para o jogador
+ * circular entre os cômodos.
  */
 export function villageHouseColliders(
   house: VillageHouse, floorY: number,
 ): VillageCollider[] {
   const s = house.scale;
+  const plan = VILLAGE_HOUSE_PLAN;
   const out: VillageCollider[] = [];
   const push = (
     lx: number, lz: number, radius: number, top: number,
     animalOnly = false,
   ): void => {
-    const p = villageHouseLocalToWorld(house, lx, lz);
+    const p = villageHouseLocalToWorld(house, lx * house.mirror, lz);
     out.push({
       x: p.x, z: p.z, radius: radius * s,
       topY: floorY + top * s,
       ...(animalOnly ? { animalOnly: true } : {}),
     });
   };
-  // Paredes (fundo, laterais e frente fora da porta/janelas).
-  for (let lx = -2.4; lx <= 2.41; lx += 0.8) push(lx, -2.18, 0.42, 2.75);
-  for (let lz = -1.8; lz <= 1.81; lz += 0.9) {
-    push(-2.58, lz, 0.42, 2.75);
-    push(2.58, lz, 0.42, 2.75);
+  // Parede reta com vãos: colisores ao longo dela, sem invadir
+  // a passagem (o centro do vão fica livre para o corpo).
+  const wall = (
+    fixed: number, from: number, to: number, alongX: boolean,
+    gaps: Array<{ center: number; half: number }>,
+  ): void => {
+    for (let t = from + 0.3; t <= to - 0.29; t += 0.65) {
+      if (gaps.some((gap) => Math.abs(t - gap.center) < gap.half + 0.3)) {
+        continue;
+      }
+      if (alongX) push(t, fixed, 0.36, plan.wallTop);
+      else push(fixed, t, 0.36, plan.wallTop);
+    }
+  };
+  const doorGap = { center: plan.doorX, half: plan.doorWidth / 2 };
+  const innerHalf = plan.innerDoors.width / 2;
+  // Externas: frente com a porta, fundo e laterais inteiras
+  // (janela tem vidro: sólido como a parede).
+  wall(plan.halfDepth, -plan.halfWidth, plan.halfWidth, true, [doorGap]);
+  wall(-plan.halfDepth, -plan.halfWidth, plan.halfWidth, true, []);
+  wall(-plan.halfWidth, -plan.halfDepth, plan.halfDepth, false, []);
+  wall(plan.halfWidth, -plan.halfDepth, plan.halfDepth, false, []);
+  // Divisórias com os vãos internos.
+  wall(plan.partitionX, -plan.halfDepth, plan.halfDepth, false, [
+    { center: plan.innerDoors.salaCozinha, half: innerHalf },
+    { center: plan.innerDoors.quartoBanheiro, half: innerHalf },
+  ]);
+  wall(plan.partitionZ, -plan.halfWidth, plan.halfWidth, true, [
+    { center: plan.innerDoors.salaQuarto, half: innerHalf },
+    { center: plan.innerDoors.cozinhaBanheiro, half: innerHalf },
+  ]);
+  // Vão da porta da frente: jogador passa, bicho não.
+  for (const off of [-0.55, 0, 0.55]) {
+    push(plan.doorX + off, plan.halfDepth, 0.52, 2.44, true);
   }
-  for (const lx of [-2.3, -1.55, 1.55, 2.3]) push(lx, 2.18, 0.42, 2.75);
-  // Vão da porta: jogador passa, bicho não.
-  for (const lx of [-0.78, 0, 0.78]) push(lx, 2.18, 0.5, 2.35, true);
   // Postes da varanda.
-  for (const lx of [-2.05, 2.05]) push(lx, 3.35, 0.2, 2.6);
-  // Mobília: mesa, cama e caixote sólidos.
-  push(-1.35, -1.1, 0.78, 0.95);
-  push(1.65, -0.75, 0.85, 0.7);
-  push(1.85, 1.35, 0.55, 1.0);
+  for (const lx of [-3.3, 0.2, 3.3]) push(lx, 4.35, 0.2, 2.6);
+  // Mobília individual sólida: círculos ao longo do eixo
+  // comprido da peça, na mesma planta do visual.
+  for (const piece of villageFurniture(house.variant)) {
+    if (!piece.solid) continue;
+    const cos = Math.cos(piece.yaw);
+    const sin = Math.sin(piece.yaw);
+    const alongX = piece.hw >= piece.hd;
+    const longHalf = alongX ? piece.hw : piece.hd;
+    const shortHalf = alongX ? piece.hd : piece.hw;
+    const count = Math.max(1, Math.round(longHalf / 0.45));
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0
+        : -longHalf + 0.35 + (2 * longHalf - 0.7) * (i / (count - 1));
+      const ox = alongX ? off : 0;
+      const oz = alongX ? 0 : off;
+      push(
+        piece.lx + ox * cos + oz * sin,
+        piece.lz - ox * sin + oz * cos,
+        shortHalf * 0.92 + 0.04,
+        piece.top,
+      );
+    }
+  }
   // Horta cercada ao lado: bicho contorna, jogador atravessa.
-  for (const lx of [-5.25, -4.3, -3.35]) {
-    for (const lz of [-0.25, 0.6, 1.45]) push(lx, lz, 0.62, 0.85, true);
+  for (const lx of [-7.1, -6.0, -4.9]) {
+    for (const lz of [-0.2, 0.6, 1.4]) push(lx, lz, 0.62, 0.85, true);
   }
   return out;
 }

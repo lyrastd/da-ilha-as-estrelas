@@ -586,16 +586,19 @@ class SoundEngine {
    * macio. Pés alternam um fio de panorama.
    */
   step(
-    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua' | 'madeira',
+    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua' | 'madeira'
+      | 'piso-casa',
     speed: number, foot = 0,
   ): void {
     const v = this.variant(`passo-${surface}`, 4);
-    const base = { areia: 900, grama: 1500, terra: 700, pedra: 2400, agua: 1100, madeira: 620 }[surface];
+    const base = { areia: 900, grama: 1500, terra: 700, pedra: 2400, agua: 1100, madeira: 620, 'piso-casa': 470 }[surface];
     const intensity = footstepIntensity(speed);
     this.noise(`passo-${surface}` as SoundEvent, {
       dur: (surface === 'agua' ? 0.24 : 0.13) * (1 - intensity * 0.34),
       freq: base * (0.85 + v * 0.12) * (0.92 + intensity * 0.38),
-      q: surface === 'pedra' ? 2.2 : surface === 'madeira' ? 1.6 : 0.8,
+      q: surface === 'pedra' ? 2.2
+        : surface === 'piso-casa' ? 2.6
+        : surface === 'madeira' ? 1.6 : 0.8,
       type: surface === 'terra' || surface === 'areia' ? 'lowpass' : 'bandpass',
       gain: 0.065 + intensity * 0.125,
       rate: 0.92 + intensity * 0.5,
@@ -621,7 +624,8 @@ class SoundEngine {
    * passo do toque; aqui altura da queda + solo mandam na força.
    */
   land(
-    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua' | 'madeira',
+    surface: 'areia' | 'grama' | 'terra' | 'pedra' | 'agua' | 'madeira'
+      | 'piso-casa',
     fallHeight: number, speed: number,
   ): void {
     const intensity = landingIntensity(fallHeight, speed);
@@ -632,6 +636,7 @@ class SoundEngine {
       pedra: { freq: 2100, type: 'bandpass' as const, gain: 0.9 },
       agua: { freq: 1300, type: 'bandpass' as const, gain: 1.05 },
       madeira: { freq: 560, type: 'bandpass' as const, gain: 0.95 },
+      'piso-casa': { freq: 430, type: 'bandpass' as const, gain: 1.0 },
     }[surface];
     this.noise('aterrissagem', {
       dur: 0.14 + intensity * 0.2,
@@ -2106,6 +2111,23 @@ class SoundEngine {
       freq: root * 2.02, slideTo: root * 2.2,
       dur: 0.18, gain: 0.014, type: 'sine',
       delay: 0.18, pos, range: 18,
+    });
+  }
+
+  /**
+   * Assoalho da casa maior rangendo (v27): só ao cruzar o vão
+   * e trocar de cômodo andando — a tábua do limiar cede sob o
+   * peso, com o estalo grave da madeira oca por baixo.
+   */
+  houseFloorCreak(): void {
+    const v = this.variant('casa-assoalho-rangendo', 4);
+    this.noise('casa-assoalho-rangendo', {
+      dur: 0.34, freq: 520 + v * 90, sweepTo: 340 + v * 60,
+      type: 'bandpass', q: 7, gain: 0.075,
+    });
+    this.tone('casa-assoalho-rangendo', {
+      freq: 196 + v * 24, slideTo: 164 + v * 18,
+      dur: 0.3, gain: 0.045, type: 'triangle', delay: 0.05,
     });
   }
 

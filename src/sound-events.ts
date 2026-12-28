@@ -15,6 +15,9 @@ export const SOUND_EVENTS = [
   // Movimento
   'passo-areia', 'passo-grama', 'passo-terra', 'passo-pedra',
   'passo-agua', 'passo-madeira', 'pulo', 'aterrissagem', 'mergulho', 'emersao',
+  // Camada 7 · v27: piso de madeira da casa maior e o
+  // assoalho rangendo ao cruzar o vão entre cômodos
+  'passo-piso-casa', 'casa-assoalho-rangendo',
   'bracada', 'escorregao',
   // Ferramenta e coleta
   'vento-golpe', 'impacto-madeira', 'impacto-pedra', 'impacto-terra',

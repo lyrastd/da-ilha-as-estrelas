@@ -2915,3 +2915,38 @@ desenrolar recolhe a âncora junto (com som e aviso) e o leme
 responde sob vela mesmo devagar. Motor mais rápido que a vela:
 teto do pano abaixo da máxima da máquina e motor+vela sem
 passar dela. Selo Camada 7 · v26.
+
+## Camada 7 · v27 — casas maiores, cômodos e mobília individual
+
+Desenho do Thiago antes do editor da vila: aperfeiçoar as
+casas com modelos maiores, mais cômodos acessíveis e não
+mobiliados, pesquisando e colocando as mobílias
+individualmente como outros modelos. Pesquisa: os modelos
+livres de casa encontrados nos kits são cascas de exterior,
+sem interior nem cômodos entráveis — então a casca é
+procedural do próprio jogo, maior (7,6×6,2 m) e
+compartimentada, nascendo sem mobília embutida (a mesa/cama/
+caixote procedurais antigos saíram), e a mobília entra peça a
+peça de outro kit: Furniture Kit 2.0 de Kenney
+(kenney.nl/assets/furniture-kit), licença CC0 conferida na
+página do autor e no License.txt do pacote em 2026-12-27.
+Trinta peças enxugadas por `scripts/enxugar-mobilia.py`
+(228.124 bytes no total), cada uma um modelo individual posto
+no cômodo pela planta (`villageFurniture` em `world.ts`),
+dentro do grupo da casa — queimou a casa, a mobília some
+junto. Cômodos em anel sem beco: sala (porta da frente
+deslocada), cozinha, quarto e banheiro, divisórias com vão de
+porta e folha aberta em cada vão, janelas de verdade em todos
+os cômodos (acesas à noite só onde há lampião interno, regra
+da v16), varanda maior com degrau na porta, empenas fechadas,
+horta ao lado da sala e três conjuntos de mobília alternando
+entre as dez casas, metade com a planta espelhada. Colisor e
+apoio leem a mesma planta do visual: mobília sólida barra e
+serve de apoio no topo, tapete/livro/luminária não barram,
+vão nenhum tampado, bicho continua sem entrar pela porta.
+Sons novos nascem com a modificação: passo no piso de
+madeira da casa (`passo-piso-casa`, e a superfície construída
+da vila passou a mandar no passo — varanda/degrau/ponte
+madeira, praça/calçada/fundação pedra, horta terra) e o
+assoalho rangendo ao cruzar o vão e trocar de cômodo andando
+(`casa-assoalho-rangendo`). Selo Camada 7 · v27.

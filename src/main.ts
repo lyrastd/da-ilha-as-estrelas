@@ -1513,6 +1513,9 @@ function animate(): void {
   __ilhaLote?: () => unknown;
 }).__ilhaLote = () => resources.benchLote();
 (window as unknown as {
+  __ilhaCasas?: () => unknown;
+}).__ilhaCasas = () => resources.benchHouses();
+(window as unknown as {
   __ilhaViagem?: () => unknown;
 }).__ilhaViagem = () => {
   const info = resources.benchVoyage() as { x: number; z: number; rot: number };

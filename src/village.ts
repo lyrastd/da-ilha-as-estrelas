@@ -3,10 +3,14 @@ import type { Clearing } from './density';
 import { mergeGeometries } from './geometry';
 import { terrainHeight, type CircleCollider } from './island';
 import {
-  VILLAGE_CENTER, VILLAGE_HOUSES, VILLAGE_PORT,
-  villageHouseColliders, villagePortAnimalColliders,
-  type VillageHouse,
+  VILLAGE_CENTER, VILLAGE_HOUSES, VILLAGE_HOUSE_PLAN, VILLAGE_PORT,
+  villageFurniture, villageHouseColliders, villageHouseRoomAt,
+  villagePortAnimalColliders,
+  type VillageHouse, type VillageRoom,
 } from './world';
+import {
+  buildFurniturePiece, loadFurnitureModels,
+} from './furniture-models';
 
 /**
  * Vila da segunda ilha (Camada 5 · v14): praça, dez casas
@@ -28,6 +32,16 @@ import {
  * colisor, plataforma e luz interna), restando cinza e fumaça
  * do sistema de incêndio. Pedra, caminho, praça, horta e os
  * postes na água ficam: não são madeira seca fora d'água.
+ *
+ * Casas maiores com cômodos (Camada 7 · v27, desenho do
+ * Thiago antes do editor da vila): a casca cresceu para
+ * 7,6×6,2 m com sala, cozinha, quarto e banheiro em anel,
+ * vãos de porta entre eles e folha aberta em cada vão. A
+ * casa nasce sem mobília embutida — cada peça é um modelo
+ * individual do Furniture Kit de Kenney (CC0), posto um a
+ * um no cômodo pela planta de world.ts, dentro do grupo da
+ * casa (queimou, some junto). Colisor e apoio leem a mesma
+ * planta, então a mobília sólida é a mobília desenhada.
  */
 
 const MATS = {
@@ -35,6 +49,8 @@ const MATS = {
   wallB: new THREE.MeshStandardMaterial({ color: 0xd9b98c, flatShading: true, roughness: 1 }),
   wallC: new THREE.MeshStandardMaterial({ color: 0xc7d2c0, flatShading: true, roughness: 1 }),
   wallD: new THREE.MeshStandardMaterial({ color: 0xe2c4a8, flatShading: true, roughness: 1 }),
+  // Divisória dos cômodos (v27): reboco claro por dentro.
+  wallInner: new THREE.MeshStandardMaterial({ color: 0xf0e6d2, flatShading: true, roughness: 1 }),
   roofA: new THREE.MeshStandardMaterial({ color: 0x9a4a32, flatShading: true, roughness: 1 }),
   roofB: new THREE.MeshStandardMaterial({ color: 0x6e5638, flatShading: true, roughness: 1 }),
   roofC: new THREE.MeshStandardMaterial({ color: 0x4f6e5a, flatShading: true, roughness: 1 }),
@@ -105,6 +121,12 @@ export interface Village {
     x: number, z: number, feetY: number,
   ) => VillageSupportHit | null;
   insideInterior: (x: number, z: number) => boolean;
+  /** Cômodo da casa onde o ponto está (v27), ou null fora. */
+  roomAt: (x: number, z: number) => VillageRoom | null;
+  /** Mobília individual carregada/postada (v27), p/ bancada. */
+  furnitureState: () => {
+    modelsLoaded: number; piecesPlaced: number; houses: number;
+  };
   signPosition: THREE.Vector3;
   houseDoors: THREE.Vector3[];
   /** Quais casas têm luz interna de verdade (v16). */
@@ -165,7 +187,7 @@ export function villageSurfaceHeightAt(
     [-16, 22, -7, 11, 2],
     [16, 20, 8, 10, 2],
     ...VILLAGE_HOUSES.map((house) => {
-      const door = rotateLocal(house, 0, 3.4);
+      const door = rotateLocal(house, VILLAGE_HOUSE_PLAN.doorX, 5.0);
       return [door.x, door.z, VILLAGE_CENTER.x, VILLAGE_CENTER.z, 1.7] as
         [number, number, number, number, number];
     }),
@@ -196,7 +218,7 @@ export function villageClearings(): Clearing[] {
   return [
     { x: VILLAGE_CENTER.x, z: VILLAGE_CENTER.z, radius: 10, feather: 6 },
     ...VILLAGE_HOUSES.map((house) => ({
-      x: house.x, z: house.z, radius: 6.4 * house.scale, feather: 5,
+      x: house.x, z: house.z, radius: 8.0 * house.scale, feather: 5,
     })),
     { x: 0, z: 52, radius: 6, feather: 5 },
     { x: 0, z: 66, radius: 6, feather: 5 },
@@ -276,9 +298,10 @@ function rotateLocal(
 ): { x: number; z: number } {
   const cos = Math.cos(house.rot);
   const sin = Math.sin(house.rot);
+  const mx = lx * house.mirror;
   return {
-    x: house.x + (lx * cos + lz * sin) * house.scale,
-    z: house.z + (-lx * sin + lz * cos) * house.scale,
+    x: house.x + (mx * cos + lz * sin) * house.scale,
+    z: house.z + (-mx * sin + lz * cos) * house.scale,
   };
 }
 
@@ -399,7 +422,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   pathSegment(-16, 22, -7, 11, 2);
   pathSegment(16, 20, 8, 10, 2);
   for (const house of VILLAGE_HOUSES) {
-    const door = rotateLocal(house, 0, 3.4);
+    const door = rotateLocal(house, VILLAGE_HOUSE_PLAN.doorX, 5.0);
     pathSegment(door.x, door.z, VILLAGE_CENTER.x, VILLAGE_CENTER.z, 1.7);
   }
 
@@ -463,15 +486,26 @@ export function* buildVillageSteps(): Generator<void, Village> {
   }
   yield;
 
-  // Casas entráveis: parede com vão de porta e de janela, piso,
-  // telhado de duas águas, varanda, chaminé e mobília simples.
-  // Parte das casas tem lampião interno de verdade (v16); as
-  // outras ficam escuras à noite — janela acesa só onde há luz.
+  // Casas maiores com cômodos (v27): casca de 7,6×6,2 m sem
+  // mobília embutida — sala, cozinha, quarto e banheiro em
+  // anel, divisórias com vão de porta e folha aberta em cada
+  // vão, janelas de verdade em todos os cômodos, varanda,
+  // telhado de duas águas com empena fechada e chaminé. A
+  // mobília entra depois, peça individual importada, no
+  // grupo da casa. Parte das casas tem lampião interno de
+  // verdade (v16) na sala; as outras ficam escuras à noite —
+  // janela acesa só onde há luz.
+  const plan = VILLAGE_HOUSE_PLAN;
   const LIT_HOUSES = new Set([0, 2, 3, 5, 7, 8]);
   const litHouses: boolean[] = [];
   const interiorLights: Array<{
     light: THREE.PointLight; x: number; z: number; houseIndex: number;
   }> = [];
+  const furnitureHouses: Array<{
+    house: VillageHouse; floorY: number; group: THREE.Group;
+  }> = [];
+  let furnitureModelsLoaded = 0;
+  let furniturePiecesPlaced = 0;
   for (const [houseIndex, house] of VILLAGE_HOUSES.entries()) {
     const lit = LIT_HOUSES.has(houseIndex);
     litHouses.push(lit);
@@ -487,78 +521,148 @@ export function* buildVillageSteps(): Generator<void, Village> {
     };
     const boxLocal = (
       mat: MatKey, sx: number, sy: number, sz: number,
-      lx: number, ly: number, lz: number, rz = 0,
+      lx: number, ly: number, lz: number, rz = 0, rx = 0,
     ): void => {
       const p = at(lx, ly, lz);
-      batch.box(mat, sx * s, sy * s, sz * s, p.x, p.y, p.z, 0, house.rot, rz);
+      batch.box(
+        mat, sx * s, sy * s, sz * s, p.x, p.y, p.z,
+        rx, house.rot, rz * house.mirror,
+      );
     };
-    // Fundação e piso.
-    boxLocal('stone', 5.7, 0.45, 4.9, 0, -0.05, 0);
-    boxLocal('woodPale', 5.4, 0.16, 4.6, 0, 0.16, 0);
-    // Fundo inteiro; frente e laterais com vão de janela de
-    // verdade (v16): a luz de dentro sai pelo vidro e o
-    // interior se lê de fora — nada de caixa amarela colada.
-    boxLocal(wall, 5.4, 2.55, 0.24, 0, 1.48, -2.18);
-    // Frente: porta no meio, janela de cada lado (centro ±1,72,
-    // vão 0,85×0,95 com centro a 1,65 do piso).
-    for (const sign of [-1, 1]) {
-      boxLocal(wall, 0.55, 2.55, 0.24, sign * 2.42, 1.48, 2.18);
-      boxLocal(wall, 0.55, 2.55, 0.24, sign * 1.02, 1.48, 2.18);
-      boxLocal(wall, 0.85, 0.97, 0.24, sign * 1.72, 0.69, 2.18);
-      boxLocal(wall, 0.85, 0.63, 0.24, sign * 1.72, 2.44, 2.18);
+    // Fundação e piso da casca maior.
+    boxLocal('stone', 8.0, 0.45, 6.6, 0, -0.05, 0);
+    boxLocal('woodPale', 7.7, 0.16, 6.3, 0, 0.16, 0);
+    // Parede reta com vãos de verdade (porta/janela): trechos
+    // inteiros entre os vãos, peitoril abaixo e verga acima.
+    interface Opening {
+      center: number; width: number; sill: number; head: number;
     }
-    boxLocal(wall, 1.5, 0.5, 0.24, 0, 2.52, 2.18);
-    // Laterais: uma janela em cada (vão 0,95×0,85, centro 1,65).
-    for (const [sign, wz] of [[-1, 0.4], [1, -0.4]] as const) {
-      const x = sign * 2.58;
-      const z0 = -2.3;
-      const z1 = 2.3;
-      const w0 = wz - 0.475;
-      const w1 = wz + 0.475;
-      boxLocal(wall, 0.24, 2.55, w0 - z0, x, 1.48, (z0 + w0) / 2);
-      boxLocal(wall, 0.24, 2.55, z1 - w1, x, 1.48, (w1 + z1) / 2);
-      boxLocal(wall, 0.24, 1.02, 0.95, x, 0.72, wz);
-      boxLocal(wall, 0.24, 0.68, 0.95, x, 2.42, wz);
+    const wallBottom = 0.2;
+    const wallRun = (
+      mat: MatKey, fixed: number, from: number, to: number,
+      alongX: boolean, thickness: number, openings: Opening[],
+    ): void => {
+      const seg = (a: number, b: number, y0: number, y1: number): void => {
+        if (b - a < 0.02 || y1 - y0 < 0.02) return;
+        const mid = (a + b) / 2;
+        const cy = (y0 + y1) / 2;
+        if (alongX) {
+          boxLocal(mat, b - a, y1 - y0, thickness, mid, cy, fixed);
+        } else {
+          boxLocal(mat, thickness, y1 - y0, b - a, fixed, cy, mid);
+        }
+      };
+      let cursor = from;
+      const sorted = [...openings].sort((a, b) => a.center - b.center);
+      for (const opening of sorted) {
+        const a = opening.center - opening.width / 2;
+        const b = opening.center + opening.width / 2;
+        seg(cursor, a, wallBottom, plan.wallTop);
+        seg(a, b, wallBottom, opening.sill);
+        seg(a, b, opening.head, plan.wallTop);
+        cursor = b;
+      }
+      seg(cursor, to, wallBottom, plan.wallTop);
+    };
+    const win = (center: number): Opening => ({
+      center, width: 0.95, sill: 1.18, head: 2.13,
+    });
+    const winSide = (center: number): Opening => ({
+      center, width: 0.95, sill: 1.32, head: 2.22,
+    });
+    const doorOpening = (center: number, width: number): Opening => ({
+      center, width, sill: plan.floorTop, head: 2.44,
+    });
+    // Externas: frente com a porta da sala e janela da sala e
+    // da cozinha; fundo com janela do quarto e do banheiro;
+    // laterais com janela em cada cômodo.
+    wallRun(wall, plan.halfDepth, -plan.halfWidth, plan.halfWidth,
+      true, 0.24, [
+        doorOpening(plan.doorX, plan.doorWidth), win(-3.05), win(2.1),
+      ]);
+    wallRun(wall, -plan.halfDepth, -plan.halfWidth, plan.halfWidth,
+      true, 0.24, [win(-1.7), win(2.1)]);
+    wallRun(wall, -plan.halfWidth, -plan.halfDepth, plan.halfDepth,
+      false, 0.24, [winSide(1.65), winSide(-1.45)]);
+    wallRun(wall, plan.halfWidth, -plan.halfDepth, plan.halfDepth,
+      false, 0.24, [winSide(1.65), winSide(-1.45)]);
+    // Divisórias dos cômodos, com vão de porta em cada uma —
+    // o anel sala→cozinha→banheiro→quarto→sala não tem beco.
+    wallRun('wallInner', plan.partitionX, -plan.halfDepth,
+      plan.halfDepth, false, 0.16, [
+        doorOpening(plan.innerDoors.salaCozinha, plan.innerDoors.width),
+        doorOpening(plan.innerDoors.quartoBanheiro, plan.innerDoors.width),
+      ]);
+    wallRun('wallInner', plan.partitionZ, -plan.halfWidth,
+      plan.halfWidth, true, 0.16, [
+        doorOpening(plan.innerDoors.salaQuarto, plan.innerDoors.width),
+        doorOpening(plan.innerDoors.cozinhaBanheiro, plan.innerDoors.width),
+      ]);
+    // Vigas de canto, lintel da porta e vigas do teto.
+    for (const [lx, lz] of [
+      [-3.8, -3.1], [3.8, -3.1], [-3.8, 3.1], [3.8, 3.1],
+    ] as const) {
+      boxLocal('woodDark', 0.32, 2.85, 0.32, lx, 1.55, lz);
     }
-    // Vigas de canto e lintel.
-    for (const [lx, lz] of [[-2.58, -2.18], [2.58, -2.18], [-2.58, 2.18], [2.58, 2.18]] as const) {
-      boxLocal('woodDark', 0.3, 2.8, 0.3, lx, 1.55, lz);
+    boxLocal('woodDark', 1.5, 0.22, 0.36, plan.doorX, 2.5, plan.halfDepth);
+    for (const lz of [-2.325, -0.775, 0.775, 2.325]) {
+      boxLocal('woodDark', 7.6, 0.18, 0.22, 0, 2.85, lz);
     }
-    boxLocal('woodDark', 1.7, 0.22, 0.34, 0, 2.32, 2.2);
     // Janela completa no vão: moldura, travessas em cruz e
     // vidro fino no plano da parede. O vidro é o da luz real
     // da casa — aceso à noite só onde há lampião dentro.
     const glass: MatKey = lit ? 'windowLit' : 'windowDark';
-    const windowFront = (cx: number): void => {
-      boxLocal('woodDark', 1.03, 0.1, 0.34, cx, 2.17, 2.18);
-      boxLocal('woodDark', 1.03, 0.1, 0.38, cx, 1.13, 2.18);
-      boxLocal('woodDark', 0.1, 1.14, 0.34, cx - 0.47, 1.65, 2.18);
-      boxLocal('woodDark', 0.1, 1.14, 0.34, cx + 0.47, 1.65, 2.18);
-      boxLocal('woodDark', 0.055, 0.95, 0.07, cx, 1.65, 2.18);
-      boxLocal('woodDark', 0.85, 0.055, 0.07, cx, 1.65, 2.18);
-      boxLocal(glass, 0.85, 0.95, 0.04, cx, 1.65, 2.18);
+    const windowFront = (cx: number, z: number, opening: Opening): void => {
+      const cy = (opening.sill + opening.head) / 2;
+      const h = opening.head - opening.sill;
+      boxLocal('woodDark', 1.13, 0.1, 0.36, cx, opening.head + 0.04, z);
+      boxLocal('woodDark', 1.13, 0.1, 0.4, cx, opening.sill - 0.04, z);
+      boxLocal('woodDark', 0.1, h + 0.18, 0.36, cx - 0.52, cy, z);
+      boxLocal('woodDark', 0.1, h + 0.18, 0.36, cx + 0.52, cy, z);
+      boxLocal('woodDark', 0.055, h, 0.07, cx, cy, z);
+      boxLocal('woodDark', 0.95, 0.055, 0.07, cx, cy, z);
+      boxLocal(glass, 0.95, h, 0.04, cx, cy, z);
     };
-    const windowSide = (sign: number, wz: number): void => {
-      const x = sign * 2.58;
-      boxLocal('woodDark', 0.34, 0.1, 1.13, x, 2.12, wz);
-      boxLocal('woodDark', 0.38, 0.1, 1.13, x, 1.18, wz);
-      boxLocal('woodDark', 0.34, 1.04, 0.1, x, 1.65, wz - 0.52);
-      boxLocal('woodDark', 0.34, 1.04, 0.1, x, 1.65, wz + 0.52);
-      boxLocal('woodDark', 0.07, 0.85, 0.055, x, 1.65, wz);
-      boxLocal('woodDark', 0.07, 0.055, 0.95, x, 1.65, wz);
-      boxLocal(glass, 0.04, 0.85, 0.95, x, 1.65, wz);
+    const windowSide = (x: number, cz: number, opening: Opening): void => {
+      const cy = (opening.sill + opening.head) / 2;
+      const h = opening.head - opening.sill;
+      boxLocal('woodDark', 0.36, 0.1, 1.13, x, opening.head + 0.04, cz);
+      boxLocal('woodDark', 0.4, 0.1, 1.13, x, opening.sill - 0.04, cz);
+      boxLocal('woodDark', 0.36, h + 0.18, 0.1, x, cy, cz - 0.52);
+      boxLocal('woodDark', 0.36, h + 0.18, 0.1, x, cy, cz + 0.52);
+      boxLocal('woodDark', 0.07, h, 0.055, x, cy, cz);
+      boxLocal('woodDark', 0.07, 0.055, 0.95, x, cy, cz);
+      boxLocal(glass, 0.04, h, 0.95, x, cy, cz);
     };
-    windowFront(-1.72);
-    windowFront(1.72);
-    windowSide(-1, 0.4);
-    windowSide(1, -0.4);
-    // Lampião interno pendurado (só nas casas acesas): a fonte
-    // visível da luz que a janela mostra à noite.
+    windowFront(-3.05, plan.halfDepth, win(-3.05));
+    windowFront(2.1, plan.halfDepth, win(2.1));
+    windowFront(-1.7, -plan.halfDepth, win(-1.7));
+    windowFront(2.1, -plan.halfDepth, win(2.1));
+    for (const side of [-plan.halfWidth, plan.halfWidth]) {
+      windowSide(side, 1.65, winSide(1.65));
+      windowSide(side, -1.45, winSide(-1.45));
+    }
+    // Folhas de porta abertas, encostadas na parede — o vão
+    // continua livre e a folha lê como porta de verdade.
+    const leaf = (
+      sx: number, sz: number, lx: number, lz: number,
+    ): void => {
+      boxLocal('wood', sx, 2.14, sz, lx, 1.31, lz);
+      boxLocal('woodDark', sx === 0.07 ? 0.1 : sx, 0.16,
+        sz === 0.07 ? 0.1 : sz, lx, 2.2, lz);
+    };
+    leaf(0.07, 1.02, 0.28, 2.55);
+    leaf(0.95, 0.07, -0.72, 0.32);
+    leaf(0.95, 0.07, 1.12, 0.08);
+    leaf(0.07, 0.95, 0.55, 2.62);
+    leaf(0.07, 0.95, 0.25, -0.48);
+    // Lampião interno pendurado na sala (só nas casas acesas):
+    // a fonte visível da luz que a janela mostra à noite.
     if (lit) {
-      const lampAt = at(-0.55, 2.18, -0.15);
-      const cordAt = at(-0.55, 2.62, -0.15);
+      const lampAt = at(-1.7, 2.18, 1.65);
+      const cordAt = at(-1.7, 3.2, 1.65);
       batch.cyl(
-        'woodDark', 0.02 * s, 0.02 * s, 0.55 * s,
+        'woodDark', 0.02 * s, 0.02 * s, 1.7 * s,
         cordAt.x, cordAt.y, cordAt.z,
       );
       batch.cone(
@@ -569,53 +673,99 @@ export function* buildVillageSteps(): Generator<void, Village> {
         'lampGlow', new THREE.IcosahedronGeometry(0.15 * s, 0),
         lampAt.x, lampAt.y, lampAt.z,
       );
-      const light = new THREE.PointLight(0xffa54d, 0, 11, 1.7);
+      const light = new THREE.PointLight(0xffa54d, 0, 13, 1.7);
       light.position.set(lampAt.x, lampAt.y, lampAt.z);
       light.visible = false;
       group.add(light);
       interiorLights.push({ light, x: house.x, z: house.z, houseIndex });
     }
-    // Telhado de duas águas com beiral e cumeeira.
-    boxLocal(roof, 3.45, 0.18, 5.35, -1.48, 3.42, 0, 0.62);
-    boxLocal(roof, 3.45, 0.18, 5.35, 1.48, 3.42, 0, -0.62);
-    boxLocal('woodDark', 0.28, 0.24, 5.45, 0, 4.28, 0);
-    // Chaminé de pedra.
-    boxLocal('stone', 0.62, 1.7, 0.62, 1.65, 3.85, -1.15);
-    // Varanda da frente com postes e degrau.
-    boxLocal('wood', 4.6, 0.16, 1.25, 0, 0.18, 2.85);
-    boxLocal(roof, 4.9, 0.12, 1.55, 0, 2.72, 2.95);
-    for (const lx of [-2.05, 2.05]) {
-      const p = at(lx, 1.35, 3.35);
+    // Telhado de duas águas com beiral, cumeeira e empenas
+    // fechadas na frente e no fundo.
+    boxLocal(roof, 4.95, 0.18, 7.0, -2.18, 3.86, 0, 0.52);
+    boxLocal(roof, 4.95, 0.18, 7.0, 2.18, 3.86, 0, -0.52);
+    boxLocal('woodDark', 0.3, 0.26, 7.1, 0, 5.12, 0);
+    const gable = (): THREE.BufferGeometry => {
+      const a: [number, number, number] = [-3.8, 2.76, -0.12];
+      const b: [number, number, number] = [3.8, 2.76, -0.12];
+      const c: [number, number, number] = [0, 4.95, -0.12];
+      const a2: [number, number, number] = [-3.8, 2.76, 0.12];
+      const b2: [number, number, number] = [3.8, 2.76, 0.12];
+      const c2: [number, number, number] = [0, 4.95, 0.12];
+      const tris = [
+        a, c, b, a2, b2, c2,
+        a, a2, c, a2, c2, c,
+        b, c, b2, b2, c, c2,
+      ];
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(
+        tris.flat(), 3,
+      ));
+      geo.computeVertexNormals();
+      return geo;
+    };
+    for (const sign of [-1, 1]) {
+      const p = at(0, 0, sign * plan.halfDepth);
+      batch.add(wall, gable(), p.x, floorY, p.z, 0, house.rot, 0, s, s, s);
+    }
+    // Chaminé de pedra sobre o banheiro.
+    boxLocal('stone', 0.62, 2.6, 0.62, 2.6, 4.2, -1.8);
+    // Varanda da frente com postes e degrau na porta.
+    boxLocal('wood', 7.0, 0.16, 1.35, 0, 0.18, 3.78);
+    boxLocal(roof, 7.3, 0.12, 1.7, 0, 2.78, 3.85, 0, 0.1);
+    for (const lx of [-3.3, 0.2, 3.3]) {
+      const p = at(lx, 1.45, 4.35);
       batch.cyl('woodDark', 0.08 * s, 0.1 * s, 2.5 * s, p.x, p.y, p.z);
     }
-    boxLocal('woodPale', 1.7, 0.14, 0.7, 0, -0.02, 3.75);
-    // Mobília simples dentro: mesa, cama e caixote.
-    boxLocal('wood', 1.5, 0.12, 0.9, -1.35, 0.82, -1.1);
-    boxLocal('woodDark', 0.14, 0.72, 0.14, -1.95, 0.45, -1.42);
-    boxLocal('woodDark', 0.14, 0.72, 0.14, -0.75, 0.45, -1.42);
-    boxLocal('woodDark', 0.14, 0.72, 0.14, -1.95, 0.45, -0.78);
-    boxLocal('woodDark', 0.14, 0.72, 0.14, -0.75, 0.45, -0.78);
-    boxLocal('clothB', 1.15, 0.28, 2.25, 1.65, 0.48, -0.75);
-    boxLocal('woodPale', 0.75, 0.75, 0.75, 1.85, 0.58, 1.35);
+    boxLocal('woodPale', 1.7, 0.14, 0.7, plan.doorX, -0.02, 4.8);
     finishEntity(`vila:casa:${houseIndex}`);
-    // Horta cercada ao lado (base para plantio futuro).
-    const garden = rotateLocal(house, -4.3, 0.6);
+    furnitureHouses.push({
+      house, floorY, group: entityGroups.get(`vila:casa:${houseIndex}`)!,
+    });
+    // Horta cercada ao lado da sala (base para plantio futuro).
+    const garden = rotateLocal(house, plan.gardenX, plan.gardenZ);
     const gy = terrainHeight(garden.x, garden.z);
     houseFloors[houseIndex].gardenTop = gy + 0.18;
     batch.box('soil', 2.8 * s, 0.18, 2.1 * s, garden.x, gy + 0.09, garden.z, 0, house.rot, 0);
     for (let i = 0; i < 6; i++) {
-      const p = rotateLocal(house, -5.25 + (i % 3) * 0.95, 0.05 + Math.floor(i / 3) * 1.05);
+      const p = rotateLocal(
+        house, -6.9 + (i % 3) * 0.9, 0.05 + Math.floor(i / 3) * 1.1,
+      );
       batch.cone('leaf', 0.34 * s, 0.72 * s, p.x, terrainHeight(p.x, p.z) + 0.42 * s, p.z);
     }
-    // Colisores da casa (world.ts): paredes/mobília sólidos,
-    // porta livre para o jogador e fechada só para bicho.
+    // Colisores da casa (world.ts): paredes/divisórias/mobília
+    // sólidos, porta livre para o jogador e fechada só para
+    // bicho; vãos internos livres entre os cômodos.
     const houseColliders = villageHouseColliders(house, floorY);
     colliders.push(...houseColliders);
     registerColliders(`vila:casa:${houseIndex}`, houseColliders);
-    const door = rotateLocal(house, 0, 3.1);
+    const door = rotateLocal(house, plan.doorX, plan.halfDepth);
     houseDoors.push(new THREE.Vector3(door.x, floorY + 1.25 * s, door.z));
     yield;
   }
+  // Mobília individual (v27): cada peça é um modelo próprio
+  // posto no cômodo pela planta, dentro do grupo da casa —
+  // queimou a casa, a mobília some junto. Carrega uma vez;
+  // peça que falhar não nasce e a casa segue entrável.
+  void loadFurnitureModels().then((loaded) => {
+    furnitureModelsLoaded = loaded;
+    for (const { house, floorY, group: houseGroup } of furnitureHouses) {
+      for (const piece of villageFurniture(house.variant)) {
+        const obj = buildFurniturePiece(
+          piece.model, (piece.modelScale ?? 2) * house.scale,
+        );
+        if (!obj) continue;
+        const pos = rotateLocal(house, piece.lx, piece.lz);
+        obj.position.set(
+          pos.x,
+          floorY + (plan.floorTop + (piece.lift ?? 0)) * house.scale,
+          pos.z,
+        );
+        obj.rotation.y = house.rot + house.mirror * piece.yaw;
+        houseGroup.add(obj);
+        furniturePiecesPlaced++;
+      }
+    }
+  });
 
   // Porto: píer de madeira sobre a água, postes, defensas,
   // caixas, barris e placa — atracar ao lado e subir pela rampa.
@@ -873,56 +1023,62 @@ export function* buildVillageSteps(): Generator<void, Village> {
         add(lamp.y + 3.405 + ((0.42 - dist) / 0.42) * 0.35, 'poste');
       }
     }
-    // Casas e hortas: cada peça com seu topo, na coordenada
-    // local desenhada. Horta é da base (não queima com a casa).
+    // Casas e hortas (v27): cada peça com seu topo, na planta
+    // desenhada — fundação/piso/varanda/degrau, topo de cada
+    // mobília individual, telhado/cumeeira/chaminé. Horta é
+    // da base (não queima com a casa).
     for (const [houseIndex, { house, floorY, gardenTop }]
       of houseFloors.entries()) {
       const dx = x - house.x;
       const dz = z - house.z;
-      if (Math.hypot(dx, dz) > 8 * house.scale) continue;
+      if (Math.hypot(dx, dz) > 9.5 * house.scale) continue;
       const point = local(house.x, house.z, house.rot);
-      const lx = point.lx / house.scale;
+      const lx = (point.lx / house.scale) * house.mirror;
       const lz = point.lz / house.scale;
       const sc = house.scale;
       const id = `vila:casa:${houseIndex}`;
-      if (lx >= -5.7 && lx <= -2.9 && lz >= -0.45 && lz <= 1.65) {
+      if (lx >= -7.4 && lx <= -4.6 && lz >= -0.45 && lz <= 1.65) {
         add(gardenTop, 'horta');
       }
-      if (Math.abs(lx) <= 2.85 && Math.abs(lz) <= 2.45) {
+      if (Math.abs(lx) <= 4.0 && Math.abs(lz) <= 3.3) {
         add(floorY + 0.175 * sc, 'fundacao', id);
       }
-      if (Math.abs(lx) <= 2.7 && Math.abs(lz) <= 2.3) {
-        add(floorY + 0.24 * sc, 'piso', id);
+      if (Math.abs(lx) <= 3.85 && Math.abs(lz) <= 3.15) {
+        add(floorY + VILLAGE_HOUSE_PLAN.floorTop * sc, 'piso', id);
       }
-      if (Math.abs(lx) <= 2.3 && lz >= 2.225 && lz <= 3.475) {
+      if (Math.abs(lx) <= 3.5 && lz >= 3.1 && lz <= 4.45) {
         add(floorY + 0.26 * sc, 'varanda', id);
       }
-      if (Math.abs(lx) <= 0.85 && lz >= 3.4 && lz <= 4.1) {
+      if (Math.abs(lx - VILLAGE_HOUSE_PLAN.doorX) <= 0.85
+        && lz >= 4.45 && lz <= 5.15) {
         add(floorY + 0.05 * sc, 'degrau', id);
       }
-      if (Math.abs(lx + 1.35) <= 0.75 && Math.abs(lz + 1.1) <= 0.45) {
-        add(floorY + 0.88 * sc, 'mesa-casa', id);
+      for (const piece of villageFurniture(house.variant)) {
+        const ox0 = lx - piece.lx;
+        const oz0 = lz - piece.lz;
+        if (Math.abs(ox0) > 1.6 || Math.abs(oz0) > 1.6) continue;
+        const cos = Math.cos(piece.yaw);
+        const sin = Math.sin(piece.yaw);
+        const ox = ox0 * cos - oz0 * sin;
+        const oz = ox0 * sin + oz0 * cos;
+        if (Math.abs(ox) <= piece.hw && Math.abs(oz) <= piece.hd) {
+          add(floorY + piece.top * sc, `mobilia-${piece.model}`, id);
+        }
       }
-      if (Math.abs(lx - 1.65) <= 0.575 && Math.abs(lz + 0.75) <= 1.125) {
-        add(floorY + 0.62 * sc, 'cama', id);
+      if (Math.abs(lx) <= 3.65 && lz >= 3.0 && lz <= 4.7) {
+        add(floorY + (2.84 + (3.85 - lz) * 0.1) * sc,
+          'telhado-varanda', id);
       }
-      if (Math.abs(lx - 1.85) <= 0.375 && Math.abs(lz - 1.35) <= 0.375) {
-        add(floorY + 0.955 * sc, 'caixa-casa', id);
-      }
-      if (Math.abs(lx) <= 2.45 && lz >= 2.175 && lz <= 3.725) {
-        add(floorY + 2.78 * sc, 'telhado-varanda', id);
-      }
-      if (Math.abs(lx) >= 0.024 && Math.abs(lx) <= 2.936
-        && Math.abs(lz) <= 2.675) {
-        const roofTop = 3.42 + 0.09 / Math.cos(0.62)
-          + Math.tan(0.62) * (1.48 - Math.abs(lx));
+      if (Math.abs(lx) >= 0.03 && Math.abs(lx) <= 4.33
+        && Math.abs(lz) <= 3.5) {
+        const roofTop = 5.19 - Math.abs(lx) * Math.tan(0.52);
         add(floorY + roofTop * sc, 'telhado', id);
       }
-      if (Math.abs(lx) <= 0.14 && Math.abs(lz) <= 2.725) {
-        add(floorY + 4.4 * sc, 'cumeeira', id);
+      if (Math.abs(lx) <= 0.15 && Math.abs(lz) <= 3.55) {
+        add(floorY + 5.25 * sc, 'cumeeira', id);
       }
-      if (Math.abs(lx - 1.65) <= 0.31 && Math.abs(lz + 1.15) <= 0.31) {
-        add(floorY + 4.7 * sc, 'chamine', id);
+      if (Math.abs(lx - 2.6) <= 0.31 && Math.abs(lz + 1.8) <= 0.31) {
+        add(floorY + 5.5 * sc, 'chamine', id);
       }
     }
     // Ponte/píer: tábua a tábua (fresta entre elas não apoia),
@@ -993,15 +1149,18 @@ export function* buildVillageSteps(): Generator<void, Village> {
   const insideInterior = (x: number, z: number): boolean =>
     houseFloors.some(({ house }, houseIndex) => {
       if (burnedEntities.has(`vila:casa:${houseIndex}`)) return false;
-      const dx = x - house.x;
-      const dz = z - house.z;
-      if (Math.hypot(dx, dz) > 6 * house.scale) return false;
-      const cos = Math.cos(house.rot);
-      const sin = Math.sin(house.rot);
-      const lx = (dx * cos - dz * sin) / house.scale;
-      const lz = (dx * sin + dz * cos) / house.scale;
-      return Math.abs(lx) < 2.9 && Math.abs(lz) < 2.6;
+      return villageHouseRoomAt(house, x, z) !== null;
     });
+
+  const roomAt = (x: number, z: number): VillageRoom | null => {
+    for (const [houseIndex, { house }] of houseFloors.entries()) {
+      if (burnedEntities.has(`vila:casa:${houseIndex}`)) continue;
+      if (Math.hypot(x - house.x, z - house.z) > 7 * house.scale) continue;
+      const room = villageHouseRoomAt(house, x, z);
+      if (room) return room;
+    }
+    return null;
+  };
 
   const setBurnPose = (
     id: string,
@@ -1059,6 +1218,12 @@ export function* buildVillageSteps(): Generator<void, Village> {
     supportCandidatesAt,
     supportHeightAt,
     insideInterior,
+    roomAt,
+    furnitureState: () => ({
+      modelsLoaded: furnitureModelsLoaded,
+      piecesPlaced: furniturePiecesPlaced,
+      houses: furnitureHouses.length,
+    }),
     signPosition,
     houseDoors,
     litHouses,

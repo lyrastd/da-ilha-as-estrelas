@@ -1340,6 +1340,18 @@ export class Exploration {
     return this.village?.supportHeightAt(x, z, feetY) ?? null;
   }
 
+  /** Cômodo da casa da vila onde o ponto está (v27). */
+  villageRoomAt(x: number, z: number): string | null {
+    return this.village?.roomAt(x, z) ?? null;
+  }
+
+  /** Mobília individual das casas (v27), para a bancada. */
+  villageFurnitureState(): {
+    modelsLoaded: number; piecesPlaced: number; houses: number;
+  } | null {
+    return this.village?.furnitureState() ?? null;
+  }
+
   private buildCave(spot: { x: number; z: number }): void {
     const g = this.caveGroup;
     const y = terrainHeight(spot.x, spot.z);
