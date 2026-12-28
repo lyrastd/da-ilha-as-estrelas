@@ -15,7 +15,8 @@ import type { VillageSupportHit } from './village';
 import { attachNpcFeet, settleNpcFeetPose } from './npc-feet';
 
 /**
- * Moradores da vila (Camada 7 · v10–v13): modelo humano importado
+ * Moradores da vila (Camada 7 · v10–v13; base viva v32):
+ * modelo humano importado
  * livre — Quaternius, "Ultimate Animated Character Pack", CC0
  * (licença conferida na página do autor), enxugado por
  * scripts/enxugar-npcs.py como o braço PSX do jogador. Dois corpos
@@ -557,8 +558,9 @@ export class VillageNpcs {
   private knownIds = new Set<string>();
   /** Morador sob a mira para o rótulo (v13): sem mira, sem nome. */
   private aimedLabelIndex: number | null = null;
-  private otherPositions = this.states.map((state) => ({
+  private otherPositions = this.states.map((state, index) => ({
     x: state.x, z: state.z, planKind: state.plan.kind,
+    index, speedNow: 0,
   }));
   /** Custo medido do update (ms, média móvel) para a bancada. */
   updateMs = 0;
@@ -827,6 +829,7 @@ export class VillageNpcs {
       entry.x = state.x;
       entry.z = state.z;
       entry.planKind = state.plan.kind;
+      entry.speedNow = state.speedNow;
     });
     this.states.forEach((state, i) => {
       const visual = this.visuals[i];
@@ -864,11 +867,26 @@ export class VillageNpcs {
           Math.random, world,
         );
         const distNow = Math.hypot(state.x - player.x, state.z - player.z);
+        // Sons da base viva (v32): cada reação/ação soa pelo
+        // gesto real — alerta na ameaça percebida, presença no
+        // social, porta/beber/comer/descansar na ação corporal.
         if (events.reaction && distNow < 30) {
-          sounds.npcGreet(
-            { x: state.x, z: state.z },
-            NPC_DEFINITIONS[i].model === 'mulher',
-          );
+          const female = NPC_DEFINITIONS[i].model === 'mulher';
+          if (events.reaction === 'fugir'
+            || events.reaction === 'abrigo') {
+            sounds.npcAlert({ x: state.x, z: state.z }, female);
+          } else if (events.reaction === 'cumprimentar'
+            || events.reaction === 'observar') {
+            sounds.npcGreet({ x: state.x, z: state.z }, female);
+          }
+        }
+        if (events.action && distNow < 30) {
+          const female = NPC_DEFINITIONS[i].model === 'mulher';
+          const at = { x: state.x, z: state.z };
+          if (events.action === 'porta') sounds.npcDoor(at);
+          else if (events.action === 'beber') sounds.npcDrink(at);
+          else if (events.action === 'comer') sounds.npcEat(at);
+          else sounds.npcRest(at, female);
         }
         if (events.greeted && distNow < 30) {
           sounds.npcGreet(
@@ -1107,7 +1125,38 @@ não cone largo) e dentro do alcance ajustado. Separada da
           suspicion: Number(state.suspicion.toFixed(2)),
           clip: visual?.current ?? null,
           plan: state.plan.kind,
+          planReason: state.plan.reason,
           alert: Number(state.alert.toFixed(2)),
+          mindState: state.mind.state,
+          fear: Number(state.mind.fear.toFixed(2)),
+          needs: {
+            fatigue: Number(state.mind.needs.fatigue.toFixed(2)),
+            hunger: Number(state.mind.needs.hunger.toFixed(2)),
+            thirst: Number(state.mind.needs.thirst.toFixed(2)),
+            loneliness: Number(state.mind.needs.loneliness.toFixed(2)),
+            insecurity: Number(state.mind.needs.insecurity.toFixed(2)),
+          },
+          perception: {
+            focus: state.mind.perception.focus,
+            species: state.mind.perception.species,
+            threat: Number(state.mind.perception.threat.toFixed(2)),
+            age: Number(Math.min(999, state.mind.perception.age).toFixed(1)),
+          },
+          memory: {
+            playerFamiliarity: Number(
+              state.mind.memory.playerFamiliarity.toFixed(2)),
+            playerTrust: Number(state.mind.memory.playerTrust.toFixed(2)),
+            conversations: state.mind.memory.conversations,
+            lastDangerSpecies: state.mind.memory.lastDangerSpecies,
+          },
+          learning: {
+            dangerCaution: { ...state.mind.learning.dangerCaution },
+            doorUses: state.mind.learning.doorUses,
+            shelterUses: state.mind.learning.shelterUses,
+          },
+          insideHouse: state.mind.insideHouse,
+          room: state.mind.room,
+          navPoints: state.navQueue.length,
         };
       }),
     };

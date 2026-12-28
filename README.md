@@ -3073,3 +3073,36 @@ flexível com grade de vértices a cada ~0,6 m ao longo e
 praça em disco radial flexível pelo mesmo princípio (o
 cilindro plano enterrava até ~0,28 m na borda). Desenho e
 apoio do pé leem a mesma grade interpolada. Selo Camada 7 · v31.
+
+## Camada 7 · v32 — portas comunicadas e base viva dos moradores
+
+Desenho aprovado pelo Thiago, nesta ordem. 1) Construções
+comunicam ao jogo as coordenadas das portas em relação à
+posição/ângulo da construção (`src/building-doors.ts`): a casa
+declara cinco portas na planta (frente rua↔sala e internas
+sala↔cozinha, cozinha↔banheiro, quarto↔banheiro, sala↔quarto)
+e o jogo identifica cada uma no mundo pela pose, escala e
+espelho — centro do vão, largura, rumo de saída, ponto livre
+dos dois lados e cômodos ligados. Vila, rotas dos moradores e
+interação leem a mesma porta do registro; girar/mover a casa
+move as portas junto. 2) Base viva dos NPCs: cada morador tem
+personalidade (sociabilidade, curiosidade, cautela,
+diligência), necessidades (fadiga, fome, sede, solidão,
+insegurança), medo, memória (familiaridade/confiança no
+jogador, conversas, último perigo, lugares frequentados) e
+aprendizado (cautela por espécie, uso de portas e de abrigo),
+tudo salvo no save. Percepção avalia o comportamento do bicho
+— espécie, distância, aproximação, agitação, ataque, fuga —
+não só a espécie: hostil calmo longe gera cautela/distância de
+respeito, vindo ou atacando gera fuga para dentro da própria
+casa pelas portas conhecidas. Chuva abriga dentro de casa,
+noite recolhe até o quarto pelos cômodos, sede/fome/fadiga/
+solidão viram ação corporal (beber no poço/cozinha, comer na
+banca/cozinha, descansar, procurar outro morador). A
+consciência aparece nas ações conforme estados e percepções,
+não em falas. Corrigido o morador travado em "fugindo do
+perigo" parado sem interação: conversa só é bloqueada com
+ameaça fresca e forte sustentando o medo; perigo passado ou
+abrigado parado volta a conversar, e o plano de fuga expira.
+Sons novos no gesto real: alerta, porta cruzada, beber, comer
+e descansar. Selo Camada 7 · v32.

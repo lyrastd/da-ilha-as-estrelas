@@ -2131,6 +2131,78 @@ class SoundEngine {
     });
   }
 
+  /**
+   * Alerta do morador (v32): ele percebeu ameaça de verdade e
+   * muda de plano — chamada curta e tensa, no evento real da
+   * percepção, nunca em temporizador.
+   */
+  npcAlert(pos: SoundPos, female: boolean): void {
+    const base = female ? 523 : 349;
+    const v = this.variant('npc-alerta', 3);
+    this.tone('npc-alerta', {
+      freq: base * (0.96 + v * 0.05), slideTo: base * 1.3,
+      dur: 0.16, gain: 0.055, type: 'triangle', pos, range: 30,
+    });
+    this.tone('npc-alerta', {
+      freq: base * 1.32, slideTo: base * 1.18,
+      dur: 0.2, gain: 0.045, type: 'triangle',
+      delay: 0.15, pos, range: 30,
+    });
+  }
+
+  /**
+   * Morador cruzando porta conhecida (v32): folha rangendo e
+   * trinco ao passar pelo limiar na rota espacial dele.
+   */
+  npcDoor(pos: SoundPos): void {
+    const v = this.variant('npc-porta', 4);
+    this.noise('npc-porta', {
+      dur: 0.34, freq: 560 + v * 70, sweepTo: 880 + v * 60,
+      type: 'bandpass', q: 6, gain: 0.06, pos, range: 24,
+    });
+    this.tone('npc-porta', {
+      freq: 165, dur: 0.18, gain: 0.04, type: 'triangle',
+      slideTo: 124, delay: 0.26, pos, range: 24,
+    });
+  }
+
+  /** Morador bebendo (v32): goles no poço/cozinha, no gesto. */
+  npcDrink(pos: SoundPos): void {
+    const v = this.variant('npc-beber', 3);
+    for (let i = 0; i < 3; i++) {
+      this.noise('npc-beber', {
+        dur: 0.14, freq: 900 + v * 120 - i * 90,
+        sweepTo: 620, type: 'bandpass', q: 3,
+        gain: 0.035, delay: i * 0.34, pos, range: 16,
+      });
+    }
+  }
+
+  /** Morador comendo (v32): mordidas curtas na banca/cozinha. */
+  npcEat(pos: SoundPos): void {
+    const v = this.variant('npc-comer', 4);
+    for (let i = 0; i < 3; i++) {
+      this.noise('npc-comer', {
+        dur: 0.09, freq: 1500 + v * 160, sweepTo: 800,
+        type: 'bandpass', q: 2, gain: 0.03,
+        delay: i * 0.52, pos, range: 14,
+      });
+    }
+  }
+
+  /** Morador descansando (v32): suspiro e tecido assentando. */
+  npcRest(pos: SoundPos, female: boolean): void {
+    const base = female ? 330 : 220;
+    this.noise('npc-descansar', {
+      dur: 0.5, freq: 700, sweepTo: 380, type: 'lowpass',
+      gain: 0.035, pos, range: 16,
+    });
+    this.tone('npc-descansar', {
+      freq: base, slideTo: base * 0.82, dur: 0.55,
+      gain: 0.028, type: 'sine', delay: 0.08, pos, range: 16,
+    });
+  }
+
   /** Porta de casa da vila: madeira rangendo ao interagir. */
   villageDoor(pos?: SoundPos): void {
     this.noise('vila-porta', {

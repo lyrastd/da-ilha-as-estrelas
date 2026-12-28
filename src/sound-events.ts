@@ -124,6 +124,11 @@ export const SOUND_EVENTS = [
   // carinho, ronrono, resposta, cheirada, recuo e plaquinha
   'bicho-carinho', 'bicho-ronrono', 'bicho-resposta',
   'bicho-cheirando', 'bicho-recuo', 'coleira-plaquinha',
+  // Camada 7 · v32: base viva dos moradores — alerta ao
+  // perceber ameaça, porta cruzada na rota espacial, beber,
+  // comer e descansar nas ações das necessidades
+  'npc-alerta', 'npc-porta', 'npc-beber', 'npc-comer',
+  'npc-descansar',
   // Camada 7 · v26: cana de leme do barco a remo/jangada
   // rangendo no movimento real da direção
   'barco-cana-leme',

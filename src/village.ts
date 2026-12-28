@@ -11,6 +11,7 @@ import {
 import {
   buildFurniturePiece, loadFurnitureModels,
 } from './furniture-models';
+import { villageHouseDoors } from './building-doors';
 import {
   discGrid, discGridHeightAt,
   sidewalkGrid, sidewalkGridHeightAt,
@@ -844,7 +845,10 @@ export function* buildVillageSteps(): Generator<void, Village> {
     const houseColliders = villageHouseColliders(house, floorY);
     colliders.push(...houseColliders);
     registerColliders(`vila:casa:${houseIndex}`, houseColliders);
-    const door = rotateLocal(house, plan.doorX, plan.halfDepth);
+    // Porta identificada pelo registro da construção (v32):
+    // a casa comunica a planta, o jogo resolve no mundo pela
+    // pose/ângulo — interagível e NPC leem a mesma porta.
+    const door = villageHouseDoors(house, houseIndex)[0];
     houseDoors.push(new THREE.Vector3(door.x, floorY + 1.25 * s, door.z));
     yield;
   }
