@@ -364,6 +364,18 @@ export interface NpcState {
   socialCooldown: number;
   /** Conversando com o jogador (v12): parado, olhando para ele. */
   talkT: number;
+  /**
+   * Desvio comprometido (v31): lado escolhido para contornar a
+   * colisão à frente (-1/+1, 0 = nenhum) e tempo de compromisso.
+   * Sem compromisso, as tangentes dos círculos de uma parede se
+   * cancelam e o morador nada contra ela no equilíbrio.
+   */
+  detourSide: number;
+  detourT: number;
+  /** Escape forçado após travar: ângulo mínimo de desvio (s). */
+  escapeT: number;
+  /** Tempo andando quase sem sair do lugar (recalcular). */
+  stuckT: number;
 }
 
 export interface NpcObstacle { x: number; z: number; radius: number }
@@ -398,6 +410,10 @@ export function createNpcState(defIndex: number): NpcState {
     alert: 0,
     socialCooldown: 0,
     talkT: 0,
+    detourSide: 0,
+    detourT: 0,
+    escapeT: 0,
+    stuckT: 0,
   };
 }
 
@@ -720,6 +736,10 @@ export function advanceNpc(
         state.target = def.route[state.routeIndex];
       }
       state.mode = 'andando';
+      state.detourSide = 0;
+      state.detourT = 0;
+      state.escapeT = 0;
+      state.stuckT = 0;
       target = planTarget ?? NPC_WAYPOINTS[night ? def.home : state.target];
     } else {
       return events;
@@ -733,6 +753,10 @@ export function advanceNpc(
   if (dist < 0.42) {
     state.x = target.x;
     state.z = target.z;
+    state.detourSide = 0;
+    state.detourT = 0;
+    state.escapeT = 0;
+    state.stuckT = 0;
     if (planTarget) {
       state.mode = 'parado';
       state.timer = state.plan.kind === 'fugir' ? 2.5 : 5;
@@ -748,71 +772,134 @@ export function advanceNpc(
     }
     return events;
   }
-  let vx = dx / dist;
-  let vz = dz / dist;
-  const dirX = vx;
-  const dirZ = vz;
-  for (const obstacle of obstacles) {
-    const ox = state.x - obstacle.x;
-    const oz = state.z - obstacle.z;
-    const od = Math.hypot(ox, oz);
-    const clear = obstacle.radius + NPC_RADIUS + 0.38;
-    if (od <= 0.001) continue;
-    if (od < clear) {
-      const push = (clear - od) / clear * 1.9;
-      vx += (ox / od) * push;
-      vz += (oz / od) * push;
-    }
-    // Desvio de verdade (v11): obstáculo à frente no rumo do
-    // destino ganha componente tangencial — contorna o poço/
-    // banca/casa em vez de nadar contra ele no equilíbrio da
-    // repulsão radial. Lado pelo sinal do cruzamento (caminho
-    // mais curto); de frente exata, lado fixo por morador quebra
-    // a simetria.
-    const ahead = -(ox * dirX + oz * dirZ);
-    const lateral = Math.abs(ox * dirZ - oz * dirX);
-    if (ahead > 0 && od < clear + 1.6 && lateral < clear + 0.35) {
-      let side = Math.sign(ox * dirZ - oz * dirX);
-      if (side === 0) side = state.defIndex % 2 === 0 ? 1 : -1;
-      const near = 1 - Math.max(0, od - clear) / 1.6;
-      const tangent = (0.55 + near * 1.5)
-        * (1 - lateral / (clear + 0.35) * 0.45);
-      // Tangente ao redor do obstáculo, no sentido do contorno.
-      vx += (-oz / od) * side * tangent;
-      vz += (ox / od) * side * tangent;
-    }
-  }
-  for (const other of others) {
-    const ox = state.x - other.x;
-    const oz = state.z - other.z;
-    const od = Math.hypot(ox, oz);
-    if (od > 0.001 && od < 1.05) {
-      const push = (1.05 - od) * 1.6;
-      vx += (ox / od) * push;
-      vz += (oz / od) * push;
-      // De frente um para o outro: desvia de lado, sem nadar.
-      const side = Math.sign(ox * dirZ - oz * dirX)
-        || (state.defIndex % 2 === 0 ? 1 : -1);
-      vx += (-oz / od) * side * 0.7;
-      vz += (ox / od) * side * 0.7;
-    }
-  }
-  // Jogador no caminho: contorna, não atravessa nem empurra.
-  {
-    const ox = state.x - player.x;
-    const oz = state.z - player.z;
-    const od = Math.hypot(ox, oz);
-    if (od > 0.001 && od < 1.15) {
-      const push = (1.15 - od) * 2.0;
-      vx += (ox / od) * push;
-      vz += (oz / od) * push;
-    }
-  }
-  const vlen = Math.hypot(vx, vz) || 1;
+  const dirX = dx / dist;
+  const dirZ = dz / dist;
   const speed = def.speed * (night ? 0.85 : 1)
     * (state.plan.kind === 'fugir' ? 1.75
       : state.plan.kind === 'abrigo' ? 1.3 : 1)
     * Math.min(1, 0.35 + dist / 1.6);
+  // Desvio com sonda à frente e lado comprometido (v31,
+  // apontado pelo Thiago: NPC andando contra parede). Antes,
+  // repulsão radial + tangente por círculo se cancelavam numa
+  // parede de colisores alinhados e o morador nadava contra
+  // ela. Agora ele SONDA o rumo desejado: se uma colisão está
+  // bem em frente dentro do alcance da sonda, escolhe o lado
+  // de contorno uma vez (o de melhor saída) e se compromete
+  // com ele até o rumo ao destino liberar — recalculando a
+  // direção a cada passo dentro do lado escolhido. Travou
+  // mesmo assim (canto côncavo, destino cercado), o lado vira
+  // e o escape força ângulo aberto por um instante.
+  state.detourT = Math.max(0, state.detourT - dt);
+  state.escapeT = Math.max(0, state.escapeT - dt);
+  const margin = dist < 1.4 ? 0.03 : 0.12;
+  const lookahead = Math.min(dist, 1.7 + speed * 0.85);
+  // Distância até a primeira colisão na direção sondada
+  // (Infinity = livre no alcance da sonda). Corpos de outros
+  // moradores e do jogador contam como colisão à frente.
+  const probeHit = (px: number, pz: number): number => {
+    let hit = Infinity;
+    const test = (ox: number, oz: number, radius: number): void => {
+      const relX = ox - state.x;
+      const relZ = oz - state.z;
+      const expanded = radius + NPC_RADIUS + margin;
+      const t = relX * px + relZ * pz;
+      if (t < -expanded || t > lookahead + expanded) return;
+      const perp2 = relX * relX + relZ * relZ - t * t;
+      if (perp2 >= expanded * expanded) return;
+      const entry = Math.max(
+        0, t - Math.sqrt(expanded * expanded - perp2),
+      );
+      if (entry < hit) hit = entry;
+    };
+    for (const obstacle of obstacles) {
+      test(obstacle.x, obstacle.z, obstacle.radius);
+    }
+    for (const other of others) test(other.x, other.z, NPC_RADIUS);
+    test(player.x, player.z, 0.36);
+    return hit;
+  };
+  const rotate = (angle: number): { x: number; z: number } => {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    return {
+      x: dirX * cos + dirZ * sin,
+      z: dirZ * cos - dirX * sin,
+    };
+  };
+  interface DetourCandidate {
+    x: number; z: number; angle: number; hit: number; score: number;
+  }
+  const bestOnSide = (side: number): DetourCandidate => {
+    let best: DetourCandidate | null = null;
+    for (const deg of [18, 32, 46, 60, 75, 90, 108, 128]) {
+      if (state.escapeT > 0 && deg < 60) continue;
+      const angle = side * deg * Math.PI / 180;
+      const dir = rotate(angle);
+      const hit = probeHit(dir.x, dir.z);
+      // Livre vence bloqueado; entre livres, menor desvio;
+      // entre bloqueados, quem anda mais antes de bater.
+      const score = -Math.abs(angle) * 1.4
+        + (hit === Infinity ? 0 : hit * 0.55 - 5);
+      if (!best || score > best.score) {
+        best = { x: dir.x, z: dir.z, angle, hit, score };
+      }
+    }
+    return best!;
+  };
+  let vx = dirX;
+  let vz = dirZ;
+  const desiredHit = probeHit(dirX, dirZ);
+  if (desiredHit !== Infinity || state.escapeT > 0) {
+    if (state.detourSide === 0 || state.detourT <= 0) {
+      // Escolhe o lado uma vez, pelo melhor contorno; empate
+      // quebra pelo morador (não dois de frente no mesmo lado).
+      const left = bestOnSide(-1);
+      const right = bestOnSide(1);
+      const tie = Math.abs(left.score - right.score) < 0.05;
+      state.detourSide = tie
+        ? (state.defIndex % 2 === 0 ? 1 : -1)
+        : (right.score > left.score ? 1 : -1);
+    }
+    let candidate = bestOnSide(state.detourSide);
+    if (candidate.hit < 0.25 && state.escapeT <= 0) {
+      // Lado comprometido fechou de vez e o outro está livre:
+      // recalcula o lado em vez de insistir na parede.
+      const other = bestOnSide(-state.detourSide);
+      if (other.hit === Infinity) {
+        state.detourSide = -state.detourSide;
+        candidate = other;
+      }
+    }
+    vx = candidate.x;
+    vz = candidate.z;
+    // Compromisso renovado enquanto o rumo segue bloqueado:
+    // não troca de lado no meio do contorno.
+    state.detourT = Math.max(state.detourT, 1.2);
+  } else if (state.detourT <= 0) {
+    state.detourSide = 0;
+  }
+  // Separação fina só encostando: não atravessa corpo nem
+  // raspa parede, sem força bastante para equilibrar o rumo
+  // (era esse equilíbrio que prendia o morador na parede).
+  const separate = (ox: number, oz: number, radius: number): void => {
+    const relX = state.x - ox;
+    const relZ = state.z - oz;
+    const od = Math.hypot(relX, relZ);
+    const clear = radius + NPC_RADIUS + 0.08;
+    if (od > 0.001 && od < clear) {
+      const push = (clear - od) / clear * 0.45;
+      vx += (relX / od) * push;
+      vz += (relZ / od) * push;
+    }
+  };
+  for (const obstacle of obstacles) {
+    separate(obstacle.x, obstacle.z, obstacle.radius);
+  }
+  for (const other of others) separate(other.x, other.z, NPC_RADIUS);
+  separate(player.x, player.z, 0.36);
+  const vlen = Math.hypot(vx, vz) || 1;
+  const beforeX = state.x;
+  const beforeZ = state.z;
   const stepX = (vx / vlen) * speed * dt;
   const stepZ = (vz / vlen) * speed * dt;
   state.x += stepX;
@@ -827,6 +914,23 @@ export function advanceNpc(
       state.x = obstacle.x + (ox / od) * min;
       state.z = obstacle.z + (oz / od) * min;
     }
+  }
+  // Travou andando (quase sem sair do lugar com destino longe):
+  // vira o lado do contorno e força escape aberto — recalcular
+  // a direção em vez de continuar contra a colisão.
+  const moved = Math.hypot(state.x - beforeX, state.z - beforeZ);
+  if (dist > 0.9 && moved < speed * dt * 0.3) {
+    state.stuckT += dt;
+    if (state.stuckT > 0.55) {
+      state.detourSide = state.detourSide !== 0
+        ? -state.detourSide
+        : (state.defIndex % 2 === 0 ? 1 : -1);
+      state.detourT = 3;
+      state.escapeT = 1.1;
+      state.stuckT = 0;
+    }
+  } else {
+    state.stuckT = Math.max(0, state.stuckT - dt * 2);
   }
   state.speedNow = speed;
   turnToward(state, Math.atan2(vx, vz), dt);

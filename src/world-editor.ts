@@ -1,5 +1,5 @@
 /**
- * Editor de mundo arrastar e soltar (Camada 7 · v30, desenho
+ * Editor de mundo arrastar e soltar (Camada 7 · v31, desenho
  * aprovado pelo Thiago) — lógica pura, sem Three e sem DOM.
  *
  * O editor mostra a vila e as duas ilhas, deixa arrastar casas,
@@ -419,7 +419,7 @@ export interface WorldEditorAreaDelta {
 
 export interface WorldEditorDelta {
   editor: 'mundo-arrastar-e-soltar';
-  versao: 'Camada 7 · v30';
+  versao: 'Camada 7 · v31';
   observacao: string;
   areas: Partial<Record<WorldEditorArea, WorldEditorAreaDelta>>;
 }
@@ -515,7 +515,7 @@ export function worldEditorExportDelta(
   }
   return {
     editor: 'mundo-arrastar-e-soltar',
-    versao: 'Camada 7 · v30',
+    versao: 'Camada 7 · v31',
     observacao: 'Somente as informações modificadas (delta). '
       + 'Nada disto está aplicado no jogo; aplicar só depois de colar no chat.',
     areas: kept,

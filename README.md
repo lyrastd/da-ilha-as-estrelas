@@ -3054,3 +3054,22 @@ a mira do rótulo de nome do morador ficou precisa: só com o
 raio sobre o corpo (largura e altura reais), o mais próximo
 na linha vence — cone largo de direção geral não acende mais
 o nome (margem maior no toque). Selo Camada 7 · v30.
+
+## Camada 7 · v31 — NPC contorna parede e calçada flexível
+
+Apontado pelo Thiago: moradores ainda andando contra paredes
+e calçadas (inclusive a central) cobertas pelo chão conforme a
+topologia. NPC: sonda à frente no rumo desejado — colisão bem
+em frente dentro do alcance escolhe o lado de contorno uma vez
+(o de melhor saída) e o morador se compromete com ele até o
+rumo liberar, recalculando a direção a cada passo dentro do
+lado; lado fechado de vez com o outro livre recalcula, e
+travamento andando vira o lado com escape aberto. Era o
+equilíbrio repulsão radial × tangente por círculo que prendia
+o morador na parede de colisores alinhados. Calçadas: fita
+flexível com grade de vértices a cada ~0,6 m ao longo e
+~0,55 m através da largura, cada vértice assentado no terreno
+(+0,11 m), saia lateral/de topo descendo abaixo do chão;
+praça em disco radial flexível pelo mesmo princípio (o
+cilindro plano enterrava até ~0,28 m na borda). Desenho e
+apoio do pé leem a mesma grade interpolada. Selo Camada 7 · v31.

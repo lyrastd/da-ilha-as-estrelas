@@ -12,9 +12,12 @@ import {
   buildFurniturePiece, loadFurnitureModels,
 } from './furniture-models';
 import {
+  discGrid, discGridHeightAt,
+  sidewalkGrid, sidewalkGridHeightAt,
   VILLAGE_BARRELS, VILLAGE_CLEARING_HOUSES, VILLAGE_CRATES,
   VILLAGE_GARDENS, VILLAGE_LAMPS, VILLAGE_SHIP_BERTHS,
   VILLAGE_SIDEWALKS, VILLAGE_STALLS,
+  type DiscGrid, type LayoutSegment, type SidewalkGrid,
 } from './world-layout';
 
 /**
@@ -164,13 +167,12 @@ export interface Village {
 }
 
 /**
- * Superfície pisável da praça e dos caminhos (Camada 7 · v11):
- * o disco da praça e as caixas dos caminhos nascem acima do
- * terreno cru (praça +0,12 no centro, caminho +0,09 sobre o
- * trecho) — quem lê só o terreno afunda até meia canela neles.
- * Devolve a altura do topo onde (x,z) está sobre praça/caminho,
- * ou null fora deles. Mesmos trechos desenhados em
- * buildVillageSteps.
+ * Superfície pisável da praça e dos caminhos (Camada 7 · v11;
+ * calçada flexível na v31): o disco da praça e a fita de cada
+ * calçada nascem acima do terreno cru — quem lê só o terreno
+ * afunda até meia canela neles. Devolve a altura do topo onde
+ * (x,z) está sobre praça/calçada, ou null fora deles. Mesma
+ * grade desenhada em buildVillageSteps (world-layout.ts).
  */
 export function villageSurfaceHeightAt(
   x: number, z: number,
@@ -179,31 +181,20 @@ export function villageSurfaceHeightAt(
   const consider = (y: number) => {
     if (best === null || y > best) best = y;
   };
-  // Disco da praça: cilindro achatado, topo plano no centro+0,12.
-  if (Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z) <= 7.35) {
-    consider(terrainHeight(VILLAGE_CENTER.x, VILLAGE_CENTER.z) + 0.12);
-  }
-  // Trechos finais do delta do Thiago (v30): movidos os dele,
-  // excluídos atalhos e caminhos das casas 1/4/8/9.
-  const segments: Array<[number, number, number, number, number]> =
-    VILLAGE_SIDEWALKS.map((seg) => [seg.x1, seg.z1, seg.x2, seg.z2, seg.width]);
-  for (const [x1, z1, x2, z2, width] of segments) {
-    const length = Math.hypot(x2 - x1, z2 - z1);
-    const steps = Math.max(1, Math.ceil(length / 3));
-    for (let i = 0; i < steps; i++) {
-      const t = (i + 0.5) / steps;
-      const mx = x1 + (x2 - x1) * t;
-      const mz = z1 + (z2 - z1) * t;
-      // Caixa do trecho: meia-largura e meio-comprimento (+folga).
-      const along = ((x - mx) * (x2 - x1) + (z - mz) * (z2 - z1)) / length;
-      const across = Math.abs(
-        (x - mx) * (z2 - z1) - (z - mz) * (x2 - x1),
-      ) / length;
-      if (Math.abs(along) <= length / steps / 2 + 0.13
-        && across <= width / 2) {
-        consider(terrainHeight(mx, mz) + 0.09);
-      }
-    }
+  // Disco flexível da praça (v31): grade radial assentada no
+  // terreno, sem borda enterrada pelo relevo.
+  const plaza = discGridHeightAt(
+    discGrid(VILLAGE_CENTER.x, VILLAGE_CENTER.z, 7.2, terrainHeight),
+    x, z,
+  );
+  if (plaza !== null) consider(plaza);
+  // Trechos finais do delta do Thiago (v30), fita flexível
+  // assentada vértice a vértice no terreno (v31).
+  for (const seg of VILLAGE_SIDEWALKS) {
+    const y = sidewalkGridHeightAt(
+      sidewalkGrid(seg, terrainHeight), x, z,
+    );
+    if (y !== null) consider(y);
   }
   return best;
 }
@@ -347,13 +338,12 @@ export function* buildVillageSteps(): Generator<void, Village> {
   }> = [];
   // Especificações das superfícies pisáveis (v13): nascem junto
   // da geometria e o apoio lê as mesmas medidas/topos.
-  interface PathBox {
-    x: number; z: number; top: number; yaw: number;
-    halfWidth: number; halfLength: number;
-  }
+  // Calçadas flexíveis (v31): grade pré-montada por trecho —
+  // o apoio interpola a mesma malha desenhada, sem reler o
+  // terreno a cada consulta.
   const pathGroups: Array<{
     minX: number; maxX: number; minZ: number; maxZ: number;
-    boxes: PathBox[];
+    grid: SidewalkGrid;
   }> = [];
   const plazaY = terrainHeight(VILLAGE_CENTER.x, VILLAGE_CENTER.z);
   const wellY = plazaY;
@@ -377,45 +367,152 @@ export function* buildVillageSteps(): Generator<void, Village> {
     sag: number; tiltX: number; tiltZ: number;
   }>();
 
-  const pathSegment = (
-    x1: number, z1: number, x2: number, z2: number, width = 2.6,
-  ): void => {
-    const length = Math.hypot(x2 - x1, z2 - z1);
-    const steps = Math.max(1, Math.ceil(length / 3));
-    const group = {
-      minX: Math.min(x1, x2) - width,
-      maxX: Math.max(x1, x2) + width,
-      minZ: Math.min(z1, z2) - width,
-      maxZ: Math.max(z1, z2) + width,
-      boxes: [] as PathBox[],
-    };
-    pathGroups.push(group);
-    for (let i = 0; i < steps; i++) {
-      const t = (i + 0.5) / steps;
-      const x = x1 + (x2 - x1) * t;
-      const z = z1 + (z2 - z1) * t;
-      const yaw = Math.atan2(x2 - x1, z2 - z1);
-      const top = terrainHeight(x, z) + 0.09;
-      group.boxes.push({
-        x, z, top, yaw,
-        halfWidth: width / 2,
-        halfLength: (length / steps + 0.25) / 2,
-      });
-      batch.box(
-        'path', width, 0.09, length / steps + 0.25,
-        x, top - 0.045, z, 0, yaw, 0,
-      );
+  /**
+   * Fita flexível da calçada (v31): topo na grade assentada
+   * no terreno vértice a vértice (curva com o chão ao longo e
+   * através da largura, sem trecho enterrado), saia lateral e
+   * de topo descendo para baixo do terreno — em ladeira a
+   * borda não flutua nem abre fresta. Normais suaves da grade
+   * indexada: a superfície lê como pavimentação contínua.
+   */
+  const pathSegment = (segment: LayoutSegment): void => {
+    const grid = sidewalkGrid(segment, terrainHeight);
+    pathGroups.push({
+      minX: Math.min(segment.x1, segment.x2) - segment.width,
+      maxX: Math.max(segment.x1, segment.x2) + segment.width,
+      minZ: Math.min(segment.z1, segment.z2) - segment.width,
+      maxZ: Math.max(segment.z1, segment.z2) + segment.width,
+      grid,
+    });
+    const rows = grid.alongSteps + 1;
+    const cols = grid.acrossSteps + 1;
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    // Topo da fita.
+    for (let i = 0; i < rows; i++) {
+      for (let j = 0; j < cols; j++) {
+        const p = grid.points[i][j];
+        positions.push(p.x, p.y, p.z);
+        uvs.push(j / grid.acrossSteps, i / grid.alongSteps);
+      }
     }
+    for (let i = 0; i < grid.alongSteps; i++) {
+      for (let j = 0; j < grid.acrossSteps; j++) {
+        const a = i * cols + j;
+        const b = (i + 1) * cols + j;
+        const c = i * cols + j + 1;
+        const d = (i + 1) * cols + j + 1;
+        // Diagonal a→d: a mesma da interpolação do apoio.
+        indices.push(a, d, b, a, c, d);
+      }
+    }
+    // Saia: borda do topo descendo abaixo do terreno local.
+    const skirt = (
+      edge: Array<{ x: number; y: number; z: number }>,
+      flip: boolean,
+    ): void => {
+      const base = positions.length / 3;
+      edge.forEach((p, k) => {
+        positions.push(p.x, p.y, p.z);
+        uvs.push(k / Math.max(1, edge.length - 1), 0);
+        positions.push(
+          p.x, Math.min(p.y - 0.3, terrainHeight(p.x, p.z) - 0.22), p.z,
+        );
+        uvs.push(k / Math.max(1, edge.length - 1), 1);
+      });
+      for (let k = 0; k < edge.length - 1; k++) {
+        const t0 = base + k * 2;
+        const b0 = t0 + 1;
+        const t1 = t0 + 2;
+        const b1 = t0 + 3;
+        if (flip) indices.push(t0, b1, b0, t0, t1, b1);
+        else indices.push(t0, b0, b1, t0, b1, t1);
+      }
+    };
+    skirt(grid.points.map((row) => row[0]), true);
+    skirt(grid.points.map((row) => row[cols - 1]), false);
+    skirt(grid.points[0], false);
+    skirt(grid.points[rows - 1], true);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      'position', new THREE.Float32BufferAttribute(positions, 3),
+    );
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    batch.add('path', geo, 0, 0, 0);
   };
 
-  // Praça e caminhos: porto → praça → casas.
-  batch.cyl(
-    'plaza', 7.2, 7.5, 0.14,
-    VILLAGE_CENTER.x, plazaY + 0.05,
-    VILLAGE_CENTER.z, 0, 0, 0, 20,
+  // Praça e caminhos: porto → praça → casas. Praça em disco
+  // flexível (v31): anéis assentados no terreno + saia na
+  // borda, em vez do cilindro plano que o relevo cobria.
+  const plazaGrid: DiscGrid = discGrid(
+    VILLAGE_CENTER.x, VILLAGE_CENTER.z, 7.2, terrainHeight,
   );
+  {
+    const positions: number[] = [
+      VILLAGE_CENTER.x, plazaGrid.centerY, VILLAGE_CENTER.z,
+    ];
+    const uvs: number[] = [0.5, 0.5];
+    const indices: number[] = [];
+    for (const ring of plazaGrid.rings) {
+      for (const point of ring) {
+        positions.push(point.x, point.y, point.z);
+        uvs.push(
+          0.5 + (point.x - VILLAGE_CENTER.x) / 14.4,
+          0.5 + (point.z - VILLAGE_CENTER.z) / 14.4,
+        );
+      }
+    }
+    const at = (ring: number, sector: number): number =>
+      1 + ring * plazaGrid.sectors
+      + ((sector % plazaGrid.sectors) + plazaGrid.sectors)
+        % plazaGrid.sectors;
+    for (let sector = 0; sector < plazaGrid.sectors; sector++) {
+      // Leque do centro (normal para cima) e quads dos anéis
+      // com diagonal innerA→outerB, a mesma do apoio.
+      indices.push(0, at(0, sector + 1), at(0, sector));
+      for (let ring = 1; ring < plazaGrid.ringSteps; ring++) {
+        const innerA = at(ring - 1, sector);
+        const innerB = at(ring - 1, sector + 1);
+        const outerA = at(ring, sector);
+        const outerB = at(ring, sector + 1);
+        indices.push(innerA, outerB, outerA, innerA, innerB, outerB);
+      }
+    }
+    // Saia da borda descendo abaixo do terreno local.
+    const outer = plazaGrid.rings[plazaGrid.ringSteps - 1];
+    const skirtBase = positions.length / 3;
+    outer.forEach((point, sector) => {
+      positions.push(point.x, point.y, point.z);
+      uvs.push(sector / plazaGrid.sectors, 0);
+      positions.push(
+        point.x,
+        Math.min(point.y - 0.3, terrainHeight(point.x, point.z) - 0.22),
+        point.z,
+      );
+      uvs.push(sector / plazaGrid.sectors, 1);
+    });
+    for (let sector = 0; sector < plazaGrid.sectors; sector++) {
+      const next = (sector + 1) % plazaGrid.sectors;
+      const t0 = skirtBase + sector * 2;
+      const b0 = t0 + 1;
+      const t1 = skirtBase + next * 2;
+      const b1 = t1 + 1;
+      indices.push(t0, b1, b0, t0, t1, b1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      'position', new THREE.Float32BufferAttribute(positions, 3),
+    );
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    batch.add('plaza', geo, 0, 0, 0);
+  }
   for (const seg of VILLAGE_SIDEWALKS) {
-    pathSegment(seg.x1, seg.z1, seg.x2, seg.z2, seg.width);
+    pathSegment(seg);
   }
 
   // Poço da praça.
@@ -978,22 +1075,17 @@ export function* buildVillageSteps(): Generator<void, Village> {
         ? point : null;
     };
 
-    // Praça: topo plano r≤7,2 e saia inclinada até a base 7,5.
-    const plazaDist = Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z);
-    if (plazaDist <= 7.5) {
-      const drop = plazaDist <= 7.2
-        ? 0 : ((plazaDist - 7.2) / 0.3) * 0.14;
-      add(plazaY + 0.12 - drop, 'praca');
-    }
-    // Calçadas/caminhos: a caixa exata de cada trecho desenhado.
+    // Praça flexível (v31): topo da grade radial desenhada.
+    const plazaTop = discGridHeightAt(plazaGrid, x, z);
+    if (plazaTop !== null) add(plazaTop, 'praca');
+    // Calçadas/caminhos (v31): topo interpolado da fita
+    // flexível desenhada — o pé acompanha a curvatura do chão
+    // em vez de pisar no plano da caixa antiga.
     for (const group of pathGroups) {
       if (x < group.minX || x > group.maxX
         || z < group.minZ || z > group.maxZ) continue;
-      for (const box of group.boxes) {
-        if (inRect(box.x, box.z, box.yaw, box.halfWidth, box.halfLength)) {
-          add(box.top, 'calcada');
-        }
-      }
+      const y = sidewalkGridHeightAt(group.grid, x, z);
+      if (y !== null) add(y, 'calcada');
     }
     // Poço: borda de pedra sempre; balde/telhado somem queimados.
     const wellDist = Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z);

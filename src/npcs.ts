@@ -851,9 +851,14 @@ export class VillageNpcs {
         const others = this.otherPositions.filter(
           (_, j) => j !== i && j < this.settings.population,
         );
-        const nearObstacles = obstacles.filter((obstacle) =>
-          Math.hypot(obstacle.x - state.x, obstacle.z - state.z)
-            < obstacle.radius + 2.4);
+        // Alcance da sonda de desvio (v31): colisão bem em
+        // frente entra antes de encostar, para contornar.
+        const nearObstacles = obstacles.filter((obstacle) => {
+          const reach = obstacle.radius + 3.8;
+          const dx = obstacle.x - state.x;
+          const dz = obstacle.z - state.z;
+          return dx * dx + dz * dz < reach * reach;
+        });
         const events = advanceNpc(
           state, step, player, nearObstacles, others, night,
           Math.random, world,

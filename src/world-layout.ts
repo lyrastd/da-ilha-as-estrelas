@@ -9,9 +9,11 @@
  * - a casa no editor é a pegada 7,6×6,2 m; no jogo a varanda
  *   avança até 4,45 m do centro (antes da escala) e a horta é
  *   item próprio — centro/rotação/escala são os dele;
- * - a calçada no editor é um trecho reto; no jogo ela é
- *   subdividida a cada ~3 m acompanhando o terreno (+0,09 m),
- *   com centro, comprimento, largura e giro dele;
+ * - a calçada no editor é um trecho reto; no jogo ela é uma
+ *   fita flexível subdividida ao longo e através da largura,
+ *   com cada vértice assentado no terreno (+0,11 m) — centro,
+ *   comprimento, largura e giro são os dele (v31: a caixa
+ *   plana de ~3 m era coberta pelo chão nas curvas);
  * - caixa empilhada (vila:caixa:2) guarda a altura da pilha,
  *   que o editor não mostrava; ela não foi modificada;
  * - a árvore vila:procedural:arvore:60 foi para (219,5; 337,5),
@@ -33,6 +35,223 @@ export interface LayoutSegment {
   x2: number;
   z2: number;
   width: number;
+}
+
+/**
+ * Calçada flexível (Camada 7 · v31, apontado pelo Thiago):
+ * antes cada ~3 m era uma caixa plana com o topo na altura do
+ * centro do trecho — onde o terreno curvava para cima dentro
+ * da caixa (ao longo ou através da largura), o chão cobria a
+ * calçada. Agora a calçada é uma fita: grade de vértices a
+ * cada ~0,6 m ao longo e ~0,55 m através, cada vértice com o
+ * topo no terreno daquele ponto + SIDEWALK_LIFT. Visual e
+ * apoio leem a MESMA grade (interpolação triangular idêntica),
+ * então o pé pisa exatamente na superfície desenhada e ela
+ * nunca fica enterrada na curvatura.
+ */
+export const SIDEWALK_LIFT = 0.11;
+export const SIDEWALK_ALONG_STEP = 0.6;
+export const SIDEWALK_ACROSS_STEP = 0.55;
+
+export interface SidewalkGridPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SidewalkGrid {
+  segment: LayoutSegment;
+  length: number;
+  /** Direção unitária do trecho (x1,z1) → (x2,z2). */
+  dirX: number;
+  dirZ: number;
+  /** Perpendicular unitária (lado positivo da largura). */
+  perpX: number;
+  perpZ: number;
+  alongSteps: number;
+  acrossSteps: number;
+  /** Grade [linha ao longo][coluna através], topo da fita. */
+  points: SidewalkGridPoint[][];
+}
+
+/** Monta a grade da fita lendo a altura real do terreno. */
+export function sidewalkGrid(
+  segment: LayoutSegment,
+  heightAt: (x: number, z: number) => number,
+): SidewalkGrid {
+  const dx = segment.x2 - segment.x1;
+  const dz = segment.z2 - segment.z1;
+  const length = Math.max(0.001, Math.hypot(dx, dz));
+  const dirX = dx / length;
+  const dirZ = dz / length;
+  const perpX = -dirZ;
+  const perpZ = dirX;
+  const alongSteps = Math.max(
+    1, Math.ceil(length / SIDEWALK_ALONG_STEP),
+  );
+  const acrossSteps = Math.max(
+    1, Math.ceil(segment.width / SIDEWALK_ACROSS_STEP),
+  );
+  const points: SidewalkGridPoint[][] = [];
+  for (let i = 0; i <= alongSteps; i++) {
+    const along = (i / alongSteps) * length;
+    const row: SidewalkGridPoint[] = [];
+    for (let j = 0; j <= acrossSteps; j++) {
+      const across = (j / acrossSteps - 0.5) * segment.width;
+      const x = segment.x1 + dirX * along + perpX * across;
+      const z = segment.z1 + dirZ * along + perpZ * across;
+      row.push({ x, y: heightAt(x, z) + SIDEWALK_LIFT, z });
+    }
+    points.push(row);
+  }
+  return {
+    segment, length, dirX, dirZ, perpX, perpZ,
+    alongSteps, acrossSteps, points,
+  };
+}
+
+/**
+ * Topo da fita em (x,z) pela grade pré-montada, ou null fora
+ * do trecho. A interpolação é a dos triângulos desenhados
+ * (diagonal de (i,j) para (i+1,j+1) em cada célula).
+ */
+export function sidewalkGridHeightAt(
+  grid: SidewalkGrid, x: number, z: number,
+): number | null {
+  const relX = x - grid.segment.x1;
+  const relZ = z - grid.segment.z1;
+  const half = grid.segment.width / 2;
+  const alongRaw = relX * grid.dirX + relZ * grid.dirZ;
+  const acrossRaw = relX * grid.perpX + relZ * grid.perpZ;
+  if (alongRaw < -1e-6 || alongRaw > grid.length + 1e-6
+    || acrossRaw < -half - 1e-6 || acrossRaw > half + 1e-6) {
+    return null;
+  }
+  const along = Math.min(grid.length, Math.max(0, alongRaw));
+  const across = Math.min(half, Math.max(-half, acrossRaw));
+  const u = Math.min(
+    grid.alongSteps - 1e-9, (along / grid.length) * grid.alongSteps,
+  );
+  const v = Math.min(
+    grid.acrossSteps - 1e-9,
+    ((across + half) / grid.segment.width) * grid.acrossSteps,
+  );
+  const i = Math.floor(u);
+  const j = Math.floor(v);
+  const fu = u - i;
+  const fv = v - j;
+  const a = grid.points[i][j].y;
+  const b = grid.points[i + 1][j].y;
+  const c = grid.points[i][j + 1].y;
+  const d = grid.points[i + 1][j + 1].y;
+  // Triângulos (a,b,d) e (a,d,c): a mesma diagonal do desenho.
+  return fu >= fv
+    ? a + (b - a) * fu + (d - b) * fv
+    : a + (d - c) * fu + (c - a) * fv;
+}
+
+/**
+ * Disco flexível da praça (v31): o cilindro plano antigo tinha
+ * o topo na altura do centro +0,12 — na borda o terreno sobe
+ * até ~0,28 m acima disso e cobria a praça (e a calçada
+ * central que a cruza). Grade radial (anéis × setores) com
+ * cada vértice no terreno + lift, igual à fita da calçada;
+ * apoio interpola os mesmos triângulos desenhados.
+ */
+export interface DiscGrid {
+  cx: number;
+  cz: number;
+  radius: number;
+  ringSteps: number;
+  sectors: number;
+  centerY: number;
+  /** Anéis 1..ringSteps, cada um com `sectors` vértices. */
+  rings: SidewalkGridPoint[][];
+}
+
+export function discGrid(
+  cx: number, cz: number, radius: number,
+  heightAt: (x: number, z: number) => number,
+  lift = 0.12,
+): DiscGrid {
+  const ringSteps = Math.max(1, Math.ceil(radius / 0.6));
+  const sectors = 56;
+  const rings: SidewalkGridPoint[][] = [];
+  for (let ring = 1; ring <= ringSteps; ring++) {
+    const r = (ring / ringSteps) * radius;
+    const row: SidewalkGridPoint[] = [];
+    for (let s = 0; s < sectors; s++) {
+      const angle = (s / sectors) * Math.PI * 2;
+      const x = cx + Math.cos(angle) * r;
+      const z = cz + Math.sin(angle) * r;
+      row.push({ x, y: heightAt(x, z) + lift, z });
+    }
+    rings.push(row);
+  }
+  return {
+    cx, cz, radius, ringSteps, sectors,
+    centerY: heightAt(cx, cz) + lift, rings,
+  };
+}
+
+/** Topo do disco em (x,z), ou null fora do raio. */
+export function discGridHeightAt(
+  grid: DiscGrid, x: number, z: number,
+): number | null {
+  const dx = x - grid.cx;
+  const dz = z - grid.cz;
+  const dist = Math.hypot(dx, dz);
+  if (dist > grid.radius + 1e-6) return null;
+  if (dist < 1e-9) return grid.centerY;
+  let angle = Math.atan2(dz, dx);
+  if (angle < 0) angle += Math.PI * 2;
+  const sectorFloat = (angle / (Math.PI * 2)) * grid.sectors;
+  const sector = Math.floor(sectorFloat) % grid.sectors;
+  const next = (sector + 1) % grid.sectors;
+  const ringFloat = Math.min(
+    grid.ringSteps - 1e-9, (dist / grid.radius) * grid.ringSteps,
+  );
+  const ring = Math.floor(ringFloat);
+  // Triângulo desenhado que contém o ponto, interpolado por
+  // baricentro no plano — apoio e desenho são a mesma malha.
+  const center = { x: grid.cx, y: grid.centerY, z: grid.cz };
+  const innerA = ring === 0 ? center : grid.rings[ring - 1][sector];
+  const innerB = ring === 0 ? center : grid.rings[ring - 1][next];
+  const outerA = grid.rings[ring][sector];
+  const outerB = grid.rings[ring][next];
+  const barycentric = (
+    a: SidewalkGridPoint, b: SidewalkGridPoint, c: SidewalkGridPoint,
+  ): number | null => {
+    const denom = (b.z - c.z) * (a.x - c.x)
+      + (c.x - b.x) * (a.z - c.z);
+    if (Math.abs(denom) < 1e-12) return null;
+    const wa = ((b.z - c.z) * (x - c.x)
+      + (c.x - b.x) * (z - c.z)) / denom;
+    const wb = ((c.z - a.z) * (x - c.x)
+      + (a.x - c.x) * (z - c.z)) / denom;
+    const wc = 1 - wa - wb;
+    if (wa < -1e-6 || wb < -1e-6 || wc < -1e-6) return null;
+    return wa * a.y + wb * b.y + wc * c.y;
+  };
+  // Ponto sobre o arco entre vértices cai fora do triângulo
+  // desenhado (corda): interpola polar em vez de cair para o
+  // centro/borda, que afundaria o pé na divisa dos anéis.
+  const sectorFrac = sectorFloat - Math.floor(sectorFloat);
+  const ringFrac = ringFloat - ring;
+  const lerp = (a: number, b: number, t: number): number =>
+    a + (b - a) * t;
+  const polar = lerp(
+    ring === 0 ? grid.centerY : lerp(innerA.y, innerB.y, sectorFrac),
+    lerp(outerA.y, outerB.y, sectorFrac),
+    ringFrac,
+  );
+  if (ring === 0) {
+    return barycentric(center, outerA, outerB) ?? polar;
+  }
+  // Quad do anel com diagonal innerA→outerB (a do desenho).
+  return barycentric(innerA, outerA, outerB)
+    ?? barycentric(innerA, outerB, innerB)
+    ?? polar;
 }
 
 /** Calçadas finais da vila (movidas as dele, excluídos atalhos
