@@ -4529,11 +4529,13 @@ export class Wildlife {
   private perceivedPool: Array<{
     x: number; z: number; species: string;
     hostile: boolean; attacking: boolean; fleeing: boolean;
+    speed: number; heading: number; agitated: boolean;
   }> = [];
 
   perceivedAnimals(): Array<{
     x: number; z: number; species: string;
     hostile: boolean; attacking: boolean; fleeing: boolean;
+    speed: number; heading: number; agitated: boolean;
   }> {
     // Pool reaproveitado (v13): percepção dos moradores lê todo
     // quadro sem alocar filter/map novos; consumo é imediato.
@@ -4546,6 +4548,7 @@ export class Wildlife {
         entry = {
           x: 0, z: 0, species: '',
           hostile: false, attacking: false, fleeing: false,
+          speed: 0, heading: 0, agitated: false,
         };
         this.perceivedPool.push(entry);
       }
@@ -4555,6 +4558,12 @@ export class Wildlife {
       entry.hostile = hostileProfile(a.species) !== null;
       entry.attacking = a.state === 'atacar' || a.aggressionT > 0;
       entry.fleeing = a.state === 'fugir';
+      // Comportamento real para a percepção do morador (v32):
+      // hostil calmo longe não dispara fuga como hostil vindo.
+      entry.speed = a.speed;
+      entry.heading = a.heading;
+      entry.agitated = a.state === 'alerta' || a.state === 'atacar'
+        || a.aggressionT > 0 || a.alertPose > 0.65;
       count++;
     }
     this.perceivedPool.length = count;
