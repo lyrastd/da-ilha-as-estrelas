@@ -121,6 +121,10 @@ import {
 import { creativeStockValue } from './creative';
 import { VILLAGE_SHIPS, type VillageSupportHit } from './village';
 import {
+  VILLAGE_BARRELS, VILLAGE_CRATES, VILLAGE_SHIP_OLD_BERTHS,
+  VILLAGE_STALLS,
+} from './world-layout';
+import {
   buildImportedShip, updateImportedShip,
   type ImportedShipVisual,
 } from './ship-model';
@@ -2875,6 +2879,7 @@ export class ResourceSystem {
     };
     add(this.exploration.wreckPlatformHeightAt(x, z, feetY), 'naufragio');
     add(this.exploration.cabinPlatformHeightAt(x, z, feetY), 'cabana');
+    add(this.exploration.ruinPlatformHeightAt(x, z, feetY), 'ruina');
     if (includeVillage) {
       const village = this.exploration.villageSupportHeightAt(x, z, feetY);
       if (village) candidates.push(village);
@@ -10840,11 +10845,8 @@ export class ResourceSystem {
           meta: { kind: 'village' },
         });
       }
-      const crates: Array<[number, number, number]> = [
-        [-3.8, 72, 0], [-3.8, 73.3, 0], [-3.7, 72.6, 0.95],
-        [3.9, 74, 0], [4.1, 82, 0], [-4.0, 86, 0],
-      ];
-      crates.forEach(([x, z, dy], i) => {
+      VILLAGE_CRATES.forEach((crate, i) => {
+        const { x, z, y: dy } = crate;
         const baseY = z > 78 ? VILLAGE_PORT.deckY + 0.1
           : this.groundHeightAt(x, z);
         desired.push({
@@ -10852,14 +10854,11 @@ export class ResourceSystem {
           x, y: baseY + 0.55 + dy, z, radius: 0.75,
           material: 'madeira-seca', fuelSeconds: 85,
           waterContact: waterAt(x, baseY + 0.1, z),
-          shape: shape(0.46, 0.46, 0.46, i * 0.4, 0.12, 0.78, 'x'),
+          shape: shape(0.46, 0.46, 0.46, crate.rot, 0.12, 0.78, 'x'),
           meta: { kind: 'village' },
         });
       });
-      const barrels: Array<[number, number]> = [
-        [4.2, 70], [4.9, 71.2], [-4.3, 90], [4.3, 94],
-      ];
-      barrels.forEach(([x, z], i) => {
+      VILLAGE_BARRELS.forEach(({ x, z }, i) => {
         const baseY = z > 78 ? VILLAGE_PORT.deckY + 0.1
           : this.groundHeightAt(x, z);
         desired.push({
@@ -10871,15 +10870,13 @@ export class ResourceSystem {
           meta: { kind: 'village' },
         });
       });
-      const stalls: Array<[number, number]> = [
-        [-5.5, 29], [5.5, 29], [-5.5, 40], [5.5, 40],
-      ];
-      stalls.forEach(([x, z], i) => {
+      VILLAGE_STALLS.forEach((stall, i) => {
+        const { x, z } = stall;
         desired.push({
           id: `vila:banca:${i}`, label: 'Banca da feira',
           x, y: this.groundHeightAt(x, z) + 1.5, z, radius: 1.7,
           material: 'vela', fuelSeconds: 95, waterContact: false,
-          shape: shape(1.45, 0.75, 0.95, 0, 0.04, 0.96, 'x'),
+          shape: shape(1.45, 0.75, 0.95, stall.rot, 0.04, 0.96, 'x'),
           meta: { kind: 'village' },
         });
       });
@@ -13395,6 +13392,20 @@ export class ResourceSystem {
       seen.add(pl.shipIndex);
       return true;
     });
+    // Delta do Thiago (v30): casco ainda atracado na vaga
+    // antiga muda para a vaga nova dele; casco que o jogador
+    // já navegou fica onde está (nada de teleporte).
+    for (const pl of this.placed) {
+      if (pl.kind !== 'navio' || pl.shipIndex === undefined) continue;
+      const old = VILLAGE_SHIP_OLD_BERTHS[pl.shipIndex];
+      const berth = VILLAGE_SHIPS[pl.shipIndex];
+      if (old && berth
+        && Math.hypot(pl.x - old.x, pl.z - old.z) < 0.6
+        && Math.abs(pl.rot) < 0.05) {
+        pl.x = berth.x;
+        pl.z = berth.z;
+      }
+    }
     VILLAGE_SHIPS.forEach((berth, index) => {
       const tank = this.shipTanks.ships[index];
       if (!tank) return;
@@ -18660,7 +18671,7 @@ export class ResourceSystem {
     this.npcs?.updateLabelAim(
       playerPos,
       this.boatAboard || this.deckBoat ? { x: 0, z: 0 } : tmpDir,
-      touch ? 0.45 : 0.82,
+      touch ? 1.9 : 1,
     );
     this.refreshPrompt();
 
@@ -18786,6 +18797,14 @@ export class ResourceSystem {
           if (dy <= 0.4 && (!best || dy < best.dy)) {
             best = { kind: hit.kind, dy };
           }
+        }
+        // Ruína da origem (v30): laje/parede de pedra sob o pé
+        // soa pedra, lido do apoio real dela.
+        const ruinY = this.exploration.ruinPlatformHeightAt(
+          playerPos.x, playerPos.z, feetY,
+        );
+        if (ruinY !== null && Math.abs(ruinY - feetY) <= 0.4) {
+          return 'ruina';
         }
         return best?.kind ?? null;
       })();
