@@ -2974,3 +2974,50 @@ matiz e a paleta da hora segura a claridade; chuva, calor,
 poeira do entardecer, mar aberto e a névoa debaixo d'água
 continuam mandando como antes por cima dela. Selo Camada 7 ·
 v28.
+
+## Camada 7 · v29 — editor de mundo arrastar e soltar; névoa só do corpo ofuscado
+
+Desenho aprovado pelo Thiago: **editor de mundo**
+(`editor-mundo/`, HTML único em `publish/editor-mundo/` via
+`scripts/build-editor-mundo.mjs`, lógica pura em
+`src/world-editor.ts`) para arrastar e soltar casas, calçadas
+e todos os itens da vila e das ilhas — alternando entre Vila,
+Ilha da vila e Ilha do naufrágio, sobre o terreno real de
+cada seed, com árvores/pedras procedurais nos pontos gerados
+de verdade. Ferramentas: mover/selecionar arrastando (o item
+assenta no nível do chão onde soltar; embarcação na água,
+píer no convés), adicionar uma vez, adicionar continuamente
+clicando/arrastando com espaçamento, câmera orbital, encaixe
+opcional em 0,5 m/15°, duplicar, girar, redimensionar,
+excluir, desfazer/refazer e restaurar o original. Catálogo
+adicional de 50 itens: casas e barracos de madeira, itens de
+vila/cidade (calçada, praça, poço, banca, poste, cerca,
+portão, horta, píer, porto…), ruínas (parede, arco, torre,
+coluna, casa caída, naufrágio, caverna), natureza (árvores,
+palmeira, plantas, pedras, tronco), embarcações (canoa a
+navio) e ilha/praia. Item colocado à mão guarda o id que já
+tem no jogo (`vila:casa:0`…); item procedural guarda id
+estável ilha+tipo+índice do sorteio
+(`origem:procedural:arvore:17`), o mesmo índice do save.
+Item com função avisa a ligação que a mudança quebra (casa
+com dono leva porta/rotina/pets, calçada/praça são rota,
+poço/banca são rotina, porto/navio, livro nos pontos de
+exploração, árvore/pedra-fonte). A lista e a exportação
+mostram **somente as informações modificadas (delta)** —
+modificados de→para, adicionados e excluídos por área, área
+sem mudança nem aparece — para copiar/baixar e colar no
+chat. **Nada do delta está aplicado no jogo**: aplicar só
+depois de o Thiago colar o JSON e mandar, com os sons
+correspondentes nascendo junto se virar modificação
+aplicável. O editor guarda o trabalho no navegador dele.
+
+Correção do Thiago na névoa da v28: a avaliação considera
+**apenas a cor original do corpo ofuscado pela névoa** —
+raio que não acerta corpo (céu/horizonte claro) é descartado
+em vez de dominar para branco, o peso de cada corpo é a
+fração que a névoa de fato ofusca naquela distância (zero
+antes de ela começar) e a cor final é a do corpo inteira,
+sem mistura com a paleta clara da hora; sem corpo ofuscado
+na vista, a cor vigente se mantém. Suavização em duas etapas
+e teto de velocidade continuam: a cor muda gradualmente, sem
+oscilar. Selo Camada 7 · v29.

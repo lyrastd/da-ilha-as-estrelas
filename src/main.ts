@@ -567,11 +567,13 @@ const fogAbove = {
 };
 const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
 
-// Cor dominante da névoa (Camada 7 · v28, desenho do Thiago):
-// em vez de esbranquiçar sempre igual, a névoa toma
-// gradualmente a cor dominante da área que ela cobre na vista.
-// A avaliação é analítica, pelos dados do mundo à frente da
-// câmera (terreno, mata, mar e céu) a cada FOG_SAMPLE_INTERVAL
+// Cor dominante da névoa (Camada 7 · v28, correção do Thiago
+// na v29): em vez de esbranquiçar sempre igual, a névoa toma
+// gradualmente a cor ORIGINAL do corpo que ela ofusca. Céu e
+// horizonte claro não entram — raio sem corpo é descartado,
+// senão o horizonte dominava e tudo voltava a ficar branco.
+// A avaliação é analítica, pelos corpos à frente da câmera
+// (terreno, mata e mar) a cada FOG_SAMPLE_INTERVAL
 // — sem ler pixel da tela, então a própria névoa não contamina
 // a amostra, não há leitura de volta da GPU travando o quadro
 // e o custo é uma grade pequena de raios amortizada. Alvo
@@ -583,6 +585,9 @@ let fogDominantRaw: FogRgb | null = null;
 let fogSampleT = Infinity;
 let fogSampleMs = 0;
 let fogSampleCount = 0;
+const fogLastSamplePos = new THREE.Vector3(Infinity, 0, 0);
+const fogLastSampleDir = new THREE.Vector3();
+let fogLastSampleAt = -Infinity;
 const fogRayForward = new THREE.Vector3();
 const fogRayRight = new THREE.Vector3();
 const fogRayUp = new THREE.Vector3();
@@ -594,9 +599,21 @@ const FOG_SEA_DEEP: FogRgb = [0.025, 0.2, 0.4];
 function sampleDominantFog(
   palette: ReturnType<typeof skyPalette>,
   sun: ReturnType<typeof sunState>,
-): FogRgb {
+): FogRgb | null {
   const started = performance.now();
   camera.getWorldDirection(fogRayForward);
+  // Câmera praticamente parada: a dominante não muda em
+  // segundos — reaproveita a amostra em vez de remarchar a
+  // grade (custo amortizado, sem pico repetido no quadro).
+  if (fogDominantRaw
+    && started - fogLastSampleAt < 3000
+    && camera.position.distanceToSquared(fogLastSamplePos) < 4
+    && fogRayForward.dot(fogLastSampleDir) > 0.9995) {
+    return fogDominantRaw;
+  }
+  fogLastSamplePos.copy(camera.position);
+  fogLastSampleDir.copy(fogRayForward);
+  fogLastSampleAt = started;
   fogRayRight.crossVectors(fogRayForward, camera.up);
   if (fogRayRight.lengthSq() < 1e-6) fogRayRight.set(1, 0, 0);
   fogRayRight.normalize();
@@ -618,7 +635,10 @@ function sampleDominantFog(
   ];
   const samples: FogSample[] = [];
   const cols = [-0.82, -0.55, -0.28, 0, 0.28, 0.55, 0.82];
-  const rows = [-0.78, -0.48, -0.2, 0.08, 0.38, 0.72];
+  // Linhas finas junto ao horizonte: é ali que o mar/ilhas
+  // distantes são o corpo ofuscado; sem elas a grade só
+  // acertava corpo perto (peso zero) e céu (descartado).
+  const rows = [-0.78, -0.48, -0.2, -0.06, -0.015, 0.03, 0.12, 0.38, 0.72];
   for (const row of rows) {
     for (const col of cols) {
       fogRayDir.copy(fogRayForward)
@@ -631,7 +651,7 @@ function sampleDominantFog(
       let hitDist = maxDist;
       // Marcha geométrica: poucos passos, densos perto e
       // espaçados longe, onde a névoa já cobre tudo mesmo.
-      for (let t = 10; t <= maxDist; t *= 1.34) {
+      for (let t = 10; t <= maxDist; t *= 1.45) {
         const x = camera.position.x + fogRayDir.x * t;
         const y = camera.position.y + fogRayDir.y * t;
         const z = camera.position.z + fogRayDir.z * t;
@@ -674,25 +694,9 @@ function sampleDominantFog(
           break;
         }
       }
-      if (!color) {
-        // Céu: horizonte subindo para o meio do domo, com o
-        // clarão do sol no crepúsculo quando se olha para ele.
-        const up = THREE.MathUtils.smoothstep(fogRayDir.y, 0, 0.45);
-        color = [
-          palette.horizon[0] + (palette.mid[0] - palette.horizon[0]) * up,
-          palette.horizon[1] + (palette.mid[1] - palette.horizon[1]) * up,
-          palette.horizon[2] + (palette.mid[2] - palette.horizon[2]) * up,
-        ];
-        const sunDot = Math.max(0,
-          fogRayDir.x * sun.dirX + fogRayDir.y * sun.dirY
-          + fogRayDir.z * sun.dirZ);
-        const glow = Math.pow(sunDot, 6) * sun.twilight * 0.35;
-        color = [
-          color[0] + (palette.sunColor[0] - color[0]) * glow,
-          color[1] + (palette.sunColor[1] - color[1]) * glow,
-          color[2] + (palette.sunColor[2] - color[2]) * glow,
-        ];
-      }
+      // Sem corpo no raio é céu/horizonte: fora da avaliação
+      // (correção do Thiago) — só o corpo ofuscado manda.
+      if (!color) continue;
       samples.push({
         color,
         weight: fogSampleWeight(
@@ -703,7 +707,9 @@ function sampleDominantFog(
   }
   fogSampleCount = samples.length;
   fogSampleMs = performance.now() - started;
-  return dominantFogColor(samples) ?? palette.fog;
+  // Nenhum corpo ofuscado na vista: mantém a cor vigente em
+  // vez de cair para a paleta clara do horizonte.
+  return dominantFogColor(samples);
 }
 
 function fogDominantState(): Record<string, unknown> {
@@ -1551,18 +1557,20 @@ function animate(): void {
       incoming.resources.setBillboardTint(billboardTint);
     }
   }
-  // Cor dominante da área (v28): avalia de tempos em tempos e
-  // a cor vigente persegue o alvo devagar — a névoa toma o
-  // matiz do que cobre (mar, mata, areia, céu) em vez de
-  // esbranquiçar sempre igual, sem oscilar ao virar a cabeça.
+  // Cor do corpo ofuscado (v28, correção v29): avalia de
+  // tempos em tempos e a cor vigente persegue o alvo devagar
+  // — a névoa toma a cor original do que cobre (mar, mata,
+  // areia), sem céu/horizonte esbranquiçando, sem oscilar.
   fogSampleT += dt;
   if (fogSampleT >= FOG_SAMPLE_INTERVAL) {
     fogSampleT = 0;
     fogDominantRaw = sampleDominantFog(palette, sun);
-    fogDominantTarget = acceptFogTarget(
-      fogDominantTarget, fogDominantRaw,
-    );
-    fogDominantCurrent ??= fogDominantTarget;
+    if (fogDominantRaw) {
+      fogDominantTarget = acceptFogTarget(
+        fogDominantTarget, fogDominantRaw,
+      );
+      fogDominantCurrent ??= fogDominantTarget;
+    }
   }
   if (fogDominantCurrent && fogDominantTarget) {
     fogDominantCurrent = smoothFogColor(

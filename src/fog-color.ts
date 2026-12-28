@@ -1,17 +1,20 @@
-import { clamp, lerp, smoothstep } from './noise';
+import { clamp, lerp } from './noise';
 
 /**
- * Cor dominante da névoa (Camada 7 · v28, desenho do Thiago):
- * em vez de esbranquiçar sempre para a mesma cor clara, a névoa
- * de distância toma gradualmente a cor dominante da área que
- * ela cobre na vista — mar puxa para o azul, mata para o verde,
- * areia para o quente, céu para o horizonte da hora.
+ * Cor dominante da névoa (Camada 7 · v28, correção do Thiago
+ * na v29): em vez de esbranquiçar sempre para a mesma cor
+ * clara, a névoa de distância toma gradualmente a cor
+ * ORIGINAL do corpo que ela ofusca — mar puxa para o azul,
+ * mata para o verde, areia para o quente. Céu e horizonte
+ * claro NÃO entram na avaliação: raio que não acerta corpo
+ * nenhum é descartado, senão o horizonte dominava e a névoa
+ * voltava a ficar branca.
  *
- * Lógica pura, sem Three.js: quem chama (main) amostra a área à
- * frente com os dados do mundo (terreno, mata, mar e céu, sem
- * ler pixel da tela — a própria névoa nunca contamina a
+ * Lógica pura, sem Three.js: quem chama (main) amostra só os
+ * corpos à frente com os dados do mundo (terreno, mata e mar,
+ * sem ler pixel da tela — a própria névoa nunca contamina a
  * amostra nem há leitura de volta da GPU) e aqui ficam a média
- * ponderada, a mistura com a cor base da paleta e a suavização
+ * ponderada pela fração ofuscada de cada corpo e a suavização
  * anti-oscilação em duas etapas: o alvo aceito anda só um
  * pedaço rumo a cada amostra nova e a cor vigente persegue o
  * alvo com constante de tempo bem longa e teto de velocidade
@@ -27,8 +30,8 @@ export interface FogSample {
   weight: number;
 }
 
-/** Quanto da cor dominante entra na névoa (resto é a paleta). */
-export const FOG_DOMINANT_STRENGTH = 0.62;
+/** A cor do corpo ofuscado vale inteira, sem paleta clara. */
+export const FOG_DOMINANT_STRENGTH = 1;
 /** Constante de tempo (s) da cor vigente rumo ao alvo. */
 export const FOG_DOMINANT_TAU = 6;
 /** Pedaço que o alvo aceito anda rumo a cada amostra nova. */
@@ -36,17 +39,17 @@ export const FOG_TARGET_ACCEPT = 0.18;
 /** Teto da mudança da cor vigente (distância RGB por segundo). */
 export const FOG_MAX_COLOR_RATE = 0.045;
 /** Intervalo (s) entre avaliações da cor dominante. */
-export const FOG_SAMPLE_INTERVAL = 0.4;
+export const FOG_SAMPLE_INTERVAL = 0.8;
 
 const clampRgb = (rgb: FogRgb): FogRgb => [
   clamp(rgb[0], 0, 1), clamp(rgb[1], 0, 1), clamp(rgb[2], 0, 1),
 ];
 
 /**
- * Peso de uma amostra da área: manda mais o que a névoa já
- * cobre (distância entre onde ela começa e onde fecha) e o
- * centro da vista; encostado na câmera quase não conta, porque
- * ali a névoa nem aparece.
+ * Peso de uma amostra: a fração do corpo que a névoa de fato
+ * ofusca naquela distância (0 antes de ela começar, 1 onde
+ * fecha) vezes o centro da vista. Corpo perto, ainda nítido,
+ * não manda na cor da névoa que nem o cobre.
  */
 export function fogSampleWeight(
   distance: number,
@@ -54,11 +57,12 @@ export function fogSampleWeight(
   fogFar: number,
   angularWeight = 1,
 ): number {
-  const covered = smoothstep(
-    Math.max(1, fogNear), Math.max(fogNear + 1, fogFar), distance,
+  const covered = clamp(
+    (distance - Math.max(1, fogNear))
+      / Math.max(1, fogFar - Math.max(1, fogNear)),
+    0, 1,
   );
-  const nearFactor = clamp((distance - 4) / 18, 0.12, 1);
-  return Math.max(0, angularWeight) * nearFactor * (0.22 + 0.78 * covered);
+  return Math.max(0, angularWeight) * covered;
 }
 
 /** Cor dominante: média ponderada das amostras da área. */
@@ -82,9 +86,10 @@ export function dominantFogColor(
 }
 
 /**
- * Cor final da névoa: a dominante manda no matiz, a paleta da
- * hora segura a claridade — perspectiva aérea clareia, não
- * pinta a paisagem de verde/mar saturado.
+ * Cor final da névoa: a cor original do corpo ofuscado, sem
+ * mistura com a paleta clara da hora — era essa mistura (e o
+ * céu na amostra) que esbranquiçava tudo. A luz da hora já
+ * entra na amostra do corpo em quem chama.
  */
 export function fogTargetColor(
   base: FogRgb,
