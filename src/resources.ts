@@ -1501,6 +1501,9 @@ export class ResourceSystem {
   private prevFeetY = 0;
   private airApexY = 0;
   private landingSuppressT = 0;
+  /** Cômodo da casa da vila no quadro anterior (v27). */
+  private lastVillageRoom: string | null = null;
+  private roomCreakCooldown = 0;
   /** Estava montado em bicho maior no quadro anterior (v11). */
   private wasRiding = false;
 
@@ -2314,6 +2317,16 @@ export class ResourceSystem {
   /** Jogador em interior (portal de desenho, v16). */
   insideInterior(x: number, z: number): boolean {
     return this.exploration.insideInterior(x, z);
+  }
+
+  /** Bancada das casas maiores (v27): mobília e cômodo atual. */
+  benchHouses(): Record<string, unknown> {
+    return {
+      furniture: this.exploration.villageFurnitureState(),
+      room: this.exploration.villageRoomAt(
+        this.lastPlayerPos.x, this.lastPlayerPos.z,
+      ),
+    };
   }
 
   /**
@@ -10805,11 +10818,11 @@ export class ResourceSystem {
         const y = this.groundHeightAt(house.x, house.z);
         desired.push({
           id: `vila:casa:${i}`, label: 'Casa da vila',
-          x: house.x, y: y + 1.7 * house.scale, z: house.z,
-          radius: 3.5 * house.scale, material: 'madeira-seca',
-          fuelSeconds: 460, waterContact: false,
+          x: house.x, y: y + 2.3 * house.scale, z: house.z,
+          radius: 4.4 * house.scale, material: 'madeira-seca',
+          fuelSeconds: 560, waterContact: false,
           shape: shape(
-            2.7 * house.scale, 1.9 * house.scale, 2.3 * house.scale,
+            3.9 * house.scale, 2.6 * house.scale, 3.3 * house.scale,
             house.rot, 0.22, 0.72, 'y',
           ),
           meta: { kind: 'village' },
@@ -12196,10 +12209,12 @@ export class ResourceSystem {
         z: house.z + (-lx * sin + lz * cos) * house.scale,
       };
     };
-    const floor = local(0, 0);
-    const veranda = local(0, 2.85);
-    const step = local(0, 3.75);
-    const garden = local(-4.3, 0.6);
+    // Planta maior da v27: piso da sala, varanda e degrau na
+    // porta deslocada, horta ao lado da sala.
+    const floor = local(-1.7, 2.2);
+    const veranda = local(-1.7, 3.9);
+    const step = local(-1.7, 4.8);
+    const garden = local(-6.0, 0.6);
     const spots: Array<[number, number, number]> = [
       [0, 84, Math.PI],        // tábua da ponte/píer
       [0, 68.5, Math.PI],      // rampa do porto
@@ -18757,12 +18772,51 @@ export class ResourceSystem {
       const supportY = onDeck ? deckTop : ground;
       const airborne = !ride && !atHelm && !inWater
         && feetY - supportY > 0.32;
+      // Superfície construída da vila manda no passo (v27):
+      // piso da casa tem som próprio de assoalho, varanda/
+      // degrau/ponte são madeira, praça/calçada/fundação são
+      // pedra, horta é terra — lido do apoio real sob o pé.
+      const villageKind = (() => {
+        if (onDeck) return null;
+        let best: { kind: string; dy: number } | null = null;
+        for (const hit of this.exploration.villageSupportCandidatesAt(
+          playerPos.x, playerPos.z,
+        )) {
+          const dy = Math.abs(hit.y - feetY);
+          if (dy <= 0.4 && (!best || dy < best.dy)) {
+            best = { kind: hit.kind, dy };
+          }
+        }
+        return best?.kind ?? null;
+      })();
       const surface = onDeck ? 'madeira' as const
+        : villageKind === 'piso' ? 'piso-casa' as const
+        : villageKind !== null && (
+          villageKind === 'varanda' || villageKind === 'degrau'
+          || villageKind === 'ponte' || villageKind === 'rampa'
+          || villageKind.startsWith('mobilia-')
+        ) ? 'madeira' as const
+        : villageKind === 'horta' ? 'terra' as const
+        : villageKind !== null ? 'pedra' as const
         : ground < 0.12 ? 'agua' as const
         : this.wildlife.depressionAt(playerPos.x, playerPos.z) > 0.12
           ? 'terra' as const
           : terrainSlope(playerPos.x, playerPos.z) > 0.55 ? 'pedra' as const
           : ground < 0.85 ? 'areia' as const : 'grama' as const;
+      // Assoalho rangendo ao cruzar o vão entre cômodos (v27):
+      // nasce da troca real de cômodo andando, com respiro
+      // para não virar metralhadora no limiar.
+      this.roomCreakCooldown = Math.max(0, this.roomCreakCooldown - dt);
+      const villageRoom = this.exploration.villageRoomAt(
+        playerPos.x, playerPos.z,
+      );
+      if (villageRoom && this.lastVillageRoom
+        && villageRoom !== this.lastVillageRoom
+        && moved > 0 && !airborne && this.roomCreakCooldown <= 0) {
+        sounds.houseFloorCreak();
+        this.roomCreakCooldown = 1.4;
+      }
+      this.lastVillageRoom = villageRoom;
       if (inWater && !this.wasInWater && this.lastSpeed > 1.2) {
         sounds.splash(true);
       } else if (!inWater && this.wasInWater) {
