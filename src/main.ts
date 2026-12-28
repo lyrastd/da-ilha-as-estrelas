@@ -5,7 +5,8 @@ import { iconSvg } from './icons';
 import {
   buildTerrain, buildTerrainSteps, buildVegetation,
   buildVegetationSteps, setSeabedView, setTerrainWetness,
-  terrainHeight, updateTerrainLod, type Vegetation,
+  terrainColorAt, terrainHeight, updateTerrainLod,
+  type Vegetation,
 } from './island';
 import { buildSky } from './sky';
 import { dayPeriod, formatHour, hourOfDay, skyPalette, sunState } from './daynight';
@@ -42,6 +43,11 @@ import { villageClearings } from './village';
 import { CREATIVE_WORLD_KEY } from './ui-flow';
 import { WeatherVisual } from './weather';
 import { angleDelta } from './boats';
+import {
+  FOG_DOMINANT_STRENGTH, FOG_SAMPLE_INTERVAL, acceptFogTarget,
+  dominantFogColor, fogSampleWeight, fogTargetColor,
+  smoothFogColor, type FogRgb, type FogSample,
+} from './fog-color';
 
 /**
  * Ponto de entrada: monta a ilha, o céu/oceano, os recursos coletáveis
@@ -560,6 +566,160 @@ const fogAbove = {
   far: effectiveGraphics.fogFar,
 };
 const fogBelow = { color: new THREE.Color(0x0b4a66), near: 2, far: 55 };
+
+// Cor dominante da névoa (Camada 7 · v28, desenho do Thiago):
+// em vez de esbranquiçar sempre igual, a névoa toma
+// gradualmente a cor dominante da área que ela cobre na vista.
+// A avaliação é analítica, pelos dados do mundo à frente da
+// câmera (terreno, mata, mar e céu) a cada FOG_SAMPLE_INTERVAL
+// — sem ler pixel da tela, então a própria névoa não contamina
+// a amostra, não há leitura de volta da GPU travando o quadro
+// e o custo é uma grade pequena de raios amortizada. Alvo
+// aceito e cor vigente suavizam em duas etapas (fog-color.ts):
+// virar a cabeça muda a cor devagar, sem oscilar.
+let fogDominantCurrent: FogRgb | null = null;
+let fogDominantTarget: FogRgb | null = null;
+let fogDominantRaw: FogRgb | null = null;
+let fogSampleT = Infinity;
+let fogSampleMs = 0;
+let fogSampleCount = 0;
+const fogRayForward = new THREE.Vector3();
+const fogRayRight = new THREE.Vector3();
+const fogRayUp = new THREE.Vector3();
+const fogRayDir = new THREE.Vector3();
+const FOG_CANOPY: FogRgb = [0.045, 0.17, 0.035];
+const FOG_SEA_SHALLOW: FogRgb = [0.05, 0.3, 0.42];
+const FOG_SEA_DEEP: FogRgb = [0.025, 0.2, 0.4];
+
+function sampleDominantFog(
+  palette: ReturnType<typeof skyPalette>,
+  sun: ReturnType<typeof sunState>,
+): FogRgb {
+  const started = performance.now();
+  camera.getWorldDirection(fogRayForward);
+  fogRayRight.crossVectors(fogRayForward, camera.up);
+  if (fogRayRight.lengthSq() < 1e-6) fogRayRight.set(1, 0, 0);
+  fogRayRight.normalize();
+  fogRayUp.crossVectors(fogRayRight, fogRayForward).normalize();
+  const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  const halfH = halfV * camera.aspect;
+  const maxDist = Math.min(760, Math.max(180, fogAbove.far * 1.05));
+  // Luz da hora sobre o albedo amostrado: à noite a dominante
+  // escurece junto (não brilha verde no escuro) e no
+  // crepúsculo esquenta como o resto da paisagem.
+  const light = 0.1 + 0.9 * sun.daylight;
+  const warm: FogRgb = [
+    light,
+    light * (1 - (1 - palette.sunColor[1]) * sun.twilight * 0.45),
+    light * (1 - (1 - palette.sunColor[2]) * sun.twilight * 0.45),
+  ];
+  const lit = (color: FogRgb): FogRgb => [
+    color[0] * warm[0], color[1] * warm[1], color[2] * warm[2],
+  ];
+  const samples: FogSample[] = [];
+  const cols = [-0.82, -0.55, -0.28, 0, 0.28, 0.55, 0.82];
+  const rows = [-0.78, -0.48, -0.2, 0.08, 0.38, 0.72];
+  for (const row of rows) {
+    for (const col of cols) {
+      fogRayDir.copy(fogRayForward)
+        .addScaledVector(fogRayRight, col * halfH)
+        .addScaledVector(fogRayUp, row * halfV)
+        .normalize();
+      const angular = (1 - 0.45 * Math.abs(col))
+        * (1 - 0.35 * Math.abs(row));
+      let color: FogRgb | null = null;
+      let hitDist = maxDist;
+      // Marcha geométrica: poucos passos, densos perto e
+      // espaçados longe, onde a névoa já cobre tudo mesmo.
+      for (let t = 10; t <= maxDist; t *= 1.34) {
+        const x = camera.position.x + fogRayDir.x * t;
+        const y = camera.position.y + fogRayDir.y * t;
+        const z = camera.position.z + fogRayDir.z * t;
+        // Ilha de destino pré-montada além da névoa entra na
+        // amostra com a costa dela, não como mar vazio.
+        const nearIncoming = incoming !== null
+          && Math.abs(z - incoming.offsetZ) < 175 && Math.abs(x) < 175;
+        const islandId = nearIncoming ? incoming!.id : ACTIVE_ISLAND;
+        const localZ = nearIncoming ? z - incoming!.offsetZ : z;
+        const height = withIsland(
+          islandId, () => terrainHeight(x, localZ),
+        );
+        if (height > 0.15 && height >= y) {
+          const ground = withIsland(islandId, () => {
+            const base = terrainColorAt(x, localZ);
+            const density = sourceDensity(x, localZ, height);
+            return { base, density };
+          });
+          const canopy = Math.min(0.82, ground.density * 1.15)
+            * THREE.MathUtils.smoothstep(height, 1.2, 3.5);
+          color = lit([
+            ground.base.r + (FOG_CANOPY[0] - ground.base.r) * canopy,
+            ground.base.g + (FOG_CANOPY[1] - ground.base.g) * canopy,
+            ground.base.b + (FOG_CANOPY[2] - ground.base.b) * canopy,
+          ]);
+          hitDist = t;
+          break;
+        }
+        if (y <= 0.05 && height < 0.15) {
+          const deep = THREE.MathUtils.smoothstep(-height, 0.5, 8);
+          color = lit([
+            FOG_SEA_SHALLOW[0]
+              + (FOG_SEA_DEEP[0] - FOG_SEA_SHALLOW[0]) * deep,
+            FOG_SEA_SHALLOW[1]
+              + (FOG_SEA_DEEP[1] - FOG_SEA_SHALLOW[1]) * deep,
+            FOG_SEA_SHALLOW[2]
+              + (FOG_SEA_DEEP[2] - FOG_SEA_SHALLOW[2]) * deep,
+          ]);
+          hitDist = t;
+          break;
+        }
+      }
+      if (!color) {
+        // Céu: horizonte subindo para o meio do domo, com o
+        // clarão do sol no crepúsculo quando se olha para ele.
+        const up = THREE.MathUtils.smoothstep(fogRayDir.y, 0, 0.45);
+        color = [
+          palette.horizon[0] + (palette.mid[0] - palette.horizon[0]) * up,
+          palette.horizon[1] + (palette.mid[1] - palette.horizon[1]) * up,
+          palette.horizon[2] + (palette.mid[2] - palette.horizon[2]) * up,
+        ];
+        const sunDot = Math.max(0,
+          fogRayDir.x * sun.dirX + fogRayDir.y * sun.dirY
+          + fogRayDir.z * sun.dirZ);
+        const glow = Math.pow(sunDot, 6) * sun.twilight * 0.35;
+        color = [
+          color[0] + (palette.sunColor[0] - color[0]) * glow,
+          color[1] + (palette.sunColor[1] - color[1]) * glow,
+          color[2] + (palette.sunColor[2] - color[2]) * glow,
+        ];
+      }
+      samples.push({
+        color,
+        weight: fogSampleWeight(
+          hitDist, fogAbove.near, fogAbove.far, angular,
+        ),
+      });
+    }
+  }
+  fogSampleCount = samples.length;
+  fogSampleMs = performance.now() - started;
+  return dominantFogColor(samples) ?? palette.fog;
+}
+
+function fogDominantState(): Record<string, unknown> {
+  const round = (rgb: FogRgb | null): number[] | null => (rgb
+    ? rgb.map((value) => Number(value.toFixed(4))) : null);
+  return {
+    current: round(fogDominantCurrent),
+    target: round(fogDominantTarget),
+    raw: round(fogDominantRaw),
+    strength: FOG_DOMINANT_STRENGTH,
+    sampleMs: Number(fogSampleMs.toFixed(3)),
+    samples: fogSampleCount,
+    fog: (scene.fog as THREE.Fog).color.toArray()
+      .map((value) => Number(value.toFixed(4))),
+  };
+}
 
 let graphicsSaveTimer = 0;
 let climate: ClimateState = climateAt(9.5, { humidity: 0.7 });
@@ -1368,12 +1528,13 @@ function animate(): void {
   const palette = skyPalette(
     climateHourOverride === null ? resources.hour : climateHourOverride % 24,
   );
+  const sun = sunState(
+    climateHourOverride === null ? resources.hour : climateHourOverride % 24,
+  );
   // Impostor não tem luz própria: tinge pela hora (noite apaga,
   // entardecer esquenta) para não brilhar verde no escuro.
   {
-    const daylight = sunState(
-      climateHourOverride === null ? resources.hour : climateHourOverride % 24,
-    ).daylight;
+    const daylight = sun.daylight;
     const light = 0.16 + daylight * 0.84;
     billboardTint.setRGB(
       light * (1 - (1 - palette.sunColor[0]) * (1 - daylight) * 0.4),
@@ -1390,7 +1551,29 @@ function animate(): void {
       incoming.resources.setBillboardTint(billboardTint);
     }
   }
-  fogAbove.color.setRGB(...palette.fog);
+  // Cor dominante da área (v28): avalia de tempos em tempos e
+  // a cor vigente persegue o alvo devagar — a névoa toma o
+  // matiz do que cobre (mar, mata, areia, céu) em vez de
+  // esbranquiçar sempre igual, sem oscilar ao virar a cabeça.
+  fogSampleT += dt;
+  if (fogSampleT >= FOG_SAMPLE_INTERVAL) {
+    fogSampleT = 0;
+    fogDominantRaw = sampleDominantFog(palette, sun);
+    fogDominantTarget = acceptFogTarget(
+      fogDominantTarget, fogDominantRaw,
+    );
+    fogDominantCurrent ??= fogDominantTarget;
+  }
+  if (fogDominantCurrent && fogDominantTarget) {
+    fogDominantCurrent = smoothFogColor(
+      fogDominantCurrent, fogDominantTarget, dt,
+    );
+    fogAbove.color.setRGB(
+      ...fogTargetColor(palette.fog, fogDominantCurrent),
+    );
+  } else {
+    fogAbove.color.setRGB(...palette.fog);
+  }
   // Névoa da cortina só para quem está sob ela (v9); fora da
   // célula manda a nebulosidade, sem fechar o mundo inteiro.
   const localRainNow = sky.rainAt(player.position.x, player.position.z);
@@ -1431,6 +1614,7 @@ function animate(): void {
   calls: sharpenPass.lastSceneStats.calls,
   geometries: renderer.info.memory.geometries,
   fog: [effectiveGraphics.fogNear, effectiveGraphics.fogFar],
+  fogDominant: fogDominantState(),
   billboard: {
     distance: effectiveGraphics.billboardDistance,
     quality: effectiveGraphics.billboardQuality,
@@ -1506,6 +1690,9 @@ function animate(): void {
 (window as unknown as {
   __ilhaClima?: (totalHours: number | null) => void;
 }).__ilhaClima = (totalHours) => { climateHourOverride = totalHours; };
+(window as unknown as {
+  __ilhaNevoa?: () => unknown;
+}).__ilhaNevoa = () => fogDominantState();
 (window as unknown as {
   __ilhaRaio?: () => boolean;
 }).__ilhaRaio = () => sky.strikeNow(player.position);

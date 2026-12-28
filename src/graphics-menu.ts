@@ -207,7 +207,7 @@ const CONTROLS: ControlDef[] = [
   {
     key: 'fogFar', group: 'Névoa e vista',
     label: 'Vista fecha na névoa',
-    note: 'Distância em que a névoa fecha a vista por completo.',
+    note: 'Distância em que a névoa fecha a vista por completo. A cor dela toma gradualmente a cor dominante da área coberta — mar, mata, areia ou céu.',
     ends: ['◀ Desempenho', 'Vista aberta ▶'], impact: 'médio',
     min: 80, max: 1000, step: 10,
     toSlider: (s) => s.fogFar,

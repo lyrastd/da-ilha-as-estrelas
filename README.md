@@ -2950,3 +2950,27 @@ da vila passou a mandar no passo — varanda/degrau/ponte
 madeira, praça/calçada/fundação pedra, horta terra) e o
 assoalho rangendo ao cruzar o vão e trocar de cômodo andando
 (`casa-assoalho-rangendo`). Selo Camada 7 · v27.
+
+## Camada 7 · v28 — névoa na cor dominante da área
+
+Desenho aprovado pelo Thiago: em vez de a ilha esbranquiçar
+sempre para a mesma cor clara ao se afastar, a névoa de
+distância toma gradualmente a cor dominante da área que ela
+cobre na vista — olhando o mar puxa para o azul, a mata para o
+verde, a areia para o quente e o céu para o horizonte da hora,
+casando também com clima e crepúsculo. A avaliação é analítica
+pelos dados do mundo à frente da câmera (grade pequena de
+raios sobre terreno, mata, mar e céu, ilha de destino incluída
+na travessia), repetida em intervalo curto e amortizada, sem
+ler pixel da tela: a própria névoa não contamina a amostra e
+não há leitura de volta da GPU travando o quadro. Suavização
+em duas etapas (`fog-color.ts`): o alvo aceito anda só um
+pedaço rumo a cada amostra nova e a cor vigente persegue o
+alvo com constante de tempo bem longa, teto de velocidade de
+mudança e zona morta — a própria cor da névoa muda
+gradualmente, sem salto quando a dominante percebida muda de
+repente, disfarçando a própria névoa. A dominante manda no
+matiz e a paleta da hora segura a claridade; chuva, calor,
+poeira do entardecer, mar aberto e a névoa debaixo d'água
+continuam mandando como antes por cima dela. Selo Camada 7 ·
+v28.
