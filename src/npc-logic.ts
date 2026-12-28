@@ -53,8 +53,9 @@ const wp = (
 
 /**
  * Pontos da vila (coordenadas locais da ilha): praça em (0,34),
- * bancas em (±5.5,29/40), poço no centro, caminho do porto pelo
- * eixo x=0 até o píer (z 62–99) e portas das casas. Os pontos
+ * bancas nas poses do delta do Thiago (v30), poço no centro,
+ * caminho do porto em x=-1,5 até o píer (z 62–99) e portas
+ * das casas movidas (2/4/5) nas poses novas. Os pontos
  * ficam fora dos colisores (poço r=1.25, banca r=1.45) com folga
  * para o corpo (r=0.36).
  */
@@ -64,26 +65,26 @@ export const NPC_WAYPOINTS: NpcWaypoint[] = [
   wp('praca-norte', 0, 30.2, 'parado', 0), // 2
   wp('praca-sul', 0, 37.8, 'parado', Math.PI), // 3
   wp('banca-no', -5.5, 31.1, 'pegar', Math.PI), // 4
-  wp('banca-ne', 5.5, 31.1, 'pegar', Math.PI), // 5
-  wp('banca-so', -5.5, 37.9, 'pegar', 0), // 6
-  wp('banca-se', 5.5, 37.9, 'pegar', 0), // 7
+  wp('banca-ne', 6.4, 34.65, 'pegar', 1.64), // 5
+  wp('banca-so', -6.4, 34.65, 'pegar', -1.64), // 6
+  wp('banca-se', 1.74, 39.91, 'pegar', 0.12), // 7
   wp('poco-oeste', -2.55, 34, 'pegar', Math.PI / 2), // 8
   wp('poco-leste', 2.55, 34, 'pegar', -Math.PI / 2), // 9
-  wp('caminho-46', 0.8, 46), // 10
-  wp('caminho-56', -0.8, 56), // 11
+  wp('caminho-46', -0.7, 46), // 10
+  wp('caminho-56', -2.3, 56), // 11
   wp('porto-placa', 1.6, 65, 'parado', Math.PI), // 12
-  wp('porto-caixas', -2.6, 72.6, 'pegar', -Math.PI / 2), // 13
+  wp('porto-caixas', -2.4, 72.6, 'pegar', -Math.PI / 2), // 13
   wp('pier-meio', 1.1, 84, 'parado', Math.PI), // 14
   wp('pier-ponta', 0, 95.5, 'parado', 0), // 15
-  wp('rua-oeste', -14, 34), // 16
-  wp('rua-leste', 14, 34), // 17
+  wp('rua-oeste', -14, 38.5), // 16
+  wp('rua-leste', 14, 38.5), // 17
   // Portas (fora da casa, sobre o caminho): casas 0..7 de VILLAGE_HOUSES.
   wp('porta-0', -13.6, 25.4, 'parado', 0.55), // 18
   wp('porta-1', -19.2, 35.4, 'parado', 1.25), // 19
-  wp('porta-2', -14.1, 55.4, 'parado', 0.2), // 20
+  wp('porta-2', -10.64, 50.54, 'parado', 2.3911), // 20
   wp('porta-3', 13.6, 23.4, 'parado', -0.55), // 21
-  wp('porta-4', 19.6, 34.6, 'parado', -1.15), // 22
-  wp('porta-5', 14.1, 55.4, 'parado', -0.2), // 23
+  wp('porta-4', 23.15, 38.67, 'parado', -1.3963), // 22
+  wp('porta-5', 11.18, 55.42, 'parado', -2.426), // 23
   wp('porta-6', -6.4, 15.4, 'parado', 0.12), // 24
   wp('porta-7', 7.4, 14.4, 'parado', -0.14), // 25
 ];
@@ -221,6 +222,53 @@ export function findAimedNpc(
     if (dot <= minDot && dist >= 0.9) return;
     const score = dist - dot * 1.2;
     if (score < bestScore) { bestScore = score; best = i; }
+  });
+  return best;
+}
+/**
+ * Mira precisa do rótulo de nome (v30, apontado pelo Thiago):
+ * o nome só aparece com a mira de fato sobre o corpo do
+ * morador — distância perpendicular do raio ao eixo dele
+ * dentro da meia-largura do corpo (0,42 m, braços inclusos),
+ * altura do raio naquela distância entre o pé e um pouco
+ * acima da cabeça, e o mais próximo na linha da mira vence.
+ * Antes era cone largo (~35°), que acendia nome de quem
+ * estava só na direção geral. `marginScale` afrouxa no toque.
+ */
+export function findAimedNpcLabel(
+  states: readonly {
+    x: number; z: number; y?: number; height?: number;
+  }[],
+  player: { x: number; y?: number; z: number },
+  dir: { x: number; y?: number; z: number },
+  range: number,
+  marginScale = 1,
+  activeCount: number = states.length,
+): number | null {
+  const dirLen = Math.hypot(dir.x, dir.z);
+  if (dirLen < 0.001) return null;
+  const ux = dir.x / dirLen;
+  const uz = dir.z / dirLen;
+  const halfWidth = 0.42 * Math.max(0.5, marginScale);
+  let best: number | null = null;
+  let bestT = Infinity;
+  states.forEach((state, i) => {
+    if (i >= activeCount) return;
+    const dx = state.x - player.x;
+    const dz = state.z - player.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > range) return;
+    const t = dx * ux + dz * uz;
+    if (t <= 0) return;
+    const perp = Math.abs(dx * uz - dz * ux);
+    if (perp > halfWidth) return;
+    if (player.y !== undefined && dir.y !== undefined
+      && state.y !== undefined) {
+      const rayY = player.y + (dir.y / dirLen) * t;
+      const top = state.y + (state.height ?? 1.75) + 0.25 * marginScale;
+      if (rayY < state.y - 0.15 * marginScale || rayY > top) return;
+    }
+    if (t < bestT) { bestT = t; best = i; }
   });
   return best;
 }

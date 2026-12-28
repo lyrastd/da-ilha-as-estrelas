@@ -8,6 +8,7 @@ import { footprintSamples, rotatedPoint } from './support';
 import { BillboardSprite, impostorFade } from './billboard';
 import { ACTIVE_ISLAND } from './world';
 import { explorationSpots } from './exploration-spots';
+import { ORIGIN_RUIN } from './world-layout';
 
 export { explorationSpots } from './exploration-spots';
 import {
@@ -273,6 +274,11 @@ export class Exploration {
   private cabinYardGroup = new THREE.Group();
   private cabinRoofGroup = new THREE.Group();
   private caveGroup = new THREE.Group();
+  /** Ruína de casa do delta do Thiago (v30), na origem. */
+  private ruinGroup = new THREE.Group();
+  private ruinRoofGroup = new THREE.Group();
+  private ruinBaseY = 0;
+  private ruinRoofUnits = 4;
   /** Lotes estáticos por material (v16): malhas mescladas por raiz. */
   private batchMeshes = new Map<THREE.Group, THREE.Mesh[]>();
   private detachedPieces = new Map<THREE.Group, THREE.Object3D[]>();
@@ -341,6 +347,8 @@ export class Exploration {
     yield;
     this.buildCave(cave);
     yield;
+    this.buildRuin();
+    yield;
     this.placeBookAndPages();
     // Estrutura longe vira a imagem dela (v7); perto, modelo.
     this.wreckBillboard = new BillboardSprite('naufragio', {
@@ -363,6 +371,121 @@ export class Exploration {
   }
 
   // --- Construções --------------------------------------------------------
+
+
+  /**
+   * Ruína de casa adicionada pelo Thiago no editor (v30), em
+   * (14,5; -8,5) sem giro: paredes de pedra caídas com vão de
+   * entrada, laje pisável, viga/telhado caído de madeira que
+   * queima como componente e entulho. A forma segue a
+   * simplificada que ele viu no editor (6×5 m, 2,8 m de
+   * altura); as paredes descem abaixo do terreno para não
+   * flutuar na encosta.
+   */
+  private buildRuin(): void {
+    const { x, z } = ORIGIN_RUIN;
+    this.ruinBaseY = terrainHeight(x, z);
+    const g = this.ruinGroup;
+    g.name = ORIGIN_RUIN.id;
+    g.position.set(x, this.ruinBaseY, z);
+    g.rotation.y = ORIGIN_RUIN.rot;
+    const stone = new THREE.MeshStandardMaterial({
+      color: 0xcbbfa4, flatShading: true, roughness: 1,
+    });
+    const stoneDark = new THREE.MeshStandardMaterial({
+      color: 0xb8a888, flatShading: true, roughness: 1,
+    });
+    // Laje do piso, levemente acima do terreno do centro.
+    box(g, stoneDark, 6.2, 0.24, 5.2, 0, 0.0, 0);
+    // Fundo e lateral esquerda inteiros (descendo 1 m).
+    box(g, stone, 6, 2.74, 0.5, 0, 0.37, -2.5);
+    box(g, stone, 0.5, 3.24, 5, -3, 0.62, 0);
+    // Frente caída só do lado esquerdo: vão de entrada à direita.
+    box(g, stoneDark, 3.3, 2.18, 0.5, -1.32, 0.09, 2.5);
+    // Lateral direita baixa, em dois trechos quebrados.
+    box(g, stoneDark, 0.5, 1.5, 2.2, 3, -0.25, -1.4);
+    box(g, stone, 0.5, 1.0, 1.6, 3, -0.5, 1.5);
+    // Entulho de pedra dentro e fora.
+    for (const [lx, lz, r] of [
+      [2.28, 1.5, 0.55], [1.4, -1.2, 0.42], [-1.8, 0.8, 0.38],
+      [3.6, 2.8, 0.5], [-3.7, -1.6, 0.46],
+    ] as const) {
+      const rock = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(r, 0), MATS.rock,
+      );
+      rock.position.set(lx, r * 0.55, lz);
+      rock.castShadow = true;
+      rock.receiveShadow = true;
+      g.add(rock);
+    }
+    // Telhado caído de madeira, inclinado sobre o interior:
+    // é a parte inflamável da ruína (some ao queimar).
+    this.ruinRoofGroup.name = 'ruina-telhado';
+    box(this.ruinRoofGroup, MATS.wood, 4.32, 0.16, 3.5,
+      0.72, 2.02, 0, 0, 0, -0.38);
+    box(this.ruinRoofGroup, MATS.woodDark, 4.5, 0.18, 0.24,
+      0.72, 1.86, -1.55, 0, 0, -0.38);
+    box(this.ruinRoofGroup, MATS.woodDark, 4.5, 0.18, 0.24,
+      0.72, 1.86, 1.55, 0, 0, -0.38);
+    g.add(this.ruinRoofGroup);
+    this.group.add(g);
+  }
+
+  /** Ponto local da ruína (rot 0) — apoio/colisão leem daqui. */
+  private ruinLocal(x: number, z: number): { lx: number; lz: number } {
+    return { lx: x - ORIGIN_RUIN.x, lz: z - ORIGIN_RUIN.z };
+  }
+
+  /** Apoio da ruína: laje, topo das paredes baixas e telhado
+   * caído inclinado, só alcançável (sem teleporte de baixo). */
+  ruinPlatformHeightAt(x: number, z: number, feetY: number): number | null {
+    if (this.village) return null;
+    const { lx, lz } = this.ruinLocal(x, z);
+    if (Math.abs(lx) > 3.6 || Math.abs(lz) > 3.1) return null;
+    const base = this.ruinBaseY;
+    const candidates: number[] = [];
+    if (Math.abs(lx) <= 3.1 && Math.abs(lz) <= 2.6) {
+      candidates.push(base + 0.12);
+    }
+    if (Math.abs(lz + 2.5) <= 0.25 && Math.abs(lx) <= 3) {
+      candidates.push(base + 1.74);
+    }
+    if (Math.abs(lx + 3) <= 0.25 && Math.abs(lz) <= 2.5) {
+      candidates.push(base + 2.24);
+    }
+    if (Math.abs(lz - 2.5) <= 0.25 && lx >= -2.97 && lx <= 0.33) {
+      candidates.push(base + 1.18);
+    }
+    if (Math.abs(lx - 3) <= 0.25 && lz >= -2.5 && lz <= -0.3) {
+      candidates.push(base + 0.5);
+    }
+    if (this.ruinRoofUnits > 0
+      && lx >= -1.6 && lx <= 3.0 && Math.abs(lz) <= 1.75) {
+      // Plano do telhado caído: sobe para a esquerda.
+      candidates.push(base + 2.1 - (lx - 0.72) * Math.tan(0.38));
+    }
+    const reachable = candidates.filter((y) => y <= feetY + 0.68);
+    return reachable.length > 0 ? Math.max(...reachable) : null;
+  }
+
+  /** Colisores das paredes da ruína; vão de entrada livre. */
+  ruinColliders(): CircleCollider[] {
+    if (this.village) return [];
+    const out: CircleCollider[] = [];
+    const base = this.ruinBaseY;
+    const push = (lx: number, lz: number, top: number): void => {
+      out.push({
+        x: ORIGIN_RUIN.x + lx, z: ORIGIN_RUIN.z + lz,
+        radius: 0.32, topY: base + top,
+      });
+    };
+    for (let lx = -2.75; lx <= 2.76; lx += 0.55) push(lx, -2.5, 1.74);
+    for (let lz = -2.25; lz <= 2.26; lz += 0.55) push(-3, lz, 2.24);
+    for (let lx = -2.75; lx <= 0.1; lx += 0.55) push(lx, 2.5, 1.18);
+    for (let lz = -2.25; lz <= -0.55; lz += 0.55) push(3, lz, 0.5);
+    for (let lz = 0.9; lz <= 2.1; lz += 0.6) push(3, lz, 0.0);
+    return out;
+  }
 
   private buildWreck(spot: { x: number; z: number }): void {
     const g = this.wreckGroup;
@@ -1122,12 +1245,35 @@ export class Exploration {
         },
       });
     }
+    // Telhado caído da ruína (v30): madeira seca sobre pedra.
+    if (this.ruinRoofUnits > 0) {
+      out.push({
+        id: 'ruina-telhado',
+        label: 'Telhado caído da ruína',
+        x: ORIGIN_RUIN.x + 0.72, y: this.ruinBaseY + 2.02,
+        z: ORIGIN_RUIN.z,
+        radius: 2.1,
+        material: 'madeira-seca',
+        units: this.ruinRoofUnits,
+        maxUnits: 4,
+        shape: {
+          half: { x: 2.16, y: 0.35, z: 1.75 },
+          thickness: 0.14, exposure: 0.85, grain: 'x',
+          yaw: ORIGIN_RUIN.rot,
+        },
+      });
+    }
     return out;
   }
 
   /** Fogo consumiu unidades de um componente: sem render item. */
   burnComponent(id: string, unitsLeft: number): void {
-    if (id.startsWith('naufragio-')) {
+    if (id === 'ruina-telhado') {
+      this.ruinRoofUnits = Math.max(0, Math.min(4, Math.floor(unitsLeft)));
+      this.ruinRoofGroup.visible = this.ruinRoofUnits > 0;
+      const k = Math.max(0.15, this.ruinRoofUnits / 4);
+      this.ruinRoofGroup.scale.set(k, 1, 1);
+    } else if (id.startsWith('naufragio-')) {
       const comp = id.slice('naufragio-'.length) as WreckComponentId;
       const spec = WRECK_COMPONENTS.find((c) => c.id === comp);
       if (!spec) return;
@@ -1253,7 +1399,7 @@ export class Exploration {
   /** Colisores dinâmicos de exploração (naufrágio + cabana). */
   dynamicColliders(): CircleCollider[] {
     if (this.village) return [];
-    return [...this.wreckColliders(), ...this.cabinColliders()];
+    return [...this.wreckColliders(), ...this.cabinColliders(), ...this.ruinColliders()];
   }
 
   /** Plataformas da vila/porto (piso, varanda, telhado, píer). */

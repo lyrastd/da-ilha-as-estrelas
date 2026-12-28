@@ -1,5 +1,5 @@
 /**
- * Editor de mundo arrastar e soltar (Camada 7 · v29, desenho
+ * Editor de mundo arrastar e soltar (Camada 7 · v30, desenho
  * aprovado pelo Thiago) — lógica pura, sem Three e sem DOM.
  *
  * O editor mostra a vila e as duas ilhas, deixa arrastar casas,
@@ -29,6 +29,11 @@ import {
   type IslandId,
 } from './world';
 import { NPC_DEFINITIONS, NPC_WAYPOINTS } from './npc-logic';
+import {
+  ORIGIN_RUIN, VILLAGE_BARRELS, VILLAGE_CRATES, VILLAGE_GARDENS,
+  VILLAGE_LAMPS, VILLAGE_SHIP_BERTHS, VILLAGE_SIDEWALKS,
+  VILLAGE_STALLS, VILLAGE_TREE_OVERRIDES,
+} from './world-layout';
 
 export type WorldEditorArea = IslandId;
 export type WorldEditorOrigin = 'existente' | 'procedural' | 'novo';
@@ -239,14 +244,12 @@ export function worldEditorVillageItems(): WorldEditorItem[] {
     x: VILLAGE_CENTER.x, z: VILLAGE_CENTER.z, rot: 0, scale: 1,
     link: 'A praça concentra poço, bancas, postes e a rota dos moradores; mover pede levar o conjunto.',
   });
-  items.push(segment('vila:calcada:porto-praca', 'calcada',
-    0, 76, 0, VILLAGE_CENTER.z, 3.4, routeLink));
-  items.push(segment('vila:calcada:rua-leste-oeste', 'calcada',
-    -24, 34, 24, 34, 2.6, routeLink));
-  items.push(segment('vila:calcada:atalho-oeste', 'calcada',
-    -16, 22, -7, 11, 2, routeLink));
-  items.push(segment('vila:calcada:atalho-leste', 'calcada',
-    16, 20, 8, 10, 2, routeLink));
+  // Calçadas finais da v30: movidas/excluídas pelo Thiago já
+  // nascem como ele deixou (world-layout.ts).
+  for (const seg of VILLAGE_SIDEWALKS) {
+    items.push(segment(seg.id, 'calcada',
+      seg.x1, seg.z1, seg.x2, seg.z2, seg.width, routeLink));
+  }
   VILLAGE_HOUSES.forEach((house, index) => {
     const owner = houseOwner(index);
     items.push({
@@ -257,46 +260,28 @@ export function worldEditorVillageItems(): WorldEditorItem[] {
         ? `Casa de ${owner}: porta, rotina da noite, mobília, horta e pets/gado do dono precisam acompanhar.`
         : 'Casa sem morador nomeado: mobília, horta, caminho da porta e luz interna precisam acompanhar.',
     });
-    // Horta ao lado da sala (planta v27: local -6,0 × 0,6).
-    const cos = Math.cos(house.rot);
-    const sin = Math.sin(house.rot);
-    const mx = -6.0 * house.mirror;
+    // Horta na pose final do layout (pode estar separada).
+    const garden = VILLAGE_GARDENS[index];
     items.push({
       id: `vila:horta:${index}`, area: 'vila', type: 'horta',
       origin: 'existente',
-      x: round(house.x + (mx * cos + 0.6 * sin) * house.scale),
-      z: round(house.z + (-mx * sin + 0.6 * cos) * house.scale),
-      rot: house.rot, scale: house.scale,
+      x: garden.x, z: garden.z, rot: garden.rot, scale: garden.scale,
       link: `Horta da casa ${index}; mover separada da casa quebra o quintal dela.`,
     });
-    // Caminho da porta até a praça (mesmo trecho de village.ts).
-    const doorLocalX = -1.7 * house.mirror;
-    const door = {
-      x: house.x + (doorLocalX * cos + 5.0 * sin) * house.scale,
-      z: house.z + (-doorLocalX * sin + 5.0 * cos) * house.scale,
-    };
-    items.push(segment(`vila:calcada:casa-${index}`, 'calcada',
-      door.x, door.z, VILLAGE_CENTER.x, VILLAGE_CENTER.z, 1.7, routeLink));
   });
   items.push({
     id: 'vila:poco', area: 'vila', type: 'poco', origin: 'existente',
     x: VILLAGE_CENTER.x, z: VILLAGE_CENTER.z, rot: 0, scale: 1,
     link: 'O poço é ponto da rotina dos moradores (pegar água) e peça inflamável própria.',
   });
-  const stalls: Array<[number, number, number]> = [
-    [-5.5, 29, 0.5], [5.5, 29, -0.5], [-5.5, 40, 2.6], [5.5, 40, -2.6],
-  ];
-  stalls.forEach(([x, z, rot], index) => {
+  VILLAGE_STALLS.forEach(({ x, z, rot }, index) => {
     items.push({
       id: `vila:banca:${index}`, area: 'vila', type: 'banca-feira',
       origin: 'existente', x, z, rot, scale: 1,
       link: 'Banca é ponto da rotina/comércio dos moradores e peça inflamável própria.',
     });
   });
-  const lamps: Array<[number, number]> = [
-    [-7, 27], [7, 27], [-7, 42], [7, 42], [0, 58], [0, 70],
-  ];
-  lamps.forEach(([x, z], index) => {
+  VILLAGE_LAMPS.forEach(({ x, z }, index) => {
     items.push({
       id: `vila:poste:${index}`, area: 'vila', type: 'poste-lampiao',
       origin: 'existente', x, z, rot: 0, scale: 1,
@@ -312,20 +297,13 @@ export function worldEditorVillageItems(): WorldEditorItem[] {
       link: 'Trecho do píer: apoio, colisão, embarque e fogo por trecho; mover pede conferir rampa e vagas.',
     });
   }
-  const crates: Array<[number, number]> = [
-    [-3.8, 72], [-3.8, 73.3], [-3.7, 72.6],
-    [3.9, 74], [4.1, 82], [-4.0, 86],
-  ];
-  crates.forEach(([x, z], index) => {
+  VILLAGE_CRATES.forEach((crate, index) => {
     items.push({
       id: `vila:caixa:${index}`, area: 'vila', type: 'caixa',
-      origin: 'existente', x, z, rot: round(x * 0.3), scale: 1,
+      origin: 'existente', x: crate.x, z: crate.z, rot: crate.rot, scale: 1,
     });
   });
-  const barrels: Array<[number, number]> = [
-    [4.2, 70], [4.9, 71.2], [-4.3, 90], [4.3, 94],
-  ];
-  barrels.forEach(([x, z], index) => {
+  VILLAGE_BARRELS.forEach(({ x, z }, index) => {
     items.push({
       id: `vila:barril:${index}`, area: 'vila', type: 'barril',
       origin: 'existente', x, z, rot: 0, scale: 1,
@@ -337,8 +315,7 @@ export function worldEditorVillageItems(): WorldEditorItem[] {
     link: 'Placa do porto: interagir com ela conta a chegada à vila.',
   });
   // Vagas dos navios importados (VILLAGE_SHIPS em village.ts).
-  const berths = [{ x: -8.2, z: 90 }, { x: 8.2, z: 84 }];
-  berths.forEach((berth, index) => {
+  VILLAGE_SHIP_BERTHS.forEach((berth, index) => {
     items.push({
       id: `vila:navio:${index}`, area: 'vila', type: 'navio',
       origin: 'existente', x: berth.x, z: berth.z, rot: 0, scale: 1,
@@ -356,6 +333,15 @@ export function worldEditorOriginItems(
   spots: Record<'naufragio' | 'cabana' | 'caverna', { x: number; z: number }>,
 ): WorldEditorItem[] {
   return [
+    {
+      // Ruína adicionada pelo Thiago (v30): item existente com
+      // o id que ele exportou; próximo delta parte dela.
+      id: ORIGIN_RUIN.id, area: 'origem', type: 'ruina-casa',
+      origin: 'existente',
+      x: ORIGIN_RUIN.x, z: ORIGIN_RUIN.z,
+      rot: ORIGIN_RUIN.rot, scale: ORIGIN_RUIN.scale,
+      link: 'Ruína entrável: paredes/colisão, laje de pedra e telhado caído inflamável acompanham.',
+    },
     {
       id: 'origem:naufragio', area: 'origem', type: 'naufragio',
       origin: 'existente',
@@ -393,10 +379,13 @@ export function worldEditorProceduralItems(
 ): WorldEditorItem[] {
   const items: WorldEditorItem[] = [];
   trees.forEach((tree, index) => {
+    const override = area === 'vila'
+      ? VILLAGE_TREE_OVERRIDES[index] : undefined;
     items.push({
       id: worldEditorProceduralId(area, 'arvore', index),
       area, type: treeType, origin: 'procedural',
-      x: tree.x, z: tree.z, rot: tree.rotation, scale: tree.scale,
+      x: override?.x ?? tree.x, z: override?.z ?? tree.z,
+      rot: tree.rotation, scale: tree.scale,
       link: 'Árvore procedural é fonte (galho/corte/toco), colisor e índice do save; mover/excluir vale pelo id estável.',
     });
   });
@@ -430,7 +419,7 @@ export interface WorldEditorAreaDelta {
 
 export interface WorldEditorDelta {
   editor: 'mundo-arrastar-e-soltar';
-  versao: 'Camada 7 · v29';
+  versao: 'Camada 7 · v30';
   observacao: string;
   areas: Partial<Record<WorldEditorArea, WorldEditorAreaDelta>>;
 }
@@ -526,7 +515,7 @@ export function worldEditorExportDelta(
   }
   return {
     editor: 'mundo-arrastar-e-soltar',
-    versao: 'Camada 7 · v29',
+    versao: 'Camada 7 · v30',
     observacao: 'Somente as informações modificadas (delta). '
       + 'Nada disto está aplicado no jogo; aplicar só depois de colar no chat.',
     areas: kept,

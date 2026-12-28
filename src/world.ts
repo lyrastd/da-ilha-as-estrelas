@@ -402,14 +402,14 @@ export interface VillageHouse {
 export const VILLAGE_HOUSES: VillageHouse[] = [
   { x: -16, z: 22, rot: 0.55, scale: 1.05, palette: 0, mirror: 1, variant: 0 },
   { x: -23, z: 37, rot: 1.25, scale: 0.95, palette: 1, mirror: -1, variant: 1 },
-  { x: -15, z: 51, rot: 0.2, scale: 1.12, palette: 2, mirror: 1, variant: 2 },
+  { x: -16, z: 53.5, rot: 2.3911, scale: 1.12, palette: 2, mirror: 1, variant: 2 },
   { x: 16, z: 20, rot: -0.55, scale: 1.0, palette: 3, mirror: -1, variant: 0 },
-  { x: 24, z: 36, rot: -1.15, scale: 1.08, palette: 1, mirror: 1, variant: 1 },
-  { x: 15, z: 51, rot: -0.2, scale: 0.92, palette: 0, mirror: -1, variant: 2 },
+  { x: 29, z: 39.5, rot: -1.3963, scale: 1.08, palette: 1, mirror: 1, variant: 1 },
+  { x: 15.5, z: 58, rot: -2.426, scale: 0.92, palette: 0, mirror: -1, variant: 2 },
   { x: -7, z: 11, rot: 0.12, scale: 0.9, palette: 3, mirror: 1, variant: 1 },
   { x: 8, z: 10, rot: -0.14, scale: 1.02, palette: 2, mirror: -1, variant: 2 },
-  { x: -29, z: 17, rot: 0.9, scale: 0.88, palette: 2, mirror: 1, variant: 2 },
-  { x: 29, z: 17, rot: -0.9, scale: 0.94, palette: 0, mirror: -1, variant: 1 },
+  { x: -32.5, z: 26, rot: 1.0472, scale: 0.88, palette: 2, mirror: 1, variant: 2 },
+  { x: 31.5, z: 22.5, rot: -0.9, scale: 0.94, palette: 0, mirror: -1, variant: 1 },
 ];
 
 /**
@@ -735,10 +735,8 @@ export function villageHouseColliders(
       );
     }
   }
-  // Horta cercada ao lado: bicho contorna, jogador atravessa.
-  for (const lx of [-7.1, -6.0, -4.9]) {
-    for (const lz of [-0.2, 0.6, 1.4]) push(lx, lz, 0.62, 0.85, true);
-  }
+  // Horta é item próprio do layout (v30): colisor dela nasce
+  // em village.ts na pose final, não mais presa à casa.
   return out;
 }
 

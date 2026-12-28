@@ -16,6 +16,7 @@ import {
   SEABED_MAX_DEPTH, seabedDepth, seabedFadeRange, seabedTileVisible,
 } from './seabed';
 import { ACTIVE_ISLAND, ACTIVE_PROFILE, VILLAGE_CENTER } from './world';
+import { VILLAGE_TREE_OVERRIDES } from './world-layout';
 
 /**
  * A ilha: altura analítica determinística sobre a costa assimétrica
@@ -1910,6 +1911,18 @@ export function* buildVegetationSteps(
     trees, rng, (h, s) => h > 1.1 && h < 18 && s < 0.68, [0.8, 1.7],
     (x, z, h) => treeDensity(x, z, h, clearings),
   )).filter(farFromSpawn);
+  // Delta do editor do Thiago (v30): quatro árvores da vila
+  // mudam de lugar pelo índice estável, depois do sorteio —
+  // fonte, colisor, copa, toco e save acompanham o índice.
+  if (ACTIVE_ISLAND === 'vila') {
+    for (const [index, pose] of Object.entries(VILLAGE_TREE_OVERRIDES)) {
+      const spot = treeSpots[Number(index)];
+      if (!spot) continue;
+      spot.x = pose.x;
+      spot.z = pose.z;
+      spot.y = terrainHeight(pose.x, pose.z);
+    }
+  }
   yield;
   for (const p of treeSpots) {
     colliders.push({ x: p.x, z: p.z, radius: 0.28 * p.scale });

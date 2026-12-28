@@ -11,6 +11,11 @@ import {
 import {
   buildFurniturePiece, loadFurnitureModels,
 } from './furniture-models';
+import {
+  VILLAGE_BARRELS, VILLAGE_CLEARING_HOUSES, VILLAGE_CRATES,
+  VILLAGE_GARDENS, VILLAGE_LAMPS, VILLAGE_SHIP_BERTHS,
+  VILLAGE_SIDEWALKS, VILLAGE_STALLS,
+} from './world-layout';
 
 /**
  * Vila da segunda ilha (Camada 5 · v14): praça, dez casas
@@ -92,10 +97,7 @@ const ROOFS: MatKey[] = ['roofA', 'roofB', 'roofC', 'roofA'];
  * guarda onde cada um nasce atracado e de que lado fica o tanque.
  * v26 (decisão do Thiago): os navios anteriores saíram; os dois
  * cascos são o modelo importado da v14, duplicado. */
-export const VILLAGE_SHIPS = [
-  { x: -8.2, z: 90, tankX: -5.4, tankZ: 90 },
-  { x: 8.2, z: 84, tankX: 5.4, tankZ: 84 },
-] as const;
+export const VILLAGE_SHIPS = VILLAGE_SHIP_BERTHS;
 
 export interface VillageSupportHit {
   y: number;
@@ -181,17 +183,10 @@ export function villageSurfaceHeightAt(
   if (Math.hypot(x - VILLAGE_CENTER.x, z - VILLAGE_CENTER.z) <= 7.35) {
     consider(terrainHeight(VILLAGE_CENTER.x, VILLAGE_CENTER.z) + 0.12);
   }
-  const segments: Array<[number, number, number, number, number]> = [
-    [0, 76, 0, VILLAGE_CENTER.z, 3.4],
-    [-24, 34, 24, 34, 2.6],
-    [-16, 22, -7, 11, 2],
-    [16, 20, 8, 10, 2],
-    ...VILLAGE_HOUSES.map((house) => {
-      const door = rotateLocal(house, VILLAGE_HOUSE_PLAN.doorX, 5.0);
-      return [door.x, door.z, VILLAGE_CENTER.x, VILLAGE_CENTER.z, 1.7] as
-        [number, number, number, number, number];
-    }),
-  ];
+  // Trechos finais do delta do Thiago (v30): movidos os dele,
+  // excluídos atalhos e caminhos das casas 1/4/8/9.
+  const segments: Array<[number, number, number, number, number]> =
+    VILLAGE_SIDEWALKS.map((seg) => [seg.x1, seg.z1, seg.x2, seg.z2, seg.width]);
   for (const [x1, z1, x2, z2, width] of segments) {
     const length = Math.hypot(x2 - x1, z2 - z1);
     const steps = Math.max(1, Math.ceil(length / 3));
@@ -217,7 +212,9 @@ export function villageSurfaceHeightAt(
 export function villageClearings(): Clearing[] {
   return [
     { x: VILLAGE_CENTER.x, z: VILLAGE_CENTER.z, radius: 10, feather: 6 },
-    ...VILLAGE_HOUSES.map((house) => ({
+    // Clareiras congeladas nas casas da v29 (world-layout.ts):
+    // a geração procedural não pode res-sortear os índices.
+    ...VILLAGE_CLEARING_HOUSES.map((house) => ({
       x: house.x, z: house.z, radius: 8.0 * house.scale, feather: 5,
     })),
     { x: 0, z: 52, radius: 6, feather: 5 },
@@ -370,7 +367,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
   const pierPosts: Array<{ x: number; z: number }> = [];
   const cleats: Array<{ x: number; z: number }> = [];
   const crateSpecs: Array<{
-    x: number; z: number; top: number; index: number;
+    x: number; z: number; top: number; index: number; rot: number;
   }> = [];
   const barrelSpecs: Array<{
     x: number; z: number; top: number; index: number;
@@ -417,13 +414,8 @@ export function* buildVillageSteps(): Generator<void, Village> {
     VILLAGE_CENTER.x, plazaY + 0.05,
     VILLAGE_CENTER.z, 0, 0, 0, 20,
   );
-  pathSegment(0, 76, 0, VILLAGE_CENTER.z, 3.4);
-  pathSegment(-24, 34, 24, 34, 2.6);
-  pathSegment(-16, 22, -7, 11, 2);
-  pathSegment(16, 20, 8, 10, 2);
-  for (const house of VILLAGE_HOUSES) {
-    const door = rotateLocal(house, VILLAGE_HOUSE_PLAN.doorX, 5.0);
-    pathSegment(door.x, door.z, VILLAGE_CENTER.x, VILLAGE_CENTER.z, 1.7);
+  for (const seg of VILLAGE_SIDEWALKS) {
+    pathSegment(seg.x1, seg.z1, seg.x2, seg.z2, seg.width);
   }
 
   // Poço da praça.
@@ -443,10 +435,9 @@ export function* buildVillageSteps(): Generator<void, Village> {
   }
 
   // Bancas de feira e postes de lampião da praça (base p/ comércio).
-  for (const [stallIndex, [x, z, rot, cloth]] of ([
-    [-5.5, 29, 0.5, 'clothA'], [5.5, 29, -0.5, 'clothB'],
-    [-5.5, 40, 2.6, 'clothB'], [5.5, 40, -2.6, 'clothA'],
-  ] as const).entries()) {
+  for (const [stallIndex, stall] of VILLAGE_STALLS.entries()) {
+    const { x, z, rot } = stall;
+    const cloth = stallIndex % 2 === 0 ? 'clothA' : 'clothB';
     startEntity(`vila:banca:${stallIndex}`);
     const y = terrainHeight(x, z);
     stallSpecs.push({ x, z, rot, y, index: stallIndex });
@@ -475,7 +466,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     colliders.push(stallCollider);
     registerColliders(`vila:banca:${stallIndex}`, [stallCollider]);
   }
-  for (const [x, z] of [[-7, 27], [7, 27], [-7, 42], [7, 42], [0, 58], [0, 70]] as const) {
+  for (const { x, z } of VILLAGE_LAMPS) {
     const y = terrainHeight(x, z);
     lampSpecs.push({ x, z, y });
     batch.cyl('woodDark', 0.07, 0.1, 3.0, x, y + 1.5, z);
@@ -721,16 +712,34 @@ export function* buildVillageSteps(): Generator<void, Village> {
     furnitureHouses.push({
       house, floorY, group: entityGroups.get(`vila:casa:${houseIndex}`)!,
     });
-    // Horta cercada ao lado da sala (base para plantio futuro).
-    const garden = rotateLocal(house, plan.gardenX, plan.gardenZ);
+    // Horta na pose final do layout (v30): item próprio, pode
+    // estar separada da casa como o Thiago deixou. Plantas e
+    // colisor de bicho acompanham a pose dela, não a da casa.
+    const garden = VILLAGE_GARDENS[houseIndex];
+    const gs = garden.scale;
     const gy = terrainHeight(garden.x, garden.z);
     houseFloors[houseIndex].gardenTop = gy + 0.18;
-    batch.box('soil', 2.8 * s, 0.18, 2.1 * s, garden.x, gy + 0.09, garden.z, 0, house.rot, 0);
+    batch.box('soil', 2.8 * gs, 0.18, 2.1 * gs, garden.x, gy + 0.09, garden.z, 0, garden.rot, 0);
+    const gardenLocal = (lx: number, lz: number) => {
+      const cos = Math.cos(garden.rot);
+      const sin = Math.sin(garden.rot);
+      return {
+        x: garden.x + (lx * cos + lz * sin) * gs,
+        z: garden.z + (-lx * sin + lz * cos) * gs,
+      };
+    };
     for (let i = 0; i < 6; i++) {
-      const p = rotateLocal(
-        house, -6.9 + (i % 3) * 0.9, 0.05 + Math.floor(i / 3) * 1.1,
-      );
-      batch.cone('leaf', 0.34 * s, 0.72 * s, p.x, terrainHeight(p.x, p.z) + 0.42 * s, p.z);
+      const p = gardenLocal(-0.9 + (i % 3) * 0.9, -0.55 + Math.floor(i / 3) * 1.1);
+      batch.cone('leaf', 0.34 * gs, 0.72 * gs, p.x, terrainHeight(p.x, p.z) + 0.42 * gs, p.z);
+    }
+    for (const lx of [-1.1, 0, 1.1]) {
+      for (const lz of [-0.8, 0, 0.8]) {
+        const p = gardenLocal(lx, lz);
+        colliders.push({
+          x: p.x, z: p.z, radius: 0.62 * gs,
+          topY: gy + 0.85 * gs, animalOnly: true,
+        });
+      }
     }
     // Colisores da casa (world.ts): paredes/divisórias/mobília
     // sólidos, porta livre para o jogador e fechada só para
@@ -840,22 +849,18 @@ export function* buildVillageSteps(): Generator<void, Village> {
     }
   }
   // Caixas e barris do porto.
-  for (const [crateIndex, [x, z, y]] of ([
-    [-3.8, 72, 0], [-3.8, 73.3, 0], [-3.7, 72.6, 0.95],
-    [3.9, 74, 0], [4.1, 82, 0], [-4.0, 86, 0],
-  ] as const).entries()) {
+  for (const [crateIndex, crate] of VILLAGE_CRATES.entries()) {
+    const { x, z, y } = crate;
     const baseY = z > 78 ? deckY + 0.1 : terrainHeight(x, z);
     startEntity(`vila:caixa:${crateIndex}`);
-    crateSpecs.push({ x, z, top: baseY + 1.055 + y, index: crateIndex });
-    batch.box('woodPale', 1.05, 1.05, 1.05, x, baseY + 0.53 + y, z, 0, x * 0.3, 0);
+    crateSpecs.push({ x, z, top: baseY + 1.055 + y, index: crateIndex, rot: crate.rot });
+    batch.box('woodPale', 1.05, 1.05, 1.05, x, baseY + 0.53 + y, z, 0, crate.rot, 0);
     finishEntity(`vila:caixa:${crateIndex}`);
     const crateCollider = { x, z, radius: 0.72, topY: baseY + 1.1 + y };
     colliders.push(crateCollider);
     registerColliders(`vila:caixa:${crateIndex}`, [crateCollider]);
   }
-  for (const [barrelIndex, [x, z]] of ([
-    [4.2, 70], [4.9, 71.2], [-4.3, 90], [4.3, 94],
-  ] as const).entries()) {
+  for (const [barrelIndex, { x, z }] of VILLAGE_BARRELS.entries()) {
     const baseY = z > 78 ? deckY + 0.1 : terrainHeight(x, z);
     startEntity(`vila:barril:${barrelIndex}`);
     barrelSpecs.push({ x, z, top: baseY + 1.055, index: barrelIndex });
@@ -1031,13 +1036,19 @@ export function* buildVillageSteps(): Generator<void, Village> {
       of houseFloors.entries()) {
       const dx = x - house.x;
       const dz = z - house.z;
-      if (Math.hypot(dx, dz) > 9.5 * house.scale) continue;
+      const gardenPose = VILLAGE_GARDENS[houseIndex];
+      if (Math.hypot(dx, dz) > 9.5 * house.scale
+        && Math.hypot(x - gardenPose.x, z - gardenPose.z)
+          > 2.2 * gardenPose.scale) continue;
       const point = local(house.x, house.z, house.rot);
       const lx = (point.lx / house.scale) * house.mirror;
       const lz = point.lz / house.scale;
       const sc = house.scale;
       const id = `vila:casa:${houseIndex}`;
-      if (lx >= -7.4 && lx <= -4.6 && lz >= -0.45 && lz <= 1.65) {
+      const garden = VILLAGE_GARDENS[houseIndex];
+      if (Math.hypot(x - garden.x, z - garden.z) <= 2.2 * garden.scale
+        && inRect(garden.x, garden.z, garden.rot,
+          1.4 * garden.scale, 1.05 * garden.scale)) {
         add(gardenTop, 'horta');
       }
       if (Math.abs(lx) <= 4.0 && Math.abs(lz) <= 3.3) {
@@ -1115,7 +1126,7 @@ export function* buildVillageSteps(): Generator<void, Village> {
     }
     // Caixas e barris do porto.
     for (const crate of crateSpecs) {
-      if (inRect(crate.x, crate.z, crate.x * 0.3, 0.525, 0.525)) {
+      if (inRect(crate.x, crate.z, crate.rot, 0.525, 0.525)) {
         add(crate.top, 'caixa-porto', `vila:caixa:${crate.index}`);
       }
     }

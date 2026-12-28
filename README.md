@@ -3021,3 +3021,36 @@ sem mistura com a paleta clara da hora; sem corpo ofuscado
 na vista, a cor vigente se mantém. Suavização em duas etapas
 e teto de velocidade continuam: a cor muda gradualmente, sem
 oscilar. Selo Camada 7 · v29.
+
+## Camada 7 · v30 — delta do editor de mundo do Thiago aplicado
+
+Delta colado por ele em 2026-12-27 (salvo em
+`mundo-thiago-2026-12-27.json`): vila com 35 modificados e 6
+excluídos, origem com 1 adicionado. Aplicado exatamente como
+ele deixou, com fonte única em `src/world-layout.ts` lida por
+visual, colisão, apoio, rotas dos moradores, fogo e pela base
+do próprio editor (próximo delta parte do desenho novo).
+Casas 2/4/5/8/9, bancas 1/2/3, hortas 2/4/5/8 separadas das
+casas (visual/apoio/colisor de bicho próprios), calçadas
+movidas, atalhos e caminhos das casas 1/4/8/9 excluídos,
+postes/caixas/barris movidos (barris fora do píer assentam no
+terreno), navios nas vagas novas (casco ainda atracado na
+vaga antiga migra; casco já navegado não é teleportado),
+quatro árvores procedurais movidas pelo índice estável depois
+do sorteio (clareiras congeladas nas casas da v29 para não
+res-sortear a mata) e ruína de casa entrável na origem em
+(14,5; -8,5), com laje de pedra pisável (passo de pedra),
+paredes com colisão e telhado caído de madeira inflamável.
+Divergências declaradas da simplificação do editor: a casa lá
+é a pegada 7,6×6,2 m e no jogo a varanda avança até ~4,45 m
+do centro antes da escala; a calçada lá é trecho reto e no
+jogo acompanha o terreno subdividida; a caixa empilhada
+`vila:caixa:2` guarda a altura da pilha; a calçada da casa 2
+e a horta da casa 9 não entraram no delta e ficaram onde
+estavam; a árvore `vila:procedural:arvore:60` foi para
+(219,5; 337,5), fora da ilha, aplicada exatamente. Leitura
+visual/sensação aguardando o olho do Thiago. No mesmo lote,
+a mira do rótulo de nome do morador ficou precisa: só com o
+raio sobre o corpo (largura e altura reais), o mais próximo
+na linha vence — cone largo de direção geral não acende mais
+o nome (margem maior no toque). Selo Camada 7 · v30.

@@ -6,7 +6,7 @@ import mulherUrl from './assets/npc-mulher.glb?url';
 import { sounds } from './audio';
 import {
   NPC_DEFINITIONS, NPC_LABEL_RANGE, NPC_RADIUS, NPC_TALK_RANGE,
-  advanceNpc, createNpcState, findAimedNpc, loadNpc,
+  advanceNpc, createNpcState, findAimedNpc, findAimedNpcLabel, loadNpc,
   normalizeKnownNpcIds, saveNpc, talkToNpc,
   type NpcObstacle, type NpcState, type NpcWorld, type SavedNpc,
 } from './npc-logic';
@@ -907,19 +907,28 @@ export class VillageNpcs {
 
   /**
    * Mira do rótulo (v13): nome conhecido só aparece com o jogador
-   * mirando no morador e dentro do alcance ajustado. Separada da
+   * mirando de fato no corpo do morador (v30: raio preciso,
+não cone largo) e dentro do alcance ajustado. Separada da
    * mira de conversa (3,4 m): olhar de longe lê o nome, conversar
    * continua de perto.
    */
   updateLabelAim(
-    player: { x: number; z: number },
-    dir: { x: number; z: number },
-    minDot = 0.82,
+    player: { x: number; y?: number; z: number },
+    dir: { x: number; y?: number; z: number },
+    marginScale = 1,
   ): number | null {
+    // Mira precisa (v30): raio sobre o corpo, não cone largo.
+    const bodies = this.states.map((state, i) => ({
+      x: this.visuals[i]?.displayX ?? state.x,
+      z: this.visuals[i]?.displayZ ?? state.z,
+      y: this.visuals[i]?.supportY
+        ?? this.supportAt(state.x, state.z, null).y,
+      height: NPC_DEFINITIONS[i].height,
+    }));
     this.aimedLabelIndex = this.settings.labelDistance > 0
-      ? findAimedNpc(
-        this.states, player, dir,
-        this.settings.labelDistance, minDot,
+      ? findAimedNpcLabel(
+        bodies, player, dir,
+        this.settings.labelDistance, marginScale,
         this.settings.population,
       )
       : null;
