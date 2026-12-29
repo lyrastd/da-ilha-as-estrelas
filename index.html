@@ -1,5 +1,5 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Da Ilha às Estrelas</title></head><body style="background:#10202c;color:#fff;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0"><p>Carregando…</p><script>
-(async()=>{const N=6;const bufs=await Promise.all(Array.from({length:N},(_,i)=>fetch('index.html.part'+i+'?v=8-53').then(r=>r.arrayBuffer())));
+(async()=>{const N=6;const bufs=await Promise.all(Array.from({length:N},(_,i)=>fetch('index.html.part'+i+'?v=8-54').then(r=>r.arrayBuffer())));
 const total=bufs.reduce((a,b)=>a+b.byteLength,0);const all=new Uint8Array(total);let o=0;for(const b of bufs){all.set(new Uint8Array(b),o);o+=b.byteLength;}
 const text=new TextDecoder().decode(all);document.open();document.write(text);document.close();})();
 </script></body></html>
