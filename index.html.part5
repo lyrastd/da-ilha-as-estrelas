@@ -179,7 +179,7 @@ r1sMbe+8s5tP6Tawr1sMbe+8s5tP6Tawr1sMbe+8s5tPwAAAAAAAAAAAACAP9rGC71ae/09n+F9P9rGC
     <div id="game"></div>
     <div id="main-menu" role="dialog" aria-modal="true" aria-labelledby="main-menu-title">
       <div class="main-menu-card">
-        <span class="menu-seal">Camada 8 · v53</span>
+        <span class="menu-seal">Camada 8 · v54</span>
         <h1 id="main-menu-title">Da Ilha<br>às Estrelas</h1>
         <p class="menu-sub" id="menu-sub">Da ilha às estrelas.</p>
         <div class="main-menu-actions">
@@ -238,7 +238,7 @@ r1sMbe+8s5tP6Tawr1sMbe+8s5tP6Tawr1sMbe+8s5tPwAAAAAAAAAAAACAP9rGC71ae/09n+F9P9rGC
 
 
     <div id="hud">
-      <h1>Da Ilha às Estrelas<span class="version">Camada 8 · v53</span></h1>
+      <h1>Da Ilha às Estrelas<span class="version">Camada 8 · v54</span></h1>
       <div class="objective" id="creative-badge" hidden>Modo criativo · voo desligado — duplo espaço voa</div>
       <div class="objective" id="objective">Colete recursos e experimente construir</div>
       <div class="clock" id="clock">09:30 · manhã</div>
