@@ -3,30 +3,272 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Da Ilha às Estrelas — Camada 8 v91</title>
-<style>body{margin:0;background:#0b2233;color:#eaf6ff;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}p{opacity:.85}</style>
+<title>Da Ilha às Estrelas — Camada 8 v92</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { min-height: 100%; }
+  body { background: #071527; overflow: hidden; }
+/* loading-screen:start */
+      /* Tela de carregamento (v92, pedido do Thiago): nasce
+         visível no HTML ao carregar a página e volta em toda
+         opção do menu que não obedece na hora. Cena do jogo
+         em CSS/SVG — ilha, mar, estrelas e foguete em órbita —
+         animando por transform/opacity para continuar viva
+         mesmo enquanto o JavaScript monta o mundo. */
+      #loading-screen {
+        position: fixed; inset: 0; z-index: 200; display: none;
+        overflow: hidden; color: #fff8e8; text-align: center;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        background:
+          radial-gradient(ellipse 90% 55% at 50% 108%, rgba(255,170,84,.5), transparent 62%),
+          radial-gradient(ellipse 70% 45% at 82% 8%, rgba(125,211,252,.28), transparent 65%),
+          linear-gradient(180deg, #071527 0%, #0d2c46 42%, #17617f 72%, #1d7f8c 100%);
+        opacity: 0; transition: opacity .5s ease;
+      }
+      #loading-screen.loading-visible { display: block; opacity: 1; }
+      #loading-screen.loading-done { opacity: 0; pointer-events: none; }
+      .loading-star {
+        position: absolute; left: var(--x); top: var(--y);
+        width: var(--s); height: var(--s); border-radius: 50%;
+        background: #fff6d8; box-shadow: 0 0 8px 2px rgba(255,233,168,.65);
+        animation: loading-twinkle 2.6s ease-in-out var(--d) infinite;
+      }
+      @keyframes loading-twinkle {
+        0%, 100% { opacity: .25; transform: scale(.7); }
+        50% { opacity: 1; transform: scale(1.25); }
+      }
+      .loading-moon {
+        position: absolute; right: 11%; top: 9%; width: 58px; height: 58px;
+        border-radius: 50%; background: #ffeec2;
+        box-shadow: -14px 6px 0 0 rgba(13,44,70,.92),
+          0 0 34px 8px rgba(255,238,194,.35);
+        animation: loading-float 5s ease-in-out infinite;
+      }
+      @keyframes loading-float {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-9px); }
+      }
+      .loading-orbit {
+        position: absolute; left: 50%; top: 43%;
+        width: min(560px, 92vw); aspect-ratio: 1;
+        transform: translate(-50%, -50%);
+        border: 1px dashed rgba(255,240,200,.34); border-radius: 50%;
+        animation: loading-orbit-spin 11s linear infinite;
+      }
+      @keyframes loading-orbit-spin {
+        from { transform: translate(-50%, -50%) rotate(0deg); }
+        to { transform: translate(-50%, -50%) rotate(360deg); }
+      }
+      .loading-rocket {
+        position: absolute; left: 50%; top: -17px; width: 34px; height: 48px;
+        transform: translateX(-50%) rotate(90deg);
+        filter: drop-shadow(0 0 10px rgba(255,190,90,.75));
+      }
+      .loading-rocket .flame {
+        transform-origin: 50% 0;
+        animation: loading-flame .32s ease-in-out infinite alternate;
+      }
+      @keyframes loading-flame {
+        from { transform: scaleY(.72); opacity: .75; }
+        to { transform: scaleY(1.18); opacity: 1; }
+      }
+      .loading-island {
+        position: absolute; left: 50%; bottom: 19%;
+        width: min(430px, 86vw); transform: translateX(-50%);
+        animation: loading-island-bob 4.6s ease-in-out infinite;
+        filter: drop-shadow(0 18px 24px rgba(0,20,35,.45));
+      }
+      @keyframes loading-island-bob {
+        0%, 100% { transform: translateX(-50%) translateY(0); }
+        50% { transform: translateX(-50%) translateY(-7px); }
+      }
+      .loading-fire {
+        transform-origin: center; transform-box: fill-box;
+        animation: loading-fire .55s ease-in-out infinite alternate;
+      }
+      @keyframes loading-fire {
+        from { transform: scale(.88) rotate(-2deg); opacity: .82; }
+        to { transform: scale(1.12) rotate(2deg); opacity: 1; }
+      }
+      .loading-waves {
+        position: absolute; left: -25%; right: -25%; bottom: -8px;
+        height: 27%; pointer-events: none; opacity: .9;
+      }
+      .loading-wave {
+        position: absolute; left: 0; width: 200%; height: 100%;
+        animation: loading-wave-slide 7s linear infinite;
+      }
+      .loading-wave.wave-back { bottom: 34%; opacity: .34;
+        animation-duration: 11s; animation-direction: reverse; }
+      .loading-wave.wave-mid { bottom: 16%; opacity: .5;
+        animation-duration: 8.5s; }
+      .loading-wave.wave-front { bottom: -4%; opacity: .72; }
+      @keyframes loading-wave-slide {
+        from { transform: translateX(0); }
+        to { transform: translateX(-50%); }
+      }
+      .loading-content {
+        position: absolute; left: 50%; bottom: max(34px, env(safe-area-inset-bottom));
+        transform: translateX(-50%); z-index: 3;
+        width: min(520px, calc(100vw - 36px));
+        text-shadow: 0 2px 14px rgba(0,18,32,.75);
+      }
+      .loading-seal {
+        display: inline-block; padding: 4px 12px; border-radius: 999px;
+        border: 1px solid rgba(255,217,122,.7);
+        background: rgba(255,217,122,.16); color: #ffe9a8;
+        font-size: 12px; font-weight: 800; letter-spacing: .08em;
+        text-transform: uppercase;
+      }
+      .loading-content h1 {
+        margin-top: 10px; font-size: clamp(30px, 6vw, 48px);
+        line-height: 1.05; letter-spacing: .01em;
+      }
+      .loading-status {
+        margin-top: 8px; min-height: 1.45em;
+        font-size: clamp(15px, 2.6vw, 18px); opacity: .94;
+      }
+      .loading-track {
+        position: relative; height: 12px; margin-top: 18px;
+        overflow: hidden; border-radius: 999px;
+        border: 1px solid rgba(255,255,255,.42);
+        background: rgba(4,24,40,.58);
+        box-shadow: inset 0 1px 5px rgba(0,0,0,.45);
+      }
+      .loading-fill {
+        height: 100%; width: var(--loading-progress, 0%);
+        border-radius: inherit;
+        background: linear-gradient(90deg, #2dd4bf, #7dd3fc 55%, #ffd97a);
+        box-shadow: 0 0 16px rgba(125,211,252,.75);
+        transition: width .45s ease;
+      }
+      #loading-screen.loading-indeterminate .loading-fill {
+        width: 38%;
+        animation: loading-progress-slide 1.35s ease-in-out infinite;
+      }
+      @keyframes loading-progress-slide {
+        0% { transform: translateX(-115%); }
+        55% { transform: translateX(105%); }
+        100% { transform: translateX(275%); }
+      }
+      .loading-meta {
+        display: flex; justify-content: space-between; gap: 16px;
+        margin-top: 8px; font-size: 13px; font-weight: 700;
+        color: rgba(255,248,232,.88);
+      }
+      @media (max-height: 620px) {
+        .loading-island { bottom: 25%; width: min(330px, 76vw); }
+        .loading-orbit { top: 38%; width: min(430px, 88vw); }
+        .loading-content h1 { font-size: clamp(26px, 5vw, 36px); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #loading-screen *, #loading-screen {
+          animation: none !important; transition: none !important;
+        }
+        #loading-screen.loading-indeterminate .loading-fill {
+          width: 62%; transform: none;
+        }
+      }
+      
+</style>
 </head>
-<body>
-<p>Carregando Da Ilha às Estrelas…</p>
+<body class="loading-open">
+    <div id="loading-screen" class="loading-visible loading-indeterminate" role="status" aria-live="polite" aria-busy="true" aria-label="Carregando Da Ilha às Estrelas">
+      <span class="loading-star" style="--x:6%;--y:12%;--s:3px;--d:0s"></span>
+      <span class="loading-star" style="--x:13%;--y:28%;--s:2px;--d:0.7s"></span>
+      <span class="loading-star" style="--x:19%;--y:8%;--s:4px;--d:1.2s"></span>
+      <span class="loading-star" style="--x:27%;--y:20%;--s:2px;--d:0.3s"></span>
+      <span class="loading-star" style="--x:35%;--y:11%;--s:3px;--d:1.7s"></span>
+      <span class="loading-star" style="--x:44%;--y:24%;--s:2px;--d:0.9s"></span>
+      <span class="loading-star" style="--x:52%;--y:7%;--s:3px;--d:0.4s"></span>
+      <span class="loading-star" style="--x:60%;--y:18%;--s:2px;--d:1.4s"></span>
+      <span class="loading-star" style="--x:68%;--y:10%;--s:4px;--d:0.2s"></span>
+      <span class="loading-star" style="--x:76%;--y:27%;--s:2px;--d:1.1s"></span>
+      <span class="loading-star" style="--x:84%;--y:15%;--s:3px;--d:0.6s"></span>
+      <span class="loading-star" style="--x:92%;--y:31%;--s:2px;--d:1.8s"></span>
+      <span class="loading-star" style="--x:9%;--y:43%;--s:2px;--d:1.5s"></span>
+      <span class="loading-star" style="--x:91%;--y:47%;--s:3px;--d:0.8s"></span>
+      <span class="loading-star" style="--x:47%;--y:34%;--s:2px;--d:0.1s"></span>
+      <span class="loading-star" style="--x:30%;--y:39%;--s:3px;--d:2.1s"></span>
+      <span class="loading-star" style="--x:71%;--y:40%;--s:2px;--d:0.5s"></span>
+      <span class="loading-star" style="--x:57%;--y:31%;--s:3px;--d:1.9s"></span>
+      <div class="loading-moon" aria-hidden="true"></div>
+      <div class="loading-orbit" aria-hidden="true">
+        <svg class="loading-rocket" viewBox="0 0 40 58" aria-hidden="true">
+          <path class="flame" d="M14 43 Q20 58 26 43 Q20 48 14 43Z" fill="#ffb347"/>
+          <path d="M20 2 Q31 14 30 34 L10 34 Q9 14 20 2Z" fill="#f8fafc"/>
+          <path d="M10 27 L2 42 L12 39Z M30 27 L38 42 L28 39Z" fill="#e84a3d"/>
+          <circle cx="20" cy="19" r="6" fill="#38bdf8" stroke="#0d2c46" stroke-width="2"/>
+          <rect x="12" y="34" width="16" height="7" rx="2" fill="#ffd97a"/>
+        </svg>
+      </div>
+      <svg class="loading-island" viewBox="0 0 440 190" role="img" aria-label="Ilha com fogueira sob as estrelas">
+        <path d="M28 154 Q92 96 166 104 Q218 48 286 92 Q370 82 414 154 Q330 184 220 182 Q104 184 28 154Z" fill="#f2d492"/>
+        <path d="M62 146 Q126 92 190 102 Q232 62 292 96 Q356 92 388 146 Q318 166 220 165 Q122 166 62 146Z" fill="#3f9e63"/>
+        <path d="M142 108 Q132 72 112 54 M142 108 Q148 70 132 48 M142 108 Q162 72 188 58" stroke="#6b4423" stroke-width="9" fill="none" stroke-linecap="round"/>
+        <path d="M112 54 Q82 34 58 52 Q88 62 112 54 M132 48 Q126 18 100 8 Q112 38 132 48 M188 58 Q214 34 242 46 Q214 66 188 58" fill="#2fbf71"/>
+        <path d="M292 116 L322 82 L352 116Z" fill="#8a5a2b"/>
+        <path d="M306 116 L322 96 L338 116Z" fill="#5d3a1a"/>
+        <g class="loading-fire">
+          <path d="M220 132 Q204 112 218 94 Q224 112 232 102 Q244 120 228 134 Q224 138 220 132Z" fill="#ff9a3d"/>
+          <path d="M221 132 Q213 120 221 108 Q230 120 226 132Z" fill="#ffe27a"/>
+        </g>
+        <path d="M198 140 L244 128 M198 128 L244 140" stroke="#6b4423" stroke-width="7" stroke-linecap="round"/>
+      </svg>
+      <div class="loading-waves" aria-hidden="true">
+        <div class="loading-wave wave-back"><svg viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true"><path d="M0 82 Q75 42 150 82 T300 82 T450 82 T600 82 T750 82 T900 82 T1050 82 T1200 82 V160 H0 Z" fill="#0b4f6c"/></svg></div>
+        <div class="loading-wave wave-mid"><svg viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true"><path d="M0 82 Q75 42 150 82 T300 82 T450 82 T600 82 T750 82 T900 82 T1050 82 T1200 82 V160 H0 Z" fill="#0b4f6c"/></svg></div>
+        <div class="loading-wave wave-front"><svg viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true"><path d="M0 82 Q75 42 150 82 T300 82 T450 82 T600 82 T750 82 T900 82 T1050 82 T1200 82 V160 H0 Z" fill="#0b4f6c"/></svg></div>
+      </div>
+      <div class="loading-content">
+        <span class="loading-seal">Camada 8 · v92</span>
+        <h1 data-loading-title>Da Ilha às Estrelas</h1>
+        <p class="loading-status" data-loading-status>Montando a ilha, o mar e o céu…</p>
+        <div class="loading-track" aria-hidden="true"><div class="loading-fill" data-loading-fill></div></div>
+        <div class="loading-meta"><span>Da ilha desolada ao céu</span><span data-loading-percent></span></div>
+      </div>
+    </div>
 <script>
 (async () => {
+  const rootEl = document.getElementById('loading-screen');
+  const fill = rootEl.querySelector('[data-loading-fill]');
+  const percent = rootEl.querySelector('[data-loading-percent]');
+  const status = rootEl.querySelector('[data-loading-status]');
+  const setProgress = (done, total) => {
+    const value = total > 0 ? Math.round((done / total) * 100) : 100;
+    rootEl.classList.remove('loading-indeterminate');
+    rootEl.style.setProperty('--loading-progress', value + '%');
+    if (fill) fill.style.width = value + '%';
+    if (percent) percent.textContent = value + '%';
+  };
   try {
     const parts = [];
     for (let i = 0; i < 6; i++) {
-      const response = await fetch(`index.html.part${i}?v=8-91`);
-      if (!response.ok) throw new Error(`parte ${i}: ${response.status}`);
+      if (status) {
+        status.textContent = 'Buscando o jogo… parte '
+          + (i + 1) + ' de 6';
+      }
+      const response = await fetch('index.html.part' + i + '?v=8-92');
+      if (!response.ok) throw new Error('parte ' + i + ': ' + response.status);
       parts.push(await response.arrayBuffer());
+      setProgress(i + 1, 6);
     }
+    if (status) status.textContent = 'Montando a ilha, o mar e o céu…';
     const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
     const bytes = new Uint8Array(total);
     let offset = 0;
-    for (const part of parts) { bytes.set(new Uint8Array(part), offset); offset += part.byteLength; }
+    for (const part of parts) {
+      bytes.set(new Uint8Array(part), offset);
+      offset += part.byteLength;
+    }
     const text = new TextDecoder().decode(bytes);
     document.open();
     document.write(text);
     document.close();
   } catch (error) {
-    document.body.innerHTML = '<p>Não consegui carregar o jogo. Recarregue a página.</p>';
+    if (status) {
+      status.textContent = 'Não consegui carregar o jogo. Recarregue a página.';
+    }
     console.error(error);
   }
 })();
