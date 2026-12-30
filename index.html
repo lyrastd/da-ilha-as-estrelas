@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Da Ilha às Estrelas — Camada 8 v87</title>
+<title>Da Ilha às Estrelas — Camada 8 v88</title>
 <style>body{margin:0;background:#0b2233;color:#eaf6ff;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}p{opacity:.85}</style>
 </head>
 <body>
@@ -13,7 +13,7 @@
   try {
     const parts = [];
     for (let i = 0; i < 6; i++) {
-      const response = await fetch(`index.html.part${i}?v=8-87`);
+      const response = await fetch(`index.html.part${i}?v=8-88`);
       if (!response.ok) throw new Error(`parte ${i}: ${response.status}`);
       parts.push(await response.arrayBuffer());
     }
