@@ -1,5 +1,35 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Da Ilha às Estrelas</title></head><body style="background:#10202c;color:#fff;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0"><p>Carregando…</p><script>
-(async()=>{const N=6;const bufs=await Promise.all(Array.from({length:N},(_,i)=>fetch('index.html.part'+i+'?v=8-67').then(r=>r.arrayBuffer())));
-const total=bufs.reduce((a,b)=>a+b.byteLength,0);const all=new Uint8Array(total);let o=0;for(const b of bufs){all.set(new Uint8Array(b),o);o+=b.byteLength;}
-const text=new TextDecoder().decode(all);document.open();document.write(text);document.close();})();
-</script></body></html>
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Da Ilha às Estrelas — Camada 8 v68</title>
+<style>body{margin:0;background:#0b2233;color:#eaf6ff;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}p{opacity:.85}</style>
+</head>
+<body>
+<p>Carregando Da Ilha às Estrelas…</p>
+<script>
+(async () => {
+  try {
+    const parts = [];
+    for (let i = 0; i < 6; i++) {
+      const response = await fetch(`index.html.part${i}?v=8-68`);
+      if (!response.ok) throw new Error(`parte ${i}: ${response.status}`);
+      parts.push(await response.arrayBuffer());
+    }
+    const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) { bytes.set(new Uint8Array(part), offset); offset += part.byteLength; }
+    const text = new TextDecoder().decode(bytes);
+    document.open();
+    document.write(text);
+    document.close();
+  } catch (error) {
+    document.body.innerHTML = '<p>Não consegui carregar o jogo. Recarregue a página.</p>';
+    console.error(error);
+  }
+})();
+</script>
+</body>
+</html>
