@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Da Ilha às Estrelas — Camada 8 v102</title>
+<title>Da Ilha às Estrelas — Camada 8 v103</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { min-height: 100%; }
@@ -59,9 +59,16 @@
         from { transform: translate(-50%, -50%) rotate(0deg); }
         to { transform: translate(-50%, -50%) rotate(360deg); }
       }
+      /* Foguete alinhado na circunferência (v103, relato do
+         Thiago): centro exatamente sobre a trajetória —
+         top = -metade da altura, left no topo do círculo — e
+         eixo tangente a ela: o nariz (para cima no SVG)
+         gira 90° para o sentido do giro horário da órbita,
+         acompanhando a tangente em todo o percurso. */
       .loading-rocket {
-        position: absolute; left: 50%; top: -17px; width: 34px; height: 48px;
+        position: absolute; left: 50%; top: -24px; width: 34px; height: 48px;
         transform: translateX(-50%) rotate(90deg);
+        transform-origin: 50% 50%;
         filter: drop-shadow(0 0 10px rgba(255,190,90,.75));
       }
       .loading-rocket .flame {
@@ -221,7 +228,7 @@
         <div class="loading-wave wave-front"><svg viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true"><path d="M0 82 Q75 42 150 82 T300 82 T450 82 T600 82 T750 82 T900 82 T1050 82 T1200 82 V160 H0 Z" fill="#0b4f6c"/></svg></div>
       </div>
       <div class="loading-content">
-        <span class="loading-seal">Camada 8 · v102</span>
+        <span class="loading-seal">Camada 8 · v103</span>
         <h1 data-loading-title>Da Ilha às Estrelas</h1>
         <p class="loading-status" data-loading-status>Montando a ilha, o mar e o céu…</p>
         <div class="loading-track" aria-hidden="true"><div class="loading-fill" data-loading-fill></div></div>
@@ -248,7 +255,7 @@
         status.textContent = 'Buscando o jogo… parte '
           + (i + 1) + ' de 6';
       }
-      const response = await fetch('index.html.part' + i + '?v=8-102');
+      const response = await fetch('index.html.part' + i + '?v=8-103');
       if (!response.ok) throw new Error('parte ' + i + ': ' + response.status);
       parts.push(await response.arrayBuffer());
       setProgress(i + 1, 6);
