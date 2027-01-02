@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Da Ilha às Estrelas — Camada 8 v98</title>
+<title>Da Ilha às Estrelas — Camada 8 v99</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { min-height: 100%; }
@@ -221,7 +221,7 @@
         <div class="loading-wave wave-front"><svg viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true"><path d="M0 82 Q75 42 150 82 T300 82 T450 82 T600 82 T750 82 T900 82 T1050 82 T1200 82 V160 H0 Z" fill="#0b4f6c"/></svg></div>
       </div>
       <div class="loading-content">
-        <span class="loading-seal">Camada 8 · v98</span>
+        <span class="loading-seal">Camada 8 · v99</span>
         <h1 data-loading-title>Da Ilha às Estrelas</h1>
         <p class="loading-status" data-loading-status>Montando a ilha, o mar e o céu…</p>
         <div class="loading-track" aria-hidden="true"><div class="loading-fill" data-loading-fill></div></div>
@@ -248,7 +248,7 @@
         status.textContent = 'Buscando o jogo… parte '
           + (i + 1) + ' de 6';
       }
-      const response = await fetch('index.html.part' + i + '?v=8-98');
+      const response = await fetch('index.html.part' + i + '?v=8-99');
       if (!response.ok) throw new Error('parte ' + i + ': ' + response.status);
       parts.push(await response.arrayBuffer());
       setProgress(i + 1, 6);
